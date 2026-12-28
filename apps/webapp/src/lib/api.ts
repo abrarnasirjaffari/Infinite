@@ -4,6 +4,8 @@ import type {
   AgentTask,
   BrainStatusInfo,
   DedicatedAgentIdentity,
+  InstantCommandAction,
+  InstantCommandResult,
   PermissionMode,
   ProjectContext,
   ProjectMode,
@@ -11,6 +13,9 @@ import type {
   SpriteCheckpoint,
   SpriteCheckpointTestResult,
   SpriteStatusInfo,
+  TeachPlaybook,
+  WorkerCliEngine,
+  WorkerRuntimeStatus,
   WorkOSAuthSession,
 } from "@infinite/shared";
 
@@ -242,6 +247,49 @@ export async function restoreCheckpoint(
   if (!res.ok) throw new Error("Failed to restore snapshot");
   const data = await res.json();
   return data.task;
+}
+
+export async function fetchWorkerStatus(): Promise<WorkerRuntimeStatus> {
+  const res = await fetch(`${API_URL}/api/workers/status`, {
+    cache: "no-store",
+    credentials: "include",
+  });
+  if (!res.ok) throw new Error("Failed to load Sprite worker status");
+  return res.json();
+}
+
+export async function saveTeachPlaybook(input: {
+  name: string;
+  description: string;
+  triggers?: string[];
+  preferredEngine?: WorkerCliEngine;
+  markdown: string;
+}): Promise<{ playbook: TeachPlaybook; syncedToSprite: boolean; playbooks: TeachPlaybook[] }> {
+  const res = await fetch(`${API_URL}/api/playbooks`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify(input),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Failed to save SKILL.md playbook");
+  return data;
+}
+
+export async function sendInstantCommand(
+  taskId: string,
+  action: InstantCommandAction,
+  source = "web"
+): Promise<{ result: InstantCommandResult; task: AgentTask }> {
+  const res = await fetch(`${API_URL}/api/tasks/${taskId}/command`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify({ action, source }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Instant command failed");
+  return data;
 }
 
 export async function hardStopTask(taskId: string): Promise<AgentTask> {

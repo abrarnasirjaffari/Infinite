@@ -1,31 +1,82 @@
 "use client";
 
+import { useState } from "react";
 import type {
   AgentTask,
   BrainStatusInfo,
   SpriteStatusInfo,
+  WorkerCliEngine,
+  WorkerRuntimeStatus,
 } from "@infinite/shared";
-import { CheckCircle2, Clock, Plus, Shield, Sparkles, Zap } from "lucide-react";
+import {
+  BookOpen,
+  CheckCircle2,
+  Clock,
+  Lock,
+  Plus,
+  Shield,
+  Sparkles,
+  Terminal,
+  Zap,
+} from "lucide-react";
 
 interface GoalsViewProps {
   task: AgentTask;
   spriteStatus: SpriteStatusInfo | null;
   brainStatus: BrainStatusInfo | null;
+  workerStatus: WorkerRuntimeStatus | null;
   onOpenChat: () => void;
   onNewGoal: () => void;
   onSaveCheckpoint: () => Promise<void>;
   onRestoreCheckpoint: (checkpointId: string) => Promise<void>;
+  onSavePlaybook: (input: {
+    name: string;
+    description: string;
+    triggers?: string[];
+    preferredEngine?: WorkerCliEngine;
+    markdown: string;
+  }) => Promise<void>;
 }
 
 export function GoalsView({
   task,
   spriteStatus,
   brainStatus,
+  workerStatus,
   onOpenChat,
   onNewGoal,
   onSaveCheckpoint,
   onRestoreCheckpoint,
+  onSavePlaybook,
 }: GoalsViewProps) {
+  const [teachingOpen, setTeachingOpen] = useState(false);
+  const [pbName, setPbName] = useState("");
+  const [pbTriggers, setPbTriggers] = useState("");
+  const [pbMarkdown, setPbMarkdown] = useState("");
+  const [savingPb, setSavingPb] = useState(false);
+
+  async function handleCreatePlaybook(e: React.FormEvent) {
+    e.preventDefault();
+    if (!pbName.trim() || !pbMarkdown.trim() || savingPb) return;
+    setSavingPb(true);
+    try {
+      await onSavePlaybook({
+        name: pbName.trim(),
+        description: pbName.trim(),
+        triggers: pbTriggers
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean),
+        markdown: pbMarkdown.trim(),
+      });
+      setPbName("");
+      setPbTriggers("");
+      setPbMarkdown("");
+      setTeachingOpen(false);
+    } finally {
+      setSavingPb(false);
+    }
+  }
   const doneCount = task.checklist.filter((c) => c.status === "done").length;
 
   return (
@@ -284,6 +335,132 @@ export function GoalsView({
                 </div>
               </div>
             ))}
+          </div>
+
+          {/* Sprite Worker CLIs & Teach Mode SKILL.md Playbooks */}
+          <div className="flex flex-col gap-[12px] rounded-[20px] border border-[var(--border-card)] bg-[var(--bg-card)] p-[22px]">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-[7px]">
+                <Terminal className="size-[15px] text-[var(--accent-blue)]" />
+                <h3 className="text-[15px] font-semibold text-[var(--ink-primary)]">
+                  Sprite Worker CLIs
+                </h3>
+              </div>
+              <span className="inline-flex items-center gap-[4px] rounded-full bg-[var(--bg-subtle)] px-[8px] py-[2px] text-[11px] font-medium text-[var(--ink-secondary)]">
+                <Lock className="size-[10.5px]" />
+                {workerStatus?.activeLocks.length ?? 0} step locks
+              </span>
+            </div>
+
+            <div className="flex flex-wrap gap-[6px]">
+              {(
+                workerStatus?.clis || [
+                  { engine: "opencode", label: "OpenCode", installed: false },
+                  { engine: "claude-code", label: "Claude Code", installed: true },
+                  { engine: "codex", label: "Codex CLI", installed: true },
+                  { engine: "gemini", label: "Gemini CLI", installed: true },
+                ]
+              ).map((cli) => (
+                <span
+                  key={cli.engine}
+                  className="inline-flex items-center gap-[5px] rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-[10px] py-[4px] text-[11.5px] text-[var(--ink-primary)]"
+                >
+                  <span
+                    className={`size-[6px] rounded-full ${
+                      cli.installed
+                        ? "bg-[var(--accent-green)]"
+                        : "bg-[var(--accent-blue)]"
+                    }`}
+                  />
+                  {cli.label}
+                </span>
+              ))}
+            </div>
+
+            <div className="flex items-center justify-between text-[11.5px] text-[var(--ink-secondary)]">
+              <span>
+                Git Bot:{" "}
+                <strong className="font-medium text-[var(--ink-primary)]">
+                  {workerStatus?.gitBotIdentity.handle || "infinite[bot]"}
+                </strong>
+              </span>
+              <span>0 raw keys in Sprite</span>
+            </div>
+
+            <div className="border-t border-[var(--border-subtle)] pt-[10px]">
+              <div className="mb-[8px] flex items-center justify-between gap-2">
+                <div className="flex items-center gap-[6px] text-[13px] font-semibold text-[var(--ink-primary)]">
+                  <BookOpen className="size-[13.5px] text-[var(--accent-blue)]" />
+                  <span>Teach Mode (SKILL.md)</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setTeachingOpen((v) => !v)}
+                  className="cursor-pointer rounded-full bg-[var(--bg-subtle)] px-[10px] py-[4px] text-[11.5px] font-medium text-[var(--ink-primary)] hover:bg-[var(--bg-active-row)]"
+                >
+                  {teachingOpen ? "Close" : "+ Teach"}
+                </button>
+              </div>
+
+              {teachingOpen && (
+                <form
+                  onSubmit={handleCreatePlaybook}
+                  className="mb-[10px] flex flex-col gap-[8px] rounded-[12px] bg-[var(--bg-subtle)] p-[12px]"
+                >
+                  <input
+                    type="text"
+                    value={pbName}
+                    onChange={(e) => setPbName(e.target.value)}
+                    placeholder="Playbook name (e.g. Deploy Next.js PR)"
+                    className="rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-card)] px-[10px] py-[6px] text-[12px] text-[var(--ink-primary)] focus:outline-none"
+                  />
+                  <input
+                    type="text"
+                    value={pbTriggers}
+                    onChange={(e) => setPbTriggers(e.target.value)}
+                    placeholder="Keywords (comma separated: deploy, nextjs, pr)"
+                    className="rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-card)] px-[10px] py-[6px] text-[12px] text-[var(--ink-primary)] focus:outline-none"
+                  />
+                  <textarea
+                    rows={3}
+                    value={pbMarkdown}
+                    onChange={(e) => setPbMarkdown(e.target.value)}
+                    placeholder="Steps in SKILL.md format..."
+                    className="rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-card)] px-[10px] py-[6px] text-[12px] text-[var(--ink-primary)] focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={savingPb || !pbName.trim() || !pbMarkdown.trim()}
+                    className="cursor-pointer rounded-full bg-[var(--accent-blue)] py-[7px] text-[12px] font-semibold text-white hover:bg-[var(--accent-blue-hover)] disabled:opacity-50"
+                  >
+                    {savingPb ? "Syncing to Sprite..." : "Save SKILL.md to Sprite"}
+                  </button>
+                </form>
+              )}
+
+              <div className="flex flex-col gap-[6px]">
+                {(workerStatus?.playbooks || []).slice(0, 4).map((pb) => (
+                  <div
+                    key={pb.slug}
+                    className="flex items-center justify-between gap-2 rounded-[10px] bg-[var(--bg-subtle)] px-[10px] py-[7px]"
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate text-[12px] font-medium text-[var(--ink-primary)]">
+                        {pb.name}
+                      </div>
+                      <div className="truncate text-[10.5px] text-[var(--ink-secondary)]">
+                        {pb.slug}/SKILL.md
+                      </div>
+                    </div>
+                    {pb.preferredEngine && (
+                      <span className="shrink-0 rounded-full bg-[var(--bg-card)] px-[7px] py-[1px] text-[10px] font-medium text-[var(--ink-secondary)]">
+                        {pb.preferredEngine}
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
           </div>
         </div>
       </div>

@@ -100,12 +100,101 @@ export interface ChecklistItem {
   updatedAt: string;
 }
 
+export type WorkerCliEngine = "opencode" | "claude-code" | "codex" | "gemini";
+
+export interface WorkerCliAvailability {
+  engine: WorkerCliEngine;
+  label: string;
+  binary: string;
+  installed: boolean;
+  version?: string;
+  installCommand: string;
+  authMode: "sprite_connector" | "oauth_or_connector" | "zero_key_gateway";
+  keysOutsideSprite: true;
+}
+
+export interface StepOwnerLock {
+  taskId: string;
+  stepId: string;
+  ownerWorkerId: string;
+  ownerRole: ExecutiveRole;
+  engine: WorkerCliEngine;
+  acquiredAt: string;
+  heartbeatAt: string;
+  expiresAt: string;
+  status: "locked" | "released" | "expired";
+}
+
+export interface TeachPlaybook {
+  slug: string;
+  name: string;
+  description: string;
+  triggers: string[];
+  preferredEngine?: WorkerCliEngine;
+  markdown: string;
+  spritePath: string;
+  builtIn?: boolean;
+  updatedAt: string;
+}
+
+export type InstantCommandAction = "stop" | "pause" | "resume" | "undo" | "approve";
+
+export interface InstantCommandResult {
+  ok: boolean;
+  action: InstantCommandAction;
+  taskId: string;
+  latencyMs: number;
+  aiCostUsd: 0;
+  summary: string;
+  restoredCheckpointId?: string;
+  releasedLocks: number;
+}
+
+export interface WorkerRunRecord {
+  id: string;
+  taskId: string;
+  stepId: string;
+  stepTitle: string;
+  executiveRole: ExecutiveRole;
+  engine: WorkerCliEngine;
+  executionMode:
+    | "live_cli"
+    | "sprite_gemini_connector"
+    | "sprite_shell"
+    | "local_fallback";
+  workspaceDir: string;
+  playbookUsed?: string;
+  gitAuthor: string;
+  exitCode: number;
+  durationMs: number;
+  stdoutPreview: string;
+  filesTouched: string[];
+  startedAt: string;
+  finishedAt: string;
+}
+
+export interface WorkerRuntimeStatus {
+  spriteName: string;
+  spriteMode: "live" | "local_fallback";
+  gitBotIdentity: {
+    handle: string;
+    email: string;
+    tokenTtlMinutes: number;
+    zeroRawKeysInSprite: true;
+  };
+  clis: WorkerCliAvailability[];
+  activeLocks: StepOwnerLock[];
+  playbooks: TeachPlaybook[];
+  recentRuns: WorkerRunRecord[];
+  checkedAt: string;
+}
+
 export interface SpecialistWorker {
   id: string;
   role: string;
   executiveRole?: ExecutiveRole;
   responsibility?: string;
-  engine: "Gemini" | "OpenCode" | "Claude Code" | "Playwright";
+  engine: "Gemini" | "OpenCode" | "Claude Code" | "Codex" | "Playwright";
   status: "idle" | "working" | "done" | "fixing";
   currentAction: string;
   costUsd: number;
@@ -231,6 +320,9 @@ export interface AgentTask {
   previewUrl: string;
   projectContext?: ProjectContext;
   plan?: PmBrainPlan | null;
+  paused?: boolean;
+  activeLocks?: StepOwnerLock[];
+  workerRuns?: WorkerRunRecord[];
   workers: SpecialistWorker[];
   checklist: ChecklistItem[];
   pendingApproval: ApprovalRequest | null;

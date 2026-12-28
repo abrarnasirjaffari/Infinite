@@ -32,12 +32,34 @@ import {
   resolveProjectContext,
   type ProjectContextInput,
 } from "./planner/projectInspector.js";
+import {
+  executeWorkerStepOnSprite,
+  getWorkerRuntimeStatus,
+  normalizeWorkerEngine,
+} from "./workers/cliRunner.js";
+import {
+  detectInstantCommand,
+  executeInstantCommand,
+} from "./workers/instantCommands.js";
+import {
+  deletePlaybook,
+  listPlaybooks,
+  savePlaybook,
+  syncAllPlaybooksToSprite,
+} from "./workers/playbooks.js";
+import {
+  listActiveStepLocks,
+  StepLockConflictError,
+} from "./workers/stepLock.js";
 import type {
   AgentIdentityId,
   AgentTask,
   ChecklistItem,
+  ExecutiveRole,
+  InstantCommandAction,
   PermissionMode,
   ProjectMode,
+  WorkerCliEngine,
 } from "@infinite/shared";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -102,6 +124,13 @@ function sleep(ms: number): Promise<void> {
 
 function isTaskStopped(task: AgentTask): boolean {
   return task.status === "stopped";
+}
+
+async function waitWhilePaused(task: AgentTask): Promise<boolean> {
+  while (task.paused && !isTaskStopped(task)) {
+    await sleep(300);
+  }
+  return !isTaskStopped(task);
 }
 
 async function runGeminiPmBrainLoop(
@@ -219,8 +248,7 @@ async function runGeminiPmBrainLoop(
       approvalIdx !== -1 ? approvalIdx : Math.max(1, task.checklist.length - 2);
 
     for (let i = 0; i < stopBeforeIdx; i++) {
-      await sleep(1400);
-      if (isTaskStopped(task)) return;
+      if (!(await waitWhilePaused(task))) return;
 
       const step = task.checklist[i];
       const nextStep = task.checklist[i + 1];
@@ -239,6 +267,56 @@ async function runGeminiPmBrainLoop(
         });
         broadcast("task:update", task);
         return;
+      }
+
+      // Execute Step 1 LIVE inside Fly.io Sprite with One-Owner Step Lock, Teach Mode SKILL.md & infinite[bot] commit!
+      if (i === 0) {
+        const ownerWorker =
+          task.workers.find((w) => w.executiveRole === step.executiveRole) ||
+          task.workers[0];
+        task.status = "working";
+        task.statusHeadline = `[${step.executiveRole || "CTO"}] Running "${step.title}" inside ${spriteRuntime.spriteName}...`;
+        broadcast("task:update", task);
+
+        try {
+          const runRecord = await executeWorkerStepOnSprite({
+            taskId: task.id,
+            taskTitle: task.title,
+            instruction: task.instruction,
+            stepId: step.id,
+            stepTitle: step.title,
+            stepDetail: step.detail,
+            executiveRole: (step.executiveRole || "CTO") as ExecutiveRole,
+            workerLabel: step.worker || ownerWorker?.engine || "OpenCode",
+            workerId: ownerWorker?.id || "w_cto_1",
+            projectContext: task.projectContext,
+          });
+          task.workerRuns = [runRecord, ...(task.workerRuns || [])];
+          task.activeLocks = listActiveStepLocks(task.id);
+          task.logs.push({
+            id: `l_${Date.now()}_wrun`,
+            timestamp: tsNow(),
+            actor: `${runRecord.executiveRole} · ${runRecord.engine}`,
+            level: "success",
+            message: `Sprite worker (${runRecord.executionMode}, ${runRecord.durationMs}ms) committed ${runRecord.filesTouched.join(", ")} as ${runRecord.gitAuthor}${runRecord.playbookUsed ? ` [SKILL: ${runRecord.playbookUsed}]` : ""}`,
+          });
+          broadcast("worker:run", runRecord);
+        } catch (err) {
+          task.logs.push({
+            id: `l_${Date.now()}_werr`,
+            timestamp: tsNow(),
+            actor: "Sprite Worker",
+            level: "warn",
+            message:
+              err instanceof Error
+                ? `Worker step fallback: ${err.message}`
+                : "Worker step fallback",
+          });
+        }
+        if (!(await waitWhilePaused(task))) return;
+      } else {
+        await sleep(1200);
+        if (!(await waitWhilePaused(task))) return;
       }
 
       // 80% Paperclip warning threshold
@@ -266,8 +344,8 @@ async function runGeminiPmBrainLoop(
         step.status = "fixing";
         step.updatedAt = tsNow();
         broadcast("task:update", task);
-        await sleep(1100);
-        if (isTaskStopped(task)) return;
+        await sleep(1000);
+        if (!(await waitWhilePaused(task))) return;
       }
 
       step.status = "done";
@@ -771,6 +849,163 @@ app.post("/api/brain/plan", async (req, res) => {
   }
 });
 
+// === Sprite Worker CLIs, One-Owner Step Locks, Teach Mode SKILL.md & Instant Zero-AI Commands ===
+
+app.get("/api/workers/status", async (req, res) => {
+  try {
+    const refresh = req.query.refresh === "1" || req.query.refresh === "true";
+    const status = await getWorkerRuntimeStatus(refresh);
+    res.json(status);
+  } catch (err) {
+    res.status(500).json({
+      error:
+        err instanceof Error ? err.message : "Failed to inspect Sprite workers",
+    });
+  }
+});
+
+app.post("/api/workers/run-step", async (req, res) => {
+  const taskId = String(req.body?.taskId || tasks[0]?.id || "task_manual");
+  const task = tasks.find((t) => t.id === taskId);
+  const stepTitle = String(req.body?.stepTitle || "").trim();
+  if (!stepTitle) {
+    res.status(400).json({ error: "stepTitle is required." });
+    return;
+  }
+
+  try {
+    const run = await executeWorkerStepOnSprite({
+      taskId,
+      taskTitle: task?.title || stepTitle,
+      instruction: String(
+        req.body?.instruction || task?.instruction || stepTitle
+      ),
+      stepId: String(req.body?.stepId || `step_${Date.now().toString().slice(-4)}`),
+      stepTitle,
+      stepDetail: String(req.body?.stepDetail || stepTitle),
+      executiveRole: (req.body?.executiveRole || "CTO") as ExecutiveRole,
+      workerLabel: String(req.body?.workerLabel || "OpenCode"),
+      workerId: String(req.body?.workerId || `w_manual_${Date.now().toString().slice(-3)}`),
+      projectContext: req.body?.projectContext || task?.projectContext,
+      preferredEngine: req.body?.engine
+        ? normalizeWorkerEngine(String(req.body.engine))
+        : undefined,
+    });
+    if (task) {
+      task.workerRuns = [run, ...(task.workerRuns || [])];
+      task.activeLocks = listActiveStepLocks(task.id);
+      broadcast("task:update", task);
+    }
+    broadcast("worker:run", run);
+    res.status(201).json({ run });
+  } catch (err) {
+    if (err instanceof StepLockConflictError) {
+      res.status(409).json({
+        error: err.message,
+        existingLock: err.existingLock,
+      });
+      return;
+    }
+    res.status(500).json({
+      error:
+        err instanceof Error ? err.message : "Sprite worker execution failed",
+    });
+  }
+});
+
+app.get("/api/playbooks", (_req, res) => {
+  res.json({ playbooks: listPlaybooks() });
+});
+
+app.post("/api/playbooks", async (req, res) => {
+  const name = String(req.body?.name || "").trim();
+  const markdown = String(req.body?.markdown || "").trim();
+  if (!name || !markdown) {
+    res.status(400).json({ error: "name and markdown are required." });
+    return;
+  }
+  try {
+    const triggers = Array.isArray(req.body?.triggers)
+      ? req.body.triggers.map((t: unknown) => String(t))
+      : typeof req.body?.triggers === "string"
+        ? req.body.triggers.split(",").map((s: string) => s.trim())
+        : undefined;
+    const saved = await savePlaybook({
+      slug: req.body?.slug ? String(req.body.slug) : undefined,
+      name,
+      description: String(req.body?.description || name),
+      triggers,
+      preferredEngine: req.body?.preferredEngine as WorkerCliEngine | undefined,
+      markdown,
+    });
+    broadcast("playbooks:update", listPlaybooks());
+    res.status(201).json({ ...saved, playbooks: listPlaybooks() });
+  } catch (err) {
+    res.status(500).json({
+      error:
+        err instanceof Error ? err.message : "Failed to save Teach Mode playbook",
+    });
+  }
+});
+
+app.post("/api/playbooks/sync", async (_req, res) => {
+  try {
+    const result = await syncAllPlaybooksToSprite();
+    res.json({ ...result, playbooks: listPlaybooks() });
+  } catch (err) {
+    res.status(500).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : "Failed to sync SKILL.md playbooks to Sprite",
+    });
+  }
+});
+
+app.delete("/api/playbooks/:slug", async (req, res) => {
+  const deleted = await deletePlaybook(req.params.slug);
+  if (!deleted) {
+    res.status(404).json({
+      error: "Playbook not found or is a protected built-in playbook.",
+    });
+    return;
+  }
+  broadcast("playbooks:update", listPlaybooks());
+  res.json({ ok: true, playbooks: listPlaybooks() });
+});
+
+app.post("/api/tasks/:id/command", async (req, res) => {
+  const task = tasks.find((t) => t.id === req.params.id);
+  if (!task) {
+    res.status(404).json({ error: "Task not found." });
+    return;
+  }
+
+  const rawAction = String(req.body?.action || req.body?.text || "").trim();
+  const action: InstantCommandAction | null =
+    (["stop", "pause", "resume", "undo", "approve"].includes(
+      rawAction.toLowerCase()
+    )
+      ? (rawAction.toLowerCase() as InstantCommandAction)
+      : detectInstantCommand(rawAction));
+
+  if (!action) {
+    res.status(400).json({
+      error: "action must be one of: stop, pause, resume, undo, approve.",
+    });
+    return;
+  }
+
+  const result = await executeInstantCommand(action, task, {
+    checkpointId: req.body?.checkpointId
+      ? String(req.body.checkpointId)
+      : undefined,
+    source: req.body?.source ? String(req.body.source) : "web",
+  });
+  broadcast("task:update", task);
+  res.json({ result, task });
+});
+
 // === Task Control Plane Endpoints ===
 
 app.get("/api/tasks", (_req, res) => {
@@ -939,23 +1174,17 @@ app.post("/api/tasks/:id/restore", async (req, res) => {
   res.json({ task, restoredLive });
 });
 
-app.post("/api/tasks/:id/stop", (req, res) => {
+app.post("/api/tasks/:id/stop", async (req, res) => {
   const task = tasks.find((t) => t.id === req.params.id);
   if (!task) {
     res.status(404).json({ error: "Task not found." });
     return;
   }
-  task.status = "stopped";
-  task.statusHeadline = "Hard stopped — spend frozen & state saved";
-  task.logs.push({
-    id: `l_${Date.now()}`,
-    timestamp: tsNow(),
-    actor: "Budget Cap",
-    level: "warn",
-    message: `Emergency hard stop triggered at $${task.spentUsd.toFixed(2)} / $${task.budgetCapUsd.toFixed(2)}`,
+  const result = await executeInstantCommand("stop", task, {
+    source: "hard-stop",
   });
   broadcast("task:update", task);
-  res.json({ task });
+  res.json({ task, result });
 });
 
 const port = Number(process.env.PORT || 4000);

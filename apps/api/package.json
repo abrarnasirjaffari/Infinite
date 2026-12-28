@@ -12,7 +12,8 @@
     "sprite:sync-connectors": "tsx src/sprites/provision-cli.ts sync-connectors",
     "sprite:verify-connectors": "tsx src/sprites/provision-cli.ts verify-connectors",
     "auth:verify-workos": "tsx src/auth/verify-workos-cli.ts",
-    "brain:verify": "tsx src/planner/verify-brain-cli.ts"
+    "brain:verify": "tsx src/planner/verify-brain-cli.ts",
+    "workers:verify": "tsx src/workers/verify-workers-cli.ts"
   },
   "dependencies": {
     "@fly/sprites": "^0.3.0",

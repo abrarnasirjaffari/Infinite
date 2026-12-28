@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type {
   AgentIdentityId,
   AgentProfile,
@@ -8,9 +8,12 @@ import type {
   ApprovalRequest,
   BrainStatusInfo,
   DedicatedAgentIdentity,
+  InstantCommandAction,
   PermissionMode,
   SpriteCheckpointTestResult,
   SpriteStatusInfo,
+  WorkerCliEngine,
+  WorkerRuntimeStatus,
   WorkOSAuthSession,
 } from "@infinite/shared";
 import { X } from "lucide-react";
@@ -25,11 +28,13 @@ import {
   fetchProfile,
   fetchSpriteStatus,
   fetchTasks,
+  fetchWorkerStatus,
   getWorkOSLoginUrl,
-  hardStopTask,
   logoutWorkOSSession,
   restoreCheckpoint,
   revokeAgentIdentity,
+  saveTeachPlaybook,
+  sendInstantCommand,
   syncSpriteConnectors,
   testSpriteCheckpointRestore,
   updateAgentIdentity,
@@ -59,6 +64,10 @@ export function InfiniteWorkspace() {
     null
   );
   const [brainStatus, setBrainStatus] = useState<BrainStatusInfo | null>(null);
+  const [workerStatus, setWorkerStatus] = useState<WorkerRuntimeStatus | null>(
+    null
+  );
+  const lastEscPressRef = useRef<number>(0);
   const [authSession, setAuthSession] = useState<WorkOSAuthSession | null>(
     null
   );
@@ -100,6 +109,7 @@ export function InfiniteWorkspace() {
           loadedProfile,
           loadedSprite,
           loadedBrain,
+          loadedWorkers,
           loadedAuth,
           loadedIdentity,
         ] = await Promise.all([
@@ -107,6 +117,7 @@ export function InfiniteWorkspace() {
           fetchProfile(),
           fetchSpriteStatus().catch(() => null),
           fetchBrainStatus().catch(() => null),
+          fetchWorkerStatus().catch(() => null),
           fetchAuthSession().catch(() => null),
           fetchAgentIdentity().catch(() => null),
         ]);
@@ -118,6 +129,7 @@ export function InfiniteWorkspace() {
         setProfile(loadedProfile);
         if (loadedSprite) setSpriteStatus(loadedSprite);
         if (loadedBrain) setBrainStatus(loadedBrain);
+        if (loadedWorkers) setWorkerStatus(loadedWorkers);
         if (loadedAuth) setAuthSession(loadedAuth);
         if (loadedIdentity) setAgentIdentity(loadedIdentity);
         setApiConnected(true);
@@ -151,6 +163,19 @@ export function InfiniteWorkspace() {
             );
           } else if (msg.event === "agent:identity") {
             setAgentIdentity(msg.payload);
+          } else if (msg.event === "playbooks:update") {
+            setWorkerStatus((prev) =>
+              prev ? { ...prev, playbooks: msg.payload } : prev
+            );
+          } else if (msg.event === "worker:run") {
+            setWorkerStatus((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    recentRuns: [msg.payload, ...prev.recentRuns].slice(0, 15),
+                  }
+                : prev
+            );
           }
         } catch {
           // ignore malformed messages
@@ -495,32 +520,127 @@ export function InfiniteWorkspace() {
     showToast(`Fly.io Sprite restored to ${label}.`);
   }
 
-  async function handleHardStop() {
+  async function handleInstantCommand(
+    action: InstantCommandAction,
+    source = "web"
+  ) {
+    if (action === "approve") {
+      await handleDecideApproval("approve", "web");
+      return;
+    }
+
     if (apiConnected) {
       try {
-        const updated = await hardStopTask(selectedTask.id);
-        setTasks((prev) =>
-          prev.map((t) => (t.id === updated.id ? updated : t))
+        const { result, task } = await sendInstantCommand(
+          selectedTask.id,
+          action,
+          source
         );
-        showToast("Hard stop triggered — Sprite paused and spending frozen.");
+        setTasks((prev) => prev.map((t) => (t.id === task.id ? task : t)));
+        showToast(
+          `[${action.toUpperCase()} · ${result.latencyMs}ms · $0] ${result.summary}`
+        );
         return;
       } catch {
-        // fallback locally
+        // fallback locally below
       }
     }
 
-    setTasks((prev) =>
-      prev.map((t) =>
-        t.id === selectedTask.id
-          ? {
-              ...t,
-              status: "stopped",
-              statusHeadline: "Paused — hard budget stop active",
-            }
-          : t
-      )
-    );
-    showToast("Hard stop triggered — Sprite paused and spending frozen.");
+    const t0 = performance.now();
+    if (action === "stop") {
+      setTasks((prev) =>
+        prev.map((t) =>
+          t.id === selectedTask.id
+            ? {
+                ...t,
+                paused: false,
+                status: "stopped",
+                statusHeadline: "Instant stop — spend frozen & locks released",
+              }
+            : t
+        )
+      );
+    } else if (action === "pause") {
+      setTasks((prev) =>
+        prev.map((t) =>
+          t.id === selectedTask.id
+            ? {
+                ...t,
+                paused: true,
+                statusHeadline: "Paused — checkpoint preserved for 48h resume",
+              }
+            : t
+        )
+      );
+    } else if (action === "resume") {
+      setTasks((prev) =>
+        prev.map((t) =>
+          t.id === selectedTask.id
+            ? {
+                ...t,
+                paused: false,
+                status: t.status === "stopped" ? "working" : t.status,
+                statusHeadline: "Resumed from checkpoint",
+              }
+            : t
+        )
+      );
+    } else if (action === "undo") {
+      await handleRestoreCheckpoint(
+        selectedTask.checkpoints[0]?.id || selectedTask.activeCheckpointId
+      );
+      return;
+    }
+    const ms = Math.max(1, Math.round(performance.now() - t0));
+    showToast(`[${action.toUpperCase()} · ${ms}ms · $0] Executed instantly.`);
+  }
+
+  async function handleSavePlaybook(input: {
+    name: string;
+    description: string;
+    triggers?: string[];
+    preferredEngine?: WorkerCliEngine;
+    markdown: string;
+  }) {
+    if (!apiConnected) {
+      showToast("Start Control Plane API (pnpm dev:api) to sync SKILL.md to Sprite.");
+      return;
+    }
+    try {
+      const saved = await saveTeachPlaybook(input);
+      setWorkerStatus((prev) =>
+        prev ? { ...prev, playbooks: saved.playbooks } : prev
+      );
+      showToast(
+        saved.syncedToSprite
+          ? `Saved "${saved.playbook.name}" SKILL.md directly to Fly.io Sprite.`
+          : `Saved "${saved.playbook.name}" playbook.`
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Failed to save SKILL.md playbook."
+      );
+    }
+  }
+
+  // Freefall-style Double-Esc (Esc Esc) instant zero-AI emergency stop
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key !== "Escape") return;
+      const now = Date.now();
+      if (now - lastEscPressRef.current < 450) {
+        lastEscPressRef.current = 0;
+        void handleInstantCommand("stop", "esc-esc");
+      } else {
+        lastEscPressRef.current = now;
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
+
+  async function handleHardStop() {
+    await handleInstantCommand("stop", "hard-stop");
   }
 
   function handleVoicePrompt() {
@@ -565,7 +685,7 @@ export function InfiniteWorkspace() {
             onSelectTask={(id) => setSelectedId(id)}
             onStartGoal={handleStartGoal}
             onDecideApproval={handleDecideApproval}
-            onPauseTask={handleHardStop}
+            onInstantCommand={handleInstantCommand}
             onOpenPreview={() => setPreviewOpen(true)}
             onVoicePrompt={handleVoicePrompt}
             voiceListening={voiceListening}
@@ -578,6 +698,7 @@ export function InfiniteWorkspace() {
             task={selectedTask}
             spriteStatus={spriteStatus}
             brainStatus={brainStatus}
+            workerStatus={workerStatus}
             onOpenChat={() => setActiveScreen("chat")}
             onNewGoal={() => {
               setActiveScreen("chat");
@@ -587,6 +708,7 @@ export function InfiniteWorkspace() {
             }}
             onSaveCheckpoint={handleSaveCheckpoint}
             onRestoreCheckpoint={handleRestoreCheckpoint}
+            onSavePlaybook={handleSavePlaybook}
           />
         )}
 

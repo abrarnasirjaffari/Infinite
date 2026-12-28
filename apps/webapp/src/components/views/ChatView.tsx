@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import type {
   AgentTask,
   BrainStatusInfo,
+  InstantCommandAction,
   ProjectMode,
 } from "@infinite/shared";
 import {
@@ -15,9 +16,12 @@ import {
   Mic,
   PanelRight,
   Plus,
+  RotateCcw,
   Search,
   Shield,
   Sparkles,
+  Square,
+  Terminal,
   Zap,
 } from "lucide-react";
 import { AppLogoOrb } from "../AppLogoOrb";
@@ -39,7 +43,10 @@ interface ChatViewProps {
     decision: "approve" | "reject",
     via?: "web" | "voice"
   ) => Promise<void>;
-  onPauseTask: () => Promise<void>;
+  onInstantCommand: (
+    action: InstantCommandAction,
+    source?: string
+  ) => Promise<void>;
   onOpenPreview: () => void;
   onVoicePrompt: () => void;
   voiceListening: boolean;
@@ -54,7 +61,7 @@ export function ChatView({
   onSelectTask,
   onStartGoal,
   onDecideApproval,
-  onPauseTask,
+  onInstantCommand,
   onOpenPreview,
   onVoicePrompt,
   voiceListening,
@@ -100,6 +107,28 @@ export function ChatView({
     e.preventDefault();
     if (!prompt.trim() || submitting) return;
     const text = prompt.trim();
+
+    // Freefall-style instant zero-AI commands (~25ms, $0.00 cost) right from Chat
+    const cmdLower = text.toLowerCase();
+    const instantMap: Record<string, InstantCommandAction> = {
+      stop: "stop",
+      "/stop": "stop",
+      abort: "stop",
+      pause: "pause",
+      "/pause": "pause",
+      resume: "resume",
+      "/resume": "resume",
+      undo: "undo",
+      "/undo": "undo",
+      rollback: "undo",
+      "/approve": "approve",
+    };
+    if (instantMap[cmdLower]) {
+      setPrompt("");
+      await onInstantCommand(instantMap[cmdLower], "chat-command");
+      return;
+    }
+
     const projectContext: TaskProjectInput =
       projectMode === "existing_github"
         ? {
@@ -123,7 +152,6 @@ export function ChatView({
     Math.round((selectedTask.spentUsd / Math.max(1, selectedTask.budgetCapUsd)) * 100)
   );
 
-  const isWaiting = Boolean(selectedTask.pendingApproval);
   const activeSnapshot =
     selectedTask.checkpoints[0]?.label || "Snapshot #14";
 
@@ -427,6 +455,44 @@ export function ChatView({
                   </span>
                 </div>
               )}
+            </div>
+          )}
+
+          {/* Latest Live Sprite Worker Run Card */}
+          {selectedTask.workerRuns && selectedTask.workerRuns.length > 0 && (
+            <div className="flex flex-col gap-[8px] rounded-[18px] border border-[var(--border-card)] bg-[var(--bg-subtle)] p-[14px]">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+                <div className="flex items-center gap-[6px] font-semibold text-[var(--ink-primary)]">
+                  <Terminal className="size-[14px] text-[var(--accent-blue)]" />
+                  <span>
+                    Sprite Worker ({selectedTask.workerRuns[0].executiveRole} ·{" "}
+                    {selectedTask.workerRuns[0].engine})
+                  </span>
+                  {selectedTask.workerRuns[0].playbookUsed && (
+                    <span className="rounded-full bg-[var(--bg-card)] px-[8px] py-[1px] text-[11px] font-medium text-[var(--accent-blue)]">
+                      SKILL.md: {selectedTask.workerRuns[0].playbookUsed}
+                    </span>
+                  )}
+                </div>
+                <span className="text-[11.5px] text-[var(--ink-secondary)]">
+                  {selectedTask.workerRuns[0].durationMs}ms ·{" "}
+                  {selectedTask.workerRuns[0].gitAuthor.split(" ")[0]}
+                </span>
+              </div>
+              <p className="line-clamp-2 text-[12.5px] text-[var(--ink-secondary)]">
+                {selectedTask.workerRuns[0].stdoutPreview}
+              </p>
+              <div className="flex flex-wrap items-center gap-[6px] text-[11px] text-[var(--ink-secondary)]">
+                <span>Files:</span>
+                {selectedTask.workerRuns[0].filesTouched.map((f) => (
+                  <span
+                    key={f}
+                    className="rounded-md bg-[var(--bg-card)] px-[7px] py-[2px] font-mono text-[10.5px] text-[var(--ink-primary)]"
+                  >
+                    {f}
+                  </span>
+                ))}
+              </div>
             </div>
           )}
 
@@ -800,18 +866,43 @@ export function ChatView({
             ))}
           </div>
 
-          {/* Pause Button */}
-          <button
-            type="button"
-            onClick={onPauseTask}
-            className="w-full cursor-pointer rounded-full bg-[var(--bg-subtle)] py-[10px] text-[13.5px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)]"
-          >
-            {selectedTask.status === "stopped"
-              ? "Paused"
-              : isWaiting
-                ? "Pause"
-                : "Pause"}
-          </button>
+          {/* Instant Zero-AI Controls ($0 · Esc Esc) */}
+          <div className="flex flex-col gap-[8px]">
+            <div className="flex items-center justify-between text-[11.5px] text-[var(--ink-secondary)]">
+              <span className="font-medium">Instant controls ($0 AI)</span>
+              <span>Esc Esc to stop</span>
+            </div>
+            <div className="grid grid-cols-3 gap-[6px]">
+              <button
+                type="button"
+                onClick={() =>
+                  onInstantCommand(
+                    selectedTask.paused ? "resume" : "pause",
+                    "inspector"
+                  )
+                }
+                className="cursor-pointer rounded-full bg-[var(--bg-subtle)] py-[8px] text-[12.5px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)]"
+              >
+                {selectedTask.paused ? "Resume" : "Pause"}
+              </button>
+              <button
+                type="button"
+                onClick={() => onInstantCommand("undo", "inspector")}
+                className="inline-flex cursor-pointer items-center justify-center gap-[4px] rounded-full bg-[var(--bg-subtle)] py-[8px] text-[12.5px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)]"
+              >
+                <RotateCcw className="size-[12px]" />
+                Undo
+              </button>
+              <button
+                type="button"
+                onClick={() => onInstantCommand("stop", "inspector")}
+                className="inline-flex cursor-pointer items-center justify-center gap-[4px] rounded-full bg-[var(--bg-subtle)] py-[8px] text-[12.5px] font-medium text-[var(--accent-red)] transition-colors hover:bg-[var(--bg-active-row)]"
+              >
+                <Square className="size-[11px]" />
+                Stop
+              </button>
+            </div>
+          </div>
         </aside>
       )}
     </div>

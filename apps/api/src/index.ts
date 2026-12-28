@@ -69,6 +69,11 @@ import {
   persistTaskState,
   recordPauseProofSpend,
 } from "./resilience/stateStore.js";
+import { browseLocalProjects, runInfiniteDoctor } from "./speed/doctor.js";
+import {
+  getSpeedClockSummary,
+  recordSpeedClock,
+} from "./speed/speedClocks.js";
 import type {
   AgentIdentityId,
   AgentTask,
@@ -250,6 +255,12 @@ async function runTaskMilestonesFromIndex(
         });
         task.workerRuns = [runRecord, ...(task.workerRuns || [])];
         task.activeLocks = listActiveStepLocks(task.id);
+        recordSpeedClock({
+          stage: "worker_run",
+          label: `${runRecord.executiveRole} (${runRecord.engine})`,
+          latencyMs: runRecord.durationMs,
+          aiCostUsd: stepCost,
+        });
         task.logs.push({
           id: `l_${Date.now()}_wrun`,
           timestamp: tsNow(),
@@ -342,6 +353,12 @@ async function runTaskMilestonesFromIndex(
           },
         });
         task.qualityReports = [report, ...(task.qualityReports || [])];
+        recordSpeedClock({
+          stage: "quality_gate",
+          label: `NOCA Quality Gate (${report.attempts.length} attempt${report.attempts.length > 1 ? "s" : ""})`,
+          latencyMs: report.totalDurationMs,
+          aiCostUsd: 0.05,
+        });
         step.detail = `Verified by NOCA Proof Checker (${report.finalScore}/100 across ${report.attempts.length} attempt${report.attempts.length > 1 ? "s" : ""}).`;
         broadcast("quality:report", { taskId: task.id, report });
       } catch (err) {
@@ -490,6 +507,12 @@ async function runGeminiPmBrainLoop(
         },
         onFastCheck: (check) => {
           if (task.status === "stopped") return;
+          recordSpeedClock({
+            stage: "fast_check",
+            label: `${check.model} (${check.kind})`,
+            latencyMs: check.latencyMs,
+            aiCostUsd: check.estimatedCostUsd,
+          });
           task.spentUsd = Number(
             (task.spentUsd + Math.max(0.01, check.estimatedCostUsd)).toFixed(2)
           );
@@ -508,6 +531,12 @@ async function runGeminiPmBrainLoop(
           streamedSteps[index] = step;
           task.checklist = streamedSteps.filter(Boolean);
           if (index === 0) {
+            recordSpeedClock({
+              stage: "step1_dispatch",
+              label: `Step 1: ${step.title.slice(0, 32)}`,
+              latencyMs: firstStepDispatchedMs,
+              aiCostUsd: 0.01,
+            });
             task.status = "working";
             task.statusHeadline = `Step 1 dispatched in ${firstStepDispatchedMs}ms — streaming remaining steps...`;
             task.logs.push({
@@ -1130,6 +1159,12 @@ app.post("/api/tasks/:id/command", async (req, res) => {
       : undefined,
     source: req.body?.source ? String(req.body.source) : "web",
   });
+  recordSpeedClock({
+    stage: "zero_ai_command",
+    label: `Instant ${action.toUpperCase()} ($0 AI)`,
+    latencyMs: result.latencyMs,
+    aiCostUsd: 0,
+  });
   await persistTaskState(task, { mirrorToSprite: false }).catch(
     () => undefined
   );
@@ -1236,6 +1271,29 @@ app.post("/api/lessons/recall", async (req, res) => {
   const topK = Number(req.body?.topK ?? 3);
   const lessons = await recallBugFixLessons(query, topK);
   res.json({ lessons });
+});
+
+// === Freefall Speed Engine, infinite doctor & Existing Project Browser ===
+
+app.get("/api/doctor", async (_req, res) => {
+  try {
+    const report = await runInfiniteDoctor();
+    res.json(report);
+  } catch (err) {
+    res.status(500).json({
+      error:
+        err instanceof Error ? err.message : "infinite doctor check failed",
+    });
+  }
+});
+
+app.get("/api/speed/metrics", (_req, res) => {
+  res.json(getSpeedClockSummary());
+});
+
+app.get("/api/projects/local-browse", (req, res) => {
+  const dir = typeof req.query.dir === "string" ? req.query.dir : undefined;
+  res.json(browseLocalProjects(dir));
 });
 
 // === 48h Durable Checkpoints, NOCA Safe Crash Recovery & Auto-Resume ===

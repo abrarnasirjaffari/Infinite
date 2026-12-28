@@ -253,6 +253,56 @@ export interface TaskResilienceState {
   budgetLedger: TaskBudgetLedger;
 }
 
+export interface SpeedClockSample {
+  id: string;
+  stage:
+    | "fast_check"
+    | "step1_dispatch"
+    | "plan_total"
+    | "zero_ai_command"
+    | "worker_run"
+    | "quality_gate";
+  label: string;
+  latencyMs: number;
+  aiCostUsd: number;
+  recordedAt: string;
+}
+
+export interface SpeedClockSummary {
+  totalSamples: number;
+  zeroAiCommandCount: number;
+  avgFastCheckMs: number;
+  avgStep1DispatchMs: number;
+  avgZeroAiCommandMs: number;
+  recentSamples: SpeedClockSample[];
+}
+
+export interface DoctorCheckItem {
+  id: string;
+  name: string;
+  status: "pass" | "warn" | "fail";
+  detail: string;
+  durationMs: number;
+}
+
+export interface DoctorReport {
+  ok: boolean;
+  passedCount: number;
+  warnCount: number;
+  failCount: number;
+  totalDurationMs: number;
+  checks: DoctorCheckItem[];
+  speedClocks: SpeedClockSummary;
+  checkedAt: string;
+}
+
+export interface LocalProjectEntry {
+  name: string;
+  path: string;
+  stackHints: string[];
+  hasGit: boolean;
+}
+
 export interface ResilienceStatusSummary {
   storageDir: string;
   spriteStateDir: string;

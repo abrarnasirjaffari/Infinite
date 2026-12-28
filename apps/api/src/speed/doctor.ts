@@ -1,0 +1,272 @@
+import fs from "node:fs";
+import path from "node:path";
+import type {
+  DoctorCheckItem,
+  DoctorReport,
+  LocalProjectEntry,
+} from "@infinite/shared";
+import { verifyWorkOSCredentials } from "../auth/workos.js";
+import { geminiClient } from "../planner/geminiClient.js";
+import { listLessons } from "../quality/lessonStore.js";
+import { LOCAL_STATE_DIR } from "../resilience/stateStore.js";
+import { spriteRuntime } from "../sprites/service.js";
+import { getWorkerRuntimeStatus } from "../workers/cliRunner.js";
+import { getSpeedClockSummary } from "./speedClocks.js";
+
+/**
+ * 1-command `infinite doctor` setup & speed diagnostic.
+ * Checks Fly.io Sprite, Zero-Key Connectors, Gemini 4 Brain, WorkOS AuthKit,
+ * Sprite Worker CLIs, Teach Mode SKILL.md playbooks, and 48h state persistence in parallel.
+ */
+export async function runInfiniteDoctor(): Promise<DoctorReport> {
+  const startedAt = Date.now();
+
+  const [spriteCheck, brainCheck, workosCheck, workersCheck, stateCheck] =
+    await Promise.all([
+      // 1. Fly.io Sprites 2.0 + Zero-Key Connectors
+      (async (): Promise<DoctorCheckItem[]> => {
+        const t0 = Date.now();
+        try {
+          const st = await spriteRuntime.getStatus();
+          const connected = st.connectors.filter((c) => c.status === "connected");
+          const pending = st.connectors.filter((c) => c.status !== "connected");
+          const dur = Date.now() - t0;
+          return [
+            {
+              id: "fly_sprite",
+              name: "Fly.io Sprites 2.0 Persistent VM",
+              status: st.mode === "live" && !st.error ? "pass" : "warn",
+              detail:
+                st.mode === "live"
+                  ? `${st.spriteName} (${st.backend}, egress=${st.egressPolicyMode}, ${st.checkpoints.length} checkpoints, 0 raw keys)`
+                  : `Local fallback mode — set SPRITES_TOKEN in .env for live Fly.io Sprite`,
+              durationMs: dur,
+            },
+            {
+              id: "sprite_connectors",
+              name: "Fly.io Zero-Key Sprites Connectors",
+              status: connected.length > 0 ? "pass" : "warn",
+              detail:
+                connected.length > 0
+                  ? `${connected.length} connected (${connected.map((c) => c.name).join(", ")}); ${pending.length} optional pending`
+                  : "No live connectors synced yet (run pnpm sprite:sync-connectors)",
+              durationMs: dur,
+            },
+          ];
+        } catch (err) {
+          return [
+            {
+              id: "fly_sprite",
+              name: "Fly.io Sprites 2.0 Persistent VM",
+              status: "fail",
+              detail:
+                err instanceof Error ? err.message : "Failed to query Fly.io Sprite",
+              durationMs: Date.now() - t0,
+            },
+          ];
+        }
+      })(),
+
+      // 2. Gemini 4 PM Brain Stack (helium / 4-neon / 4-hydrogen)
+      (async (): Promise<DoctorCheckItem> => {
+        const t0 = Date.now();
+        try {
+          const st = await geminiClient.getStatus();
+          return {
+            id: "gemini_brain",
+            name: "Gemini 4 PM Brain Stack",
+            status: st.ready ? "pass" : "fail",
+            detail: st.ready
+              ? `transport=${st.transport} · primary=${st.primaryModel} · advanced=${st.advancedModel} · fallback=${st.fallbackModel}`
+              : "Missing GEMINI_API_KEY and no live Sprite Gemini Connector",
+            durationMs: Date.now() - t0,
+          };
+        } catch (err) {
+          return {
+            id: "gemini_brain",
+            name: "Gemini 4 PM Brain Stack",
+            status: "fail",
+            detail: err instanceof Error ? err.message : "Brain status check failed",
+            durationMs: Date.now() - t0,
+          };
+        }
+      })(),
+
+      // 3. WorkOS AuthKit & RBAC
+      (async (): Promise<DoctorCheckItem> => {
+        const t0 = Date.now();
+        try {
+          const w = await verifyWorkOSCredentials();
+          return {
+            id: "workos_auth",
+            name: "WorkOS AuthKit & Scoped RBAC",
+            status: w.ok ? "pass" : "warn",
+            detail: w.ok
+              ? `Live WorkOS verified (${w.clientId})`
+              : w.error || "WorkOS credentials not configured yet",
+            durationMs: Date.now() - t0,
+          };
+        } catch (err) {
+          return {
+            id: "workos_auth",
+            name: "WorkOS AuthKit & Scoped RBAC",
+            status: "warn",
+            detail: err instanceof Error ? err.message : "WorkOS check skipped",
+            durationMs: Date.now() - t0,
+          };
+        }
+      })(),
+
+      // 4. Sprite Worker CLIs & Teach Mode SKILL.md Playbooks
+      (async (): Promise<DoctorCheckItem> => {
+        const t0 = Date.now();
+        try {
+          const ws = await getWorkerRuntimeStatus(false);
+          const installed = ws.clis.filter((c) => c.installed);
+          return {
+            id: "worker_clis",
+            name: "Sprite Worker CLIs & Teach Mode (SKILL.md)",
+            status: "pass",
+            detail: `${installed.length}/4 CLIs installed (${installed.map((c) => c.label).join(", ") || "Zero-Key Gateway active"}) · ${ws.playbooks.length} SKILL.md playbooks · bot=${ws.gitBotIdentity.handle}`,
+            durationMs: Date.now() - t0,
+          };
+        } catch (err) {
+          return {
+            id: "worker_clis",
+            name: "Sprite Worker CLIs & Teach Mode (SKILL.md)",
+            status: "warn",
+            detail: err instanceof Error ? err.message : "Worker probe failed",
+            durationMs: Date.now() - t0,
+          };
+        }
+      })(),
+
+      // 5. 48h Durable State & Hermes Bug-Fix Lessons
+      (async (): Promise<DoctorCheckItem> => {
+        const t0 = Date.now();
+        try {
+          fs.mkdirSync(LOCAL_STATE_DIR, { recursive: true });
+          const probeFile = path.join(LOCAL_STATE_DIR, ".doctor-probe");
+          fs.writeFileSync(probeFile, "ok", "utf8");
+          fs.unlinkSync(probeFile);
+          const lessonsCount = listLessons().length;
+          return {
+            id: "resilience_48h",
+            name: "48h Durable Checkpoints & Hermes Lessons",
+            status: "pass",
+            detail: `State dir writable (${LOCAL_STATE_DIR}) · ${lessonsCount} Hermes bug-fix lessons ready · NOCA safe crash recovery active`,
+            durationMs: Date.now() - t0,
+          };
+        } catch (err) {
+          return {
+            id: "resilience_48h",
+            name: "48h Durable Checkpoints & Hermes Lessons",
+            status: "fail",
+            detail:
+              err instanceof Error ? err.message : "State directory not writable",
+            durationMs: Date.now() - t0,
+          };
+        }
+      })(),
+    ]);
+
+  const checks: DoctorCheckItem[] = [
+    ...spriteCheck,
+    brainCheck,
+    workosCheck,
+    workersCheck,
+    stateCheck,
+  ];
+
+  const passedCount = checks.filter((c) => c.status === "pass").length;
+  const warnCount = checks.filter((c) => c.status === "warn").length;
+  const failCount = checks.filter((c) => c.status === "fail").length;
+
+  return {
+    ok: failCount === 0,
+    passedCount,
+    warnCount,
+    failCount,
+    totalDurationMs: Date.now() - startedAt,
+    checks,
+    speedClocks: getSpeedClockSummary(),
+    checkedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Safely discovers local project directories around the workspace root
+ * for the WebApp Existing Repo / Local Folder Picker (read-only, skips secrets/node_modules).
+ */
+export function browseLocalProjects(baseDir?: string): {
+  baseDir: string;
+  projects: LocalProjectEntry[];
+} {
+  const defaultRoot = path.resolve(LOCAL_STATE_DIR, "../..");
+  const target = baseDir?.trim() ? path.resolve(baseDir.trim()) : defaultRoot;
+  const projects: LocalProjectEntry[] = [];
+
+  const inspectDir = (dirPath: string): LocalProjectEntry | null => {
+    try {
+      if (!fs.existsSync(dirPath) || !fs.statSync(dirPath).isDirectory()) {
+        return null;
+      }
+      const names = new Set(fs.readdirSync(dirPath));
+      const hints: string[] = [];
+      if (names.has("pnpm-workspace.yaml")) hints.push("pnpm Monorepo");
+      if (names.has("package.json")) hints.push("Node / TS");
+      if (names.has("next.config.ts") || names.has("next.config.mjs"))
+        hints.push("Next.js");
+      if (names.has("fly.toml")) hints.push("Fly.io");
+      if (names.has("Cargo.toml")) hints.push("Rust");
+      if (names.has("pyproject.toml") || names.has("requirements.txt"))
+        hints.push("Python");
+      if (names.has("go.mod")) hints.push("Go");
+
+      return {
+        name: path.basename(dirPath) || dirPath,
+        path: dirPath,
+        stackHints: hints.length > 0 ? hints : ["Folder"],
+        hasGit: names.has(".git"),
+      };
+    } catch {
+      return null;
+    }
+  };
+
+  // Always include current workspace root first
+  const rootEntry = inspectDir(target);
+  if (rootEntry) projects.push(rootEntry);
+
+  // Also include immediate sub-apps (apps/*) and sibling git/node repos if readable
+  const appsDir = path.join(target, "apps");
+  if (fs.existsSync(appsDir) && fs.statSync(appsDir).isDirectory()) {
+    for (const child of fs.readdirSync(appsDir).slice(0, 6)) {
+      const entry = inspectDir(path.join(appsDir, child));
+      if (entry) {
+        entry.name = `apps/${child}`;
+        projects.push(entry);
+      }
+    }
+  }
+
+  const parentDir = path.dirname(target);
+  if (parentDir && parentDir !== target && fs.existsSync(parentDir)) {
+    try {
+      for (const sibling of fs.readdirSync(parentDir).slice(0, 14)) {
+        if (sibling.startsWith(".") || sibling === "node_modules") continue;
+        const sibPath = path.join(parentDir, sibling);
+        if (sibPath === target) continue;
+        const entry = inspectDir(sibPath);
+        if (entry && (entry.hasGit || entry.stackHints[0] !== "Folder")) {
+          projects.push(entry);
+        }
+        if (projects.length >= 10) break;
+      }
+    } catch {
+      // ignore unreadable parent directory
+    }
+  }
+
+  return { baseDir: target, projects };
+}

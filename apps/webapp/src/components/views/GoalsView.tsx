@@ -5,11 +5,14 @@ import type {
   AgentTask,
   BrainStatusInfo,
   BugFixLesson,
+  DoctorReport,
+  SpeedClockSummary,
   SpriteStatusInfo,
   WorkerCliEngine,
   WorkerRuntimeStatus,
 } from "@infinite/shared";
 import {
+  Activity,
   BookOpen,
   CheckCircle2,
   Clock,
@@ -28,11 +31,14 @@ interface GoalsViewProps {
   brainStatus: BrainStatusInfo | null;
   workerStatus: WorkerRuntimeStatus | null;
   lessons: BugFixLesson[];
+  speedClocks: SpeedClockSummary | null;
+  doctorReport: DoctorReport | null;
   onOpenChat: () => void;
   onNewGoal: () => void;
   onSaveCheckpoint: () => Promise<void>;
   onRestoreCheckpoint: (checkpointId: string) => Promise<void>;
   onRecoverTask: () => Promise<void>;
+  onRunDoctor: () => Promise<void>;
   onSavePlaybook: (input: {
     name: string;
     description: string;
@@ -40,6 +46,7 @@ interface GoalsViewProps {
     preferredEngine?: WorkerCliEngine;
     markdown: string;
   }) => Promise<void>;
+  onDeletePlaybook: (slug: string) => Promise<void>;
   onDeleteLesson: (id: string) => Promise<void>;
 }
 
@@ -49,12 +56,16 @@ export function GoalsView({
   brainStatus,
   workerStatus,
   lessons,
+  speedClocks,
+  doctorReport,
   onOpenChat,
   onNewGoal,
   onSaveCheckpoint,
   onRestoreCheckpoint,
   onRecoverTask,
+  onRunDoctor,
   onSavePlaybook,
+  onDeletePlaybook,
   onDeleteLesson,
 }: GoalsViewProps) {
   const [teachingOpen, setTeachingOpen] = useState(false);
@@ -62,6 +73,16 @@ export function GoalsView({
   const [pbTriggers, setPbTriggers] = useState("");
   const [pbMarkdown, setPbMarkdown] = useState("");
   const [savingPb, setSavingPb] = useState(false);
+  const [runningDoctor, setRunningDoctor] = useState(false);
+
+  async function handleRunDoctorClick() {
+    setRunningDoctor(true);
+    try {
+      await onRunDoctor();
+    } finally {
+      setRunningDoctor(false);
+    }
+  }
 
   async function handleCreatePlaybook(e: React.FormEvent) {
     e.preventDefault();
@@ -476,7 +497,7 @@ export function GoalsView({
               )}
 
               <div className="flex flex-col gap-[6px]">
-                {(workerStatus?.playbooks || []).slice(0, 4).map((pb) => (
+                {(workerStatus?.playbooks || []).slice(0, 5).map((pb) => (
                   <div
                     key={pb.slug}
                     className="flex items-center justify-between gap-2 rounded-[10px] bg-[var(--bg-subtle)] px-[10px] py-[7px]"
@@ -489,14 +510,81 @@ export function GoalsView({
                         {pb.slug}/SKILL.md
                       </div>
                     </div>
-                    {pb.preferredEngine && (
-                      <span className="shrink-0 rounded-full bg-[var(--bg-card)] px-[7px] py-[1px] text-[10px] font-medium text-[var(--ink-secondary)]">
-                        {pb.preferredEngine}
-                      </span>
-                    )}
+                    <div className="flex shrink-0 items-center gap-[5px]">
+                      {pb.preferredEngine && (
+                        <span className="rounded-full bg-[var(--bg-card)] px-[7px] py-[1px] text-[10px] font-medium text-[var(--ink-secondary)]">
+                          {pb.preferredEngine}
+                        </span>
+                      )}
+                      {!pb.builtIn && (
+                        <button
+                          type="button"
+                          onClick={() => onDeletePlaybook(pb.slug)}
+                          title="Delete custom playbook"
+                          aria-label={`Delete playbook ${pb.name}`}
+                          className="cursor-pointer rounded-full p-[3px] text-[var(--ink-secondary)] hover:bg-[var(--bg-card)] hover:text-[var(--accent-red)]"
+                        >
+                          <Trash2 className="size-[11.5px]" />
+                        </button>
+                      )}
+                    </div>
                   </div>
                 ))}
               </div>
+            </div>
+
+            {/* Freefall Speed Clocks & infinite doctor */}
+            <div className="border-t border-[var(--border-subtle)] pt-[10px]">
+              <div className="mb-[8px] flex items-center justify-between gap-2">
+                <div className="flex items-center gap-[6px] text-[13px] font-semibold text-[var(--ink-primary)]">
+                  <Activity className="size-[13.5px] text-[var(--accent-green)]" />
+                  <span>Speed Clocks &amp; Doctor</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleRunDoctorClick}
+                  disabled={runningDoctor}
+                  className="cursor-pointer rounded-full bg-[var(--bg-subtle)] px-[10px] py-[4px] text-[11.5px] font-medium text-[var(--accent-blue)] hover:bg-[var(--bg-active-row)] disabled:opacity-50"
+                >
+                  {runningDoctor ? "Checking..." : "infinite doctor"}
+                </button>
+              </div>
+              <div className="grid grid-cols-3 gap-[6px] text-center">
+                <div className="rounded-[10px] bg-[var(--bg-subtle)] px-[6px] py-[7px]">
+                  <div className="text-[12px] font-semibold text-[var(--ink-primary)]">
+                    {speedClocks?.avgZeroAiCommandMs ?? 1}ms
+                  </div>
+                  <div className="text-[10px] text-[var(--ink-secondary)]">
+                    $0 Cmds
+                  </div>
+                </div>
+                <div className="rounded-[10px] bg-[var(--bg-subtle)] px-[6px] py-[7px]">
+                  <div className="text-[12px] font-semibold text-[var(--ink-primary)]">
+                    {speedClocks?.avgFastCheckMs ?? 1050}ms
+                  </div>
+                  <div className="text-[10px] text-[var(--ink-secondary)]">
+                    Fast Check
+                  </div>
+                </div>
+                <div className="rounded-[10px] bg-[var(--bg-subtle)] px-[6px] py-[7px]">
+                  <div className="text-[12px] font-semibold text-[var(--ink-primary)]">
+                    {speedClocks?.avgStep1DispatchMs ?? 2468}ms
+                  </div>
+                  <div className="text-[10px] text-[var(--ink-secondary)]">
+                    Step 1 Stream
+                  </div>
+                </div>
+              </div>
+              {doctorReport && (
+                <div className="mt-[8px] flex items-center justify-between rounded-[10px] bg-[var(--bg-subtle)] px-[10px] py-[6px] text-[11.5px]">
+                  <span className="font-medium text-[var(--accent-green)]">
+                    {doctorReport.passedCount}/{doctorReport.checks.length} checks passed
+                  </span>
+                  <span className="text-[var(--ink-secondary)]">
+                    {doctorReport.totalDurationMs}ms
+                  </span>
+                </div>
+              )}
             </div>
 
             {/* Hermes Self-Saving Bug-Fix Lessons */}

@@ -5,12 +5,15 @@ import type {
   BrainStatusInfo,
   BugFixLesson,
   DedicatedAgentIdentity,
+  DoctorReport,
   InstantCommandAction,
   InstantCommandResult,
+  LocalProjectEntry,
   PermissionMode,
   ProjectContext,
   ProjectMode,
   ScopedPermissionRule,
+  SpeedClockSummary,
   SpriteCheckpoint,
   SpriteCheckpointTestResult,
   SpriteStatusInfo,
@@ -257,6 +260,48 @@ export async function fetchWorkerStatus(): Promise<WorkerRuntimeStatus> {
   });
   if (!res.ok) throw new Error("Failed to load Sprite worker status");
   return res.json();
+}
+
+export async function fetchDoctorReport(): Promise<DoctorReport> {
+  const res = await fetch(`${API_URL}/api/doctor`, {
+    cache: "no-store",
+    credentials: "include",
+  });
+  if (!res.ok) throw new Error("Failed to run infinite doctor");
+  return res.json();
+}
+
+export async function fetchSpeedMetrics(): Promise<SpeedClockSummary> {
+  const res = await fetch(`${API_URL}/api/speed/metrics`, {
+    cache: "no-store",
+    credentials: "include",
+  });
+  if (!res.ok) throw new Error("Failed to load speed clocks");
+  return res.json();
+}
+
+export async function browseLocalProjectFolders(
+  dir?: string
+): Promise<{ baseDir: string; projects: LocalProjectEntry[] }> {
+  const qs = dir ? `?dir=${encodeURIComponent(dir)}` : "";
+  const res = await fetch(`${API_URL}/api/projects/local-browse${qs}`, {
+    cache: "no-store",
+    credentials: "include",
+  });
+  if (!res.ok) throw new Error("Failed to browse local folders");
+  return res.json();
+}
+
+export async function deleteTeachPlaybook(
+  slug: string
+): Promise<TeachPlaybook[]> {
+  const res = await fetch(`${API_URL}/api/playbooks/${encodeURIComponent(slug)}`, {
+    method: "DELETE",
+    credentials: "include",
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Failed to delete playbook");
+  return data.playbooks;
 }
 
 export async function saveTeachPlaybook(input: {

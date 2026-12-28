@@ -5,6 +5,8 @@ import type {
   AgentTask,
   BrainStatusInfo,
   InstantCommandAction,
+  LocalProjectEntry,
+  ProjectContext,
   ProjectMode,
 } from "@infinite/shared";
 import {
@@ -33,12 +35,14 @@ interface ChatViewProps {
   sideChats: SideChatSummary[];
   selectedTask: AgentTask;
   brainStatus: BrainStatusInfo | null;
+  localProjects: LocalProjectEntry[];
   onSelectTask: (taskId: string) => void;
   onStartGoal: (
     instruction: string,
     budgetCap: number,
     projectContext?: TaskProjectInput
   ) => Promise<void>;
+  onInspectProject: (input: TaskProjectInput) => Promise<ProjectContext | null>;
   onDecideApproval: (
     decision: "approve" | "reject",
     via?: "web" | "voice"
@@ -58,8 +62,10 @@ export function ChatView({
   sideChats,
   selectedTask,
   brainStatus,
+  localProjects,
   onSelectTask,
   onStartGoal,
+  onInspectProject,
   onDecideApproval,
   onInstantCommand,
   onOpenPreview,
@@ -74,6 +80,33 @@ export function ChatView({
   const [editingBudget, setEditingBudget] = useState(false);
   const [projectMode, setProjectMode] = useState<ProjectMode>("new");
   const [repoOrPath, setRepoOrPath] = useState("");
+  const [inspectedPreview, setInspectedPreview] =
+    useState<ProjectContext | null>(null);
+  const [inspecting, setInspecting] = useState(false);
+
+  async function handleInspectCurrentProject() {
+    if (projectMode === "new" || inspecting) return;
+    setInspecting(true);
+    try {
+      const target =
+        projectMode === "existing_github"
+          ? {
+              mode: "existing_github" as const,
+              repoUrl:
+                repoOrPath.trim() ||
+                "https://github.com/abrarnasirjaffari/Infinite",
+            }
+          : {
+              mode: "existing_local" as const,
+              localPath:
+                repoOrPath.trim() || localProjects[0]?.path || "F:\\HackMas",
+            };
+      const ctx = await onInspectProject(target);
+      if (ctx) setInspectedPreview(ctx);
+    } finally {
+      setInspecting(false);
+    }
+  }
 
   const combinedSideChats = useMemo(() => {
     const dynamicChats: SideChatSummary[] = tasks.map((t) => ({
@@ -759,24 +792,75 @@ export function ChatView({
             })}
 
             {projectMode !== "new" && (
-              <input
-                type="text"
-                value={repoOrPath}
-                onChange={(e) => setRepoOrPath(e.target.value)}
-                placeholder={
-                  projectMode === "existing_github"
-                    ? "https://github.com/owner/repo"
-                    : "F:\\HackMas or /workspace/app"
-                }
-                aria-label={
-                  projectMode === "existing_github"
-                    ? "GitHub repository URL"
-                    : "Local project folder path"
-                }
-                className="min-w-[200px] flex-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-[12px] py-[4px] text-[12px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)] focus:border-[var(--accent-blue)] focus:outline-none"
-              />
+              <>
+                <input
+                  type="text"
+                  value={repoOrPath}
+                  onChange={(e) => {
+                    setRepoOrPath(e.target.value);
+                    setInspectedPreview(null);
+                  }}
+                  placeholder={
+                    projectMode === "existing_github"
+                      ? "https://github.com/abrarnasirjaffari/Infinite"
+                      : localProjects[0]?.path || "F:\\HackMas"
+                  }
+                  aria-label={
+                    projectMode === "existing_github"
+                      ? "GitHub repository URL"
+                      : "Local project folder path"
+                  }
+                  className="min-w-[190px] flex-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-[12px] py-[4px] text-[12px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)] focus:border-[var(--accent-blue)] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={handleInspectCurrentProject}
+                  disabled={inspecting}
+                  className="cursor-pointer rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-[10px] py-[4px] text-[11.5px] font-medium text-[var(--accent-blue)] hover:bg-[var(--bg-active-row)] disabled:opacity-50"
+                >
+                  {inspecting ? "Inspecting..." : "Inspect"}
+                </button>
+              </>
             )}
           </div>
+
+          {/* Quick-pick Local Folders or Inspected Stack Preview */}
+          {projectMode === "existing_local" && localProjects.length > 0 && (
+            <div className="mb-[8px] flex flex-wrap items-center gap-[5px] px-[4px]">
+              {localProjects.slice(0, 5).map((entry) => (
+                <button
+                  key={entry.path}
+                  type="button"
+                  onClick={() => {
+                    setRepoOrPath(entry.path);
+                    setInspectedPreview(null);
+                  }}
+                  className={`cursor-pointer rounded-full border px-[9px] py-[2px] text-[11px] transition-colors ${
+                    repoOrPath === entry.path
+                      ? "border-[var(--accent-blue)] bg-[var(--accent-blue)]/10 font-medium text-[var(--accent-blue)]"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                  }`}
+                >
+                  {entry.name} · {entry.stackHints[0]}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {projectMode !== "new" && inspectedPreview && (
+            <div className="mb-[8px] flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-card)] px-[12px] py-[6px] text-[11.5px]">
+              <span className="truncate text-[var(--ink-primary)]">
+                <strong>Stack:</strong>{" "}
+                {(inspectedPreview.detectedStack || []).slice(0, 4).join(", ")}
+                {inspectedPreview.branch
+                  ? ` · branch ${inspectedPreview.branch}`
+                  : ""}
+              </span>
+              <span className="shrink-0 font-medium text-[var(--accent-green)]">
+                Pre-edit Sprite snapshot armed
+              </span>
+            </div>
+          )}
 
           <div className="flex h-[58px] items-center justify-between gap-3 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-[12px]">
             <div className="flex min-w-0 flex-1 items-center gap-[12px]">

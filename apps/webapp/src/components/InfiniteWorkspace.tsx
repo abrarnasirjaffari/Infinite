@@ -9,8 +9,12 @@ import type {
   BrainStatusInfo,
   BugFixLesson,
   DedicatedAgentIdentity,
+  DoctorReport,
   InstantCommandAction,
+  LocalProjectEntry,
   PermissionMode,
+  ProjectContext,
+  SpeedClockSummary,
   SpriteCheckpointTestResult,
   SpriteStatusInfo,
   WorkerCliEngine,
@@ -20,18 +24,23 @@ import type {
 import { X } from "lucide-react";
 import {
   API_URL,
+  browseLocalProjectFolders,
   createTask,
   decideApproval,
   deleteLesson,
+  deleteTeachPlaybook,
   fetchAgentIdentity,
   fetchAuthSession,
   fetchBrainStatus,
   fetchBugFixLessons,
+  fetchDoctorReport,
   fetchProfile,
+  fetchSpeedMetrics,
   fetchSpriteStatus,
   fetchTasks,
   fetchWorkerStatus,
   getWorkOSLoginUrl,
+  inspectProjectContext,
   logoutWorkOSSession,
   restoreCheckpoint,
   revokeAgentIdentity,
@@ -72,6 +81,11 @@ export function InfiniteWorkspace() {
     null
   );
   const [lessons, setLessons] = useState<BugFixLesson[]>([]);
+  const [localProjects, setLocalProjects] = useState<LocalProjectEntry[]>([]);
+  const [speedClocks, setSpeedClocks] = useState<SpeedClockSummary | null>(
+    null
+  );
+  const [doctorReport, setDoctorReport] = useState<DoctorReport | null>(null);
   const lastEscPressRef = useRef<number>(0);
   const [authSession, setAuthSession] = useState<WorkOSAuthSession | null>(
     null
@@ -116,6 +130,8 @@ export function InfiniteWorkspace() {
           loadedBrain,
           loadedWorkers,
           loadedLessons,
+          loadedLocalProjects,
+          loadedSpeed,
           loadedAuth,
           loadedIdentity,
         ] = await Promise.all([
@@ -125,6 +141,8 @@ export function InfiniteWorkspace() {
           fetchBrainStatus().catch(() => null),
           fetchWorkerStatus().catch(() => null),
           fetchBugFixLessons().catch(() => []),
+          browseLocalProjectFolders().catch(() => null),
+          fetchSpeedMetrics().catch(() => null),
           fetchAuthSession().catch(() => null),
           fetchAgentIdentity().catch(() => null),
         ]);
@@ -138,6 +156,9 @@ export function InfiniteWorkspace() {
         if (loadedBrain) setBrainStatus(loadedBrain);
         if (loadedWorkers) setWorkerStatus(loadedWorkers);
         if (loadedLessons.length > 0) setLessons(loadedLessons);
+        if (loadedLocalProjects?.projects)
+          setLocalProjects(loadedLocalProjects.projects);
+        if (loadedSpeed) setSpeedClocks(loadedSpeed);
         if (loadedAuth) setAuthSession(loadedAuth);
         if (loadedIdentity) setAgentIdentity(loadedIdentity);
         setApiConnected(true);
@@ -639,6 +660,52 @@ export function InfiniteWorkspace() {
     }
   }
 
+  async function handleInspectProject(
+    input: TaskProjectInput
+  ): Promise<ProjectContext | null> {
+    if (!apiConnected) return null;
+    try {
+      const ctx = await inspectProjectContext(input);
+      showToast(
+        `Inspected ${ctx.repoUrl || ctx.localPath} (${(ctx.detectedStack || []).slice(0, 3).join(", ")})`
+      );
+      return ctx;
+    } catch {
+      showToast("Failed to inspect existing project.");
+      return null;
+    }
+  }
+
+  async function handleRunDoctor() {
+    if (!apiConnected) {
+      showToast("Start Control Plane API (pnpm dev:api) to run infinite doctor.");
+      return;
+    }
+    try {
+      const report = await fetchDoctorReport();
+      setDoctorReport(report);
+      setSpeedClocks(report.speedClocks);
+      showToast(
+        `infinite doctor: ${report.passedCount}/${report.checks.length} passed (${report.totalDurationMs}ms).`
+      );
+    } catch {
+      showToast("infinite doctor check failed.");
+    }
+  }
+
+  async function handleDeletePlaybook(slug: string) {
+    if (!apiConnected) return;
+    try {
+      const playbooks = await deleteTeachPlaybook(slug);
+      setWorkerStatus((prev) => (prev ? { ...prev, playbooks } : prev));
+      showToast("Deleted custom SKILL.md playbook.");
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Failed to delete playbook."
+      );
+    }
+  }
+
   async function handleRecoverTask() {
     if (!apiConnected) {
       showToast("Start Control Plane API (pnpm dev:api) to run 48h crash recovery.");
@@ -732,8 +799,10 @@ export function InfiniteWorkspace() {
             sideChats={INITIAL_SIDE_CHATS}
             selectedTask={selectedTask}
             brainStatus={brainStatus}
+            localProjects={localProjects}
             onSelectTask={(id) => setSelectedId(id)}
             onStartGoal={handleStartGoal}
+            onInspectProject={handleInspectProject}
             onDecideApproval={handleDecideApproval}
             onInstantCommand={handleInstantCommand}
             onOpenPreview={() => setPreviewOpen(true)}
@@ -750,6 +819,8 @@ export function InfiniteWorkspace() {
             brainStatus={brainStatus}
             workerStatus={workerStatus}
             lessons={lessons}
+            speedClocks={speedClocks}
+            doctorReport={doctorReport}
             onOpenChat={() => setActiveScreen("chat")}
             onNewGoal={() => {
               setActiveScreen("chat");
@@ -760,7 +831,9 @@ export function InfiniteWorkspace() {
             onSaveCheckpoint={handleSaveCheckpoint}
             onRestoreCheckpoint={handleRestoreCheckpoint}
             onRecoverTask={handleRecoverTask}
+            onRunDoctor={handleRunDoctor}
             onSavePlaybook={handleSavePlaybook}
+            onDeletePlaybook={handleDeletePlaybook}
             onDeleteLesson={handleDeleteLesson}
           />
         )}

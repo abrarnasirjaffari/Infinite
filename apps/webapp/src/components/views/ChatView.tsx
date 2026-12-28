@@ -1,26 +1,40 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import type { AgentTask } from "@infinite/shared";
+import type {
+  AgentTask,
+  BrainStatusInfo,
+  ProjectMode,
+} from "@infinite/shared";
 import {
   ArrowUp,
   CheckCircle2,
   Clock,
+  FolderGit2,
+  FolderOpen,
   Mic,
   PanelRight,
   Plus,
   Search,
   Shield,
+  Sparkles,
+  Zap,
 } from "lucide-react";
 import { AppLogoOrb } from "../AppLogoOrb";
+import type { TaskProjectInput } from "@/lib/api";
 import type { SideChatSummary } from "@/lib/fallbackData";
 
 interface ChatViewProps {
   tasks: AgentTask[];
   sideChats: SideChatSummary[];
   selectedTask: AgentTask;
+  brainStatus: BrainStatusInfo | null;
   onSelectTask: (taskId: string) => void;
-  onStartGoal: (instruction: string, budgetCap: number) => Promise<void>;
+  onStartGoal: (
+    instruction: string,
+    budgetCap: number,
+    projectContext?: TaskProjectInput
+  ) => Promise<void>;
   onDecideApproval: (
     decision: "approve" | "reject",
     via?: "web" | "voice"
@@ -36,6 +50,7 @@ export function ChatView({
   tasks,
   sideChats,
   selectedTask,
+  brainStatus,
   onSelectTask,
   onStartGoal,
   onDecideApproval,
@@ -50,6 +65,8 @@ export function ChatView({
   const [prompt, setPrompt] = useState("");
   const [budgetCap, setBudgetCap] = useState<number>(selectedTask.budgetCapUsd || 15);
   const [editingBudget, setEditingBudget] = useState(false);
+  const [projectMode, setProjectMode] = useState<ProjectMode>("new");
+  const [repoOrPath, setRepoOrPath] = useState("");
 
   const combinedSideChats = useMemo(() => {
     const dynamicChats: SideChatSummary[] = tasks.map((t) => ({
@@ -83,8 +100,22 @@ export function ChatView({
     e.preventDefault();
     if (!prompt.trim() || submitting) return;
     const text = prompt.trim();
+    const projectContext: TaskProjectInput =
+      projectMode === "existing_github"
+        ? {
+            mode: "existing_github",
+            repoUrl:
+              repoOrPath.trim() ||
+              "https://github.com/abrarnasirjaffari/Infinite",
+          }
+        : projectMode === "existing_local"
+          ? {
+              mode: "existing_local",
+              localPath: repoOrPath.trim() || "F:\\HackMas",
+            }
+          : { mode: "new" };
     setPrompt("");
-    await onStartGoal(text, budgetCap);
+    await onStartGoal(text, budgetCap, projectContext);
   }
 
   const budgetPct = Math.min(
@@ -96,24 +127,28 @@ export function ChatView({
   const activeSnapshot =
     selectedTask.checkpoints[0]?.label || "Snapshot #14";
 
-  // Condensed 5-step right inspector list matching Figma Screen 01/02
+  // Condensed right inspector list with executive role badges
   const inspectorSteps =
     selectedTask.id === "task_042"
       ? [
           {
             label: "Plan 4 pages",
+            role: "CEO" as const,
             state: "done" as const,
           },
           {
             label: "Build Home, Docs & Contact",
+            role: "CMO" as const,
             state: "done" as const,
           },
           {
             label: "Fix Pricing mobile layout",
+            role: "CTO" as const,
             state: "done" as const,
           },
           {
             label: "Approve live publish",
+            role: "CFO" as const,
             state:
               selectedTask.status === "completed"
                 ? ("done" as const)
@@ -121,14 +156,16 @@ export function ChatView({
           },
           {
             label: "Save receipt in Box",
+            role: "CEO" as const,
             state:
               selectedTask.status === "completed"
                 ? ("done" as const)
                 : ("clock" as const),
           },
         ]
-      : selectedTask.checklist.slice(0, 5).map((item) => ({
+      : selectedTask.checklist.slice(0, 6).map((item) => ({
           label: item.title,
+          role: item.executiveRole,
           state:
             item.status === "done"
               ? ("done" as const)
@@ -312,6 +349,87 @@ export function ChatView({
                 "Running automated checks and preparing preview."}
           </div>
 
+          {/* Gemini PM Brain Plan Card (Executive Team + Flash-Lite Fast Check + Streaming Speed) */}
+          {selectedTask.plan && (
+            <div
+              className="flex flex-col gap-[12px] rounded-[20px] border border-[var(--border-card)] bg-[var(--bg-card)] p-[16px]"
+              style={{ boxShadow: "var(--shadow-soft)" }}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-[8px]">
+                  <Sparkles className="size-[15px] text-[var(--accent-blue)]" />
+                  <span className="text-[13.5px] font-semibold text-[var(--ink-primary)]">
+                    Gemini PM Brain Plan
+                  </span>
+                  <span className="rounded-full bg-[var(--bg-subtle)] px-[9px] py-[2px] text-[11px] font-medium text-[var(--ink-secondary)]">
+                    {selectedTask.projectContext?.mode === "existing_github"
+                      ? "Existing GitHub Repo"
+                      : selectedTask.projectContext?.mode === "existing_local"
+                        ? "Existing Local Folder"
+                        : "New Project"}
+                  </span>
+                </div>
+                <div className="flex items-center gap-[8px] text-[11.5px] text-[var(--ink-secondary)]">
+                  <span className="inline-flex items-center gap-[4px] rounded-full bg-[var(--accent-blue)]/10 px-[8px] py-[2px] font-medium text-[var(--accent-blue)]">
+                    <Zap className="size-[11px]" />
+                    Step 1 in {selectedTask.plan.firstStepDispatchedMs}ms
+                  </span>
+                  <span>
+                    {selectedTask.plan.transport === "sprite_connector"
+                      ? "Zero-Key Sprite Connector"
+                      : selectedTask.plan.plannerModel}
+                  </span>
+                </div>
+              </div>
+
+              <p className="text-[13px] leading-[1.45] text-[var(--ink-secondary)]">
+                {selectedTask.plan.goalSummary}
+              </p>
+
+              {/* Dynamic CEO / CTO / CFO / CMO Team Pills */}
+              <div className="flex flex-wrap gap-[8px]">
+                {selectedTask.plan.activeRoles.map((r) => (
+                  <div
+                    key={r.role}
+                    title={r.responsibility}
+                    className="flex items-center gap-[6px] rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-[11px] py-[5px] text-[12px]"
+                  >
+                    <span className="font-semibold text-[var(--ink-primary)]">
+                      {r.role}
+                    </span>
+                    <span className="text-[var(--ink-secondary)]">
+                      · {r.engine} · ${r.budgetUsd.toFixed(2)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+
+              {/* Latest Flash-Lite Fast Decision Check */}
+              {selectedTask.plan.fastChecks.length > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-[10px] text-[12px]">
+                  <span className="text-[var(--ink-secondary)]">
+                    <span className="font-medium text-[var(--ink-primary)]">
+                      Helium Fast Check:
+                    </span>{" "}
+                    {
+                      selectedTask.plan.fastChecks[
+                        selectedTask.plan.fastChecks.length - 1
+                      ].reason
+                    }
+                  </span>
+                  <span className="shrink-0 font-medium text-[var(--accent-green)]">
+                    {
+                      selectedTask.plan.fastChecks[
+                        selectedTask.plan.fastChecks.length - 1
+                      ].latencyMs
+                    }
+                    ms
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Acme Cloud Preview Artifact Card */}
           <div
             className="flex items-center justify-between gap-4 rounded-[20px] border border-[var(--border-card)] bg-[var(--bg-card)] py-[14px] pl-[14px] pr-[18px]"
@@ -460,11 +578,57 @@ export function ChatView({
           ) : null}
         </div>
 
-        {/* Bottom Pill Composer */}
+        {/* Bottom Pill Composer + New / Existing Project Switcher */}
         <form
           onSubmit={handleSubmit}
-          className="shrink-0 px-5 pb-[22px] pt-[6px] lg:px-[44px]"
+          className="shrink-0 px-5 pb-[20px] pt-[6px] lg:px-[44px]"
         >
+          <div className="mb-[8px] flex flex-wrap items-center gap-[6px] px-[4px]">
+            {(
+              [
+                { id: "new", label: "New project", icon: Sparkles },
+                { id: "existing_github", label: "GitHub repo", icon: FolderGit2 },
+                { id: "existing_local", label: "Local folder", icon: FolderOpen },
+              ] as const
+            ).map(({ id, label, icon: Icon }) => {
+              const active = projectMode === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setProjectMode(id)}
+                  className={`inline-flex cursor-pointer items-center gap-[5px] rounded-full px-[11px] py-[4px] text-[12px] font-medium transition-colors ${
+                    active
+                      ? "bg-[var(--ink-primary)] text-[var(--bg-app)]"
+                      : "border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                  }`}
+                >
+                  <Icon className="size-[12.5px]" />
+                  {label}
+                </button>
+              );
+            })}
+
+            {projectMode !== "new" && (
+              <input
+                type="text"
+                value={repoOrPath}
+                onChange={(e) => setRepoOrPath(e.target.value)}
+                placeholder={
+                  projectMode === "existing_github"
+                    ? "https://github.com/owner/repo"
+                    : "F:\\HackMas or /workspace/app"
+                }
+                aria-label={
+                  projectMode === "existing_github"
+                    ? "GitHub repository URL"
+                    : "Local project folder path"
+                }
+                className="min-w-[200px] flex-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-[12px] py-[4px] text-[12px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)] focus:border-[var(--accent-blue)] focus:outline-none"
+              />
+            )}
+          </div>
+
           <div className="flex h-[58px] items-center justify-between gap-3 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-[12px]">
             <div className="flex min-w-0 flex-1 items-center gap-[12px]">
               <button
@@ -574,25 +738,32 @@ export function ChatView({
               Progress
             </span>
             {inspectorSteps.map((step) => (
-              <div key={step.label} className="flex items-center gap-[10px]">
-                {step.state === "done" ? (
-                  <CheckCircle2 className="size-[16px] shrink-0 text-[var(--accent-green)]" />
-                ) : step.state === "shield" ? (
-                  <Shield className="size-[16px] shrink-0 text-[var(--accent-blue)]" />
-                ) : (
-                  <Clock className="size-[16px] shrink-0 text-[var(--ink-secondary)]" />
+              <div key={step.label} className="flex items-center justify-between gap-[8px]">
+                <div className="flex min-w-0 items-center gap-[10px]">
+                  {step.state === "done" ? (
+                    <CheckCircle2 className="size-[16px] shrink-0 text-[var(--accent-green)]" />
+                  ) : step.state === "shield" ? (
+                    <Shield className="size-[16px] shrink-0 text-[var(--accent-blue)]" />
+                  ) : (
+                    <Clock className="size-[16px] shrink-0 text-[var(--ink-secondary)]" />
+                  )}
+                  <span
+                    className={`truncate text-[13.5px] ${
+                      step.state === "shield"
+                        ? "font-semibold text-[var(--ink-primary)]"
+                        : step.state === "clock"
+                          ? "text-[var(--ink-secondary)]"
+                          : "text-[var(--ink-primary)]"
+                    }`}
+                  >
+                    {step.label}
+                  </span>
+                </div>
+                {step.role && (
+                  <span className="shrink-0 rounded-full bg-[var(--bg-subtle)] px-[7px] py-[1px] text-[10.5px] font-semibold text-[var(--ink-secondary)]">
+                    {step.role}
+                  </span>
                 )}
-                <span
-                  className={`truncate text-[13.5px] ${
-                    step.state === "shield"
-                      ? "font-semibold text-[var(--ink-primary)]"
-                      : step.state === "clock"
-                        ? "text-[var(--ink-secondary)]"
-                        : "text-[var(--ink-primary)]"
-                  }`}
-                >
-                  {step.label}
-                </span>
               </div>
             ))}
           </div>
@@ -603,10 +774,19 @@ export function ChatView({
               Workspace
             </span>
             {[
-              ["Computer", "Fly.io Sprite"],
+              [
+                "PM Brain",
+                selectedTask.plan?.plannerModel ||
+                  brainStatus?.primaryModel ||
+                  "gemini-helium",
+              ],
+              [
+                "Advanced / Fallback",
+                `${brainStatus?.advancedModel || "gemini-4-neon"} / ${brainStatus?.fallbackModel || "gemini-4-hydrogen"}`,
+              ],
+              ["Computer", selectedTask.spriteName || "Fly.io Sprite"],
               ["Restore point", activeSnapshot],
               ["Proof vault", "Box"],
-              ["Channels", "Telegram & Slack"],
             ].map(([label, val]) => (
               <div
                 key={label}

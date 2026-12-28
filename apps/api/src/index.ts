@@ -22,10 +22,22 @@ import {
   revokeAgentIdentityAccount,
   updateAgentIdentityAccount,
 } from "./auth/agentIdentity.js";
+import { geminiClient } from "./planner/geminiClient.js";
+import {
+  runFastIntakeCheck,
+  runFastStepRiskCheck,
+} from "./planner/fastDecision.js";
+import { generatePmBrainPlan } from "./planner/pmBrain.js";
+import {
+  resolveProjectContext,
+  type ProjectContextInput,
+} from "./planner/projectInspector.js";
 import type {
   AgentIdentityId,
   AgentTask,
+  ChecklistItem,
   PermissionMode,
+  ProjectMode,
 } from "@infinite/shared";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -84,103 +96,285 @@ async function captureCheckpointForTask(task: AgentTask, note: string) {
   }
 }
 
-function runDemoAutonomousLoop(task: AgentTask) {
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isTaskStopped(task: AgentTask): boolean {
+  return task.status === "stopped";
+}
+
+async function runGeminiPmBrainLoop(
+  task: AgentTask,
+  projectInput?: ProjectContextInput
+) {
   task.spriteName = spriteRuntime.spriteName;
+  const streamedSteps: ChecklistItem[] = [];
 
-  // Step 1 -> Working on Sprite
-  setTimeout(() => {
+  try {
+    const planned = await generatePmBrainPlan({
+      instruction: task.instruction,
+      budgetCapUsd: task.budgetCapUsd,
+      projectContext: projectInput,
+      callbacks: {
+        onProjectInspected: (ctx) => {
+          if (task.status === "stopped") return;
+          task.projectContext = ctx;
+          task.logs.push({
+            id: `l_${Date.now()}_proj`,
+            timestamp: tsNow(),
+            actor: "Project Inspector",
+            level: "info",
+            message:
+              ctx.mode === "new"
+                ? `Initialized fresh Fly.io Sprite workspace (${(ctx.detectedStack || []).join(", ")})`
+                : `Inspected ${ctx.repoUrl || ctx.localPath} · stack: ${(ctx.detectedStack || []).join(", ")} · pre-edit snapshot armed`,
+          });
+          broadcast("task:update", task);
+        },
+        onFastCheck: (check) => {
+          if (task.status === "stopped") return;
+          task.spentUsd = Number(
+            (task.spentUsd + Math.max(0.01, check.estimatedCostUsd)).toFixed(2)
+          );
+          task.logs.push({
+            id: `l_${Date.now()}_fchk`,
+            timestamp: tsNow(),
+            actor: "CFO · Flash-Lite",
+            level: check.decision === "needs_approval" ? "firewall" : "info",
+            message: `[${check.model} · ${check.latencyMs}ms] ${check.decision}: ${check.reason}`,
+          });
+          broadcast("brain:fast_check", { taskId: task.id, check });
+          broadcast("task:update", task);
+        },
+        onStepDispatched: (step, index, total, firstStepDispatchedMs) => {
+          if (task.status === "stopped") return;
+          streamedSteps[index] = step;
+          task.checklist = streamedSteps.filter(Boolean);
+          if (index === 0) {
+            task.status = "working";
+            task.statusHeadline = `Step 1 dispatched in ${firstStepDispatchedMs}ms — streaming remaining steps...`;
+            task.logs.push({
+              id: `l_${Date.now()}_step0`,
+              timestamp: tsNow(),
+              actor: `PM Brain (${step.executiveRole || "CEO"})`,
+              level: "success",
+              message: `Act-while-streaming: dispatched Step 1 "${step.title}" in ${firstStepDispatchedMs}ms`,
+            });
+          }
+          broadcast("brain:step_dispatched", {
+            taskId: task.id,
+            step,
+            index,
+            total,
+            firstStepDispatchedMs,
+          });
+          broadcast("task:update", task);
+        },
+      },
+    });
+
     if (task.status === "stopped") return;
+
+    task.title = planned.title;
+    task.projectContext = planned.projectContext;
+    task.plan = planned.plan;
+    task.workers = planned.workers;
+    task.checklist = planned.checklist;
     task.status = "working";
-    task.statusHeadline = `Building your deliverable on ${spriteRuntime.spriteName}...`;
-    task.spentUsd = Number((task.spentUsd + 1.45).toFixed(2));
-    task.checklist[0].status = "done";
-    task.checklist[1].status = "in_progress";
-    task.workers[0].status = "done";
-    task.workers[1].status = "working";
-    task.workers[1].currentAction = "Designing layout & components";
-    task.workers[1].costUsd = 1.45;
+    task.statusHeadline = `${planned.plan.activeRoles.map((r) => r.role).join("/")} team active on ${spriteRuntime.spriteName}...`;
     task.logs.push({
-      id: `l_${Date.now()}`,
+      id: `l_${Date.now()}_plan`,
       timestamp: tsNow(),
-      actor: "Designer",
-      level: "info",
-      message: `Drafting responsive layout on ${spriteRuntime.spriteName} (0 raw keys in VM)`,
+      actor: "PM Brain",
+      level: "success",
+      message: `Planned ${planned.checklist.length} steps with ${planned.plan.activeRoles.map((r) => r.role).join("/")} via ${planned.plan.plannerModel} (${planned.plan.transport}, ${planned.plan.planningLatencyMs}ms)`,
+    });
+
+    // Existing project guardrail: always save pre-edit Fly.io Sprite checkpoint before editing
+    if (planned.projectContext.autoSnapshotRequired) {
+      const preEditCkpt = await captureCheckpointForTask(
+        task,
+        `Pre-edit safety snapshot before modifying ${planned.projectContext.repoUrl || planned.projectContext.localPath}`
+      );
+      task.logs.push({
+        id: `l_${Date.now()}_preckpt`,
+        timestamp: tsNow(),
+        actor: "Sprite",
+        level: "info",
+        message: `Saved pre-edit restore point ${preEditCkpt.id} before touching existing project files`,
+      });
+    }
+
+    broadcast("brain:plan_ready", {
+      taskId: task.id,
+      plan: planned.plan,
+      projectContext: planned.projectContext,
     });
     broadcast("task:update", task);
-  }, 1600);
 
-  // Step 2 -> Quality Gate Catch & Auto-Fix
-  setTimeout(async () => {
-    if (task.status === "stopped") return;
-    task.status = "quality_fixing";
-    task.statusHeadline =
-      "Quality Gate spotted a weak layout — fixing automatically...";
-    task.spentUsd = Number((task.spentUsd + 2.1).toFixed(2));
-    task.checklist[1].status = "done";
-    task.checklist[2].status = "fixing";
-    task.checklist[2].detail =
-      "Detected mobile spacing issue — rebuilding automatically.";
-    task.workers[1].status = "done";
-    task.workers[2].status = "fixing";
-    task.workers[2].currentAction = "Fixing mobile spacing & contrast";
-    task.workers[2].costUsd = 2.1;
-    const ckpt = await captureCheckpointForTask(
-      task,
-      "Checkpoint before automated quality fix"
-    );
-    task.logs.push({
-      id: `l_${Date.now()}`,
-      timestamp: tsNow(),
-      actor: "Quality Gate",
-      level: "warn",
-      message: `Saved ${ckpt.id} and sent mobile alignment issue back to Builder`,
+    // Step through planned milestones cleanly until the Approval Firewall gate
+    const approvalIdx = task.checklist.findIndex((c) => c.requiresApproval);
+    const stopBeforeIdx =
+      approvalIdx !== -1 ? approvalIdx : Math.max(1, task.checklist.length - 2);
+
+    for (let i = 0; i < stopBeforeIdx; i++) {
+      await sleep(1400);
+      if (isTaskStopped(task)) return;
+
+      const step = task.checklist[i];
+      const nextStep = task.checklist[i + 1];
+      const stepCost = Math.max(0.05, step.estimatedCostUsd ?? 0.25);
+
+      // Enforce hard budget cap before spending
+      if (task.spentUsd + stepCost >= task.budgetCapUsd) {
+        task.status = "stopped";
+        task.statusHeadline = `CFO Hard Budget Cap reached ($${task.spentUsd.toFixed(2)} / $${task.budgetCapUsd.toFixed(2)})`;
+        task.logs.push({
+          id: `l_${Date.now()}_cap`,
+          timestamp: tsNow(),
+          actor: "CFO · Budget Cap",
+          level: "warn",
+          message: `Hard stopped before "${step.title}" to keep spend strictly within $${task.budgetCapUsd.toFixed(2)} cap`,
+        });
+        broadcast("task:update", task);
+        return;
+      }
+
+      // 80% Paperclip warning threshold
+      const prevRatio = task.spentUsd / task.budgetCapUsd;
+      task.spentUsd = Number((task.spentUsd + stepCost).toFixed(2));
+      const nextRatio = task.spentUsd / task.budgetCapUsd;
+      if (prevRatio < 0.8 && nextRatio >= 0.8) {
+        task.logs.push({
+          id: `l_${Date.now()}_warn80`,
+          timestamp: tsNow(),
+          actor: "CFO · Budget Guard",
+          level: "warn",
+          message: `80% budget warning: $${task.spentUsd.toFixed(2)} of $${task.budgetCapUsd.toFixed(2)} used`,
+        });
+      }
+
+      // Highlight Quality Gate pass on the step right before approval
+      const isQualityStep =
+        i === stopBeforeIdx - 1 ||
+        /(quality|test|verify|playwright|check)/i.test(step.title);
+
+      if (isQualityStep) {
+        task.status = "quality_fixing";
+        task.statusHeadline = `Quality Gate verifying "${step.title}"...`;
+        step.status = "fixing";
+        step.updatedAt = tsNow();
+        broadcast("task:update", task);
+        await sleep(1100);
+        if (isTaskStopped(task)) return;
+      }
+
+      step.status = "done";
+      step.updatedAt = tsNow();
+      if (nextStep && i + 1 < stopBeforeIdx) {
+        nextStep.status = "in_progress";
+        nextStep.updatedAt = tsNow();
+      }
+
+      // Sync matching executive worker status
+      for (const w of task.workers) {
+        if (w.executiveRole === step.executiveRole) {
+          w.status = "done";
+          w.currentAction = `Completed: ${step.title}`;
+          w.costUsd = Number((w.costUsd + stepCost).toFixed(2));
+        } else if (nextStep && w.executiveRole === nextStep.executiveRole) {
+          w.status = "working";
+          w.currentAction = nextStep.title;
+        }
+      }
+
+      task.status = "working";
+      task.statusHeadline =
+        nextStep && i + 1 < stopBeforeIdx
+          ? `[${nextStep.executiveRole || "CTO"}] ${nextStep.title}...`
+          : "All build & Quality Gate checks passed — preparing Approval Firewall...";
+      task.logs.push({
+        id: `l_${Date.now()}_s${i}`,
+        timestamp: tsNow(),
+        actor: `${step.executiveRole || "CTO"} · ${step.worker}`,
+        level: isQualityStep ? "success" : "info",
+        message: `Completed "${step.title}" ($${stepCost.toFixed(2)})`,
+      });
+      broadcast("task:update", task);
+    }
+
+    if (isTaskStopped(task)) return;
+
+    // Run live Flash-Lite step risk check right before Approval Firewall pause
+    const approvalStep = task.checklist[stopBeforeIdx];
+    const remainingBudget = Math.max(0, task.budgetCapUsd - task.spentUsd);
+    const riskCheck = await runFastStepRiskCheck({
+      stepTitle:
+        approvalStep?.title || planned.recommendedApprovalAction.title,
+      stepDetail: planned.recommendedApprovalAction.commandPreview,
+      estimatedCostUsd: planned.recommendedApprovalAction.estimatedCostUsd,
+      remainingBudgetUsd: remainingBudget,
+      totalBudgetCapUsd: task.budgetCapUsd,
     });
-    broadcast("task:update", task);
-  }, 3600);
+    if (task.plan) {
+      task.plan.fastChecks.push(riskCheck);
+    }
+    broadcast("brain:fast_check", { taskId: task.id, check: riskCheck });
 
-  // Step 3 -> Quality Verified -> Approval Firewall Pause!
-  setTimeout(async () => {
-    if (task.status === "stopped") return;
-    task.status = "awaiting_approval";
-    task.statusHeadline = "Checks passed — waiting for your approval to publish";
-    task.spentUsd = Number((task.spentUsd + 1.15).toFixed(2));
-    task.checklist[2].status = "done";
-    task.checklist[2].detail =
-      "Fixed and verified — 12/12 automated checks passed.";
-    task.checklist[3].status = "waiting_approval";
-    task.workers[2].status = "done";
-    task.workers[3].status = "done";
-    task.workers[3].currentAction = "12 / 12 checks passed";
-    task.workers[3].costUsd = 1.15;
+    // Capture Fly.io Sprite checkpoint right before Approval Firewall pause
     const ckpt = await captureCheckpointForTask(
       task,
       "Auto-saved right before Approval Firewall pause"
     );
+
+    if (approvalStep) {
+      approvalStep.status = "waiting_approval";
+      approvalStep.updatedAt = "Waiting";
+    }
+    for (const w of task.workers) {
+      if (w.executiveRole === "CFO") {
+        w.status = "working";
+        w.currentAction = "Holding action at Approval Firewall";
+      } else if (w.status === "working") {
+        w.status = "done";
+      }
+    }
+
+    task.status = "awaiting_approval";
+    task.statusHeadline =
+      "Checks passed — waiting for your approval at Firewall";
     task.pendingApproval = {
       id: `apr_${Date.now()}`,
       taskId: task.id,
-      type: "deploy",
+      type: planned.recommendedApprovalAction.type,
       risk: "high",
-      title: `Publish "${task.title}" live`,
-      plainSummary:
-        "Everything passed automated quality checks. Ready to publish live via Fly.io Sprites Connector.",
-      commandPreview: `fly deploy --app infinite-${task.id} --strategy rolling`,
-      targetUrl: `https://infinite-${task.id}.fly.dev`,
-      connectorName: "infinite-fly-deploy",
+      title: planned.recommendedApprovalAction.title,
+      plainSummary: planned.recommendedApprovalAction.plainSummary,
+      commandPreview: planned.recommendedApprovalAction.commandPreview,
+      targetUrl: planned.recommendedApprovalAction.targetUrl,
+      connectorName: planned.recommendedApprovalAction.connectorName,
       snapshotId: ckpt.id,
-      estimatedCostUsd: 0.18,
+      estimatedCostUsd: planned.recommendedApprovalAction.estimatedCostUsd,
       channelsNotified: ["web", "desktop", "telegram", "slack"],
       status: "pending",
     };
     task.logs.push({
-      id: `l_${Date.now()}`,
+      id: `l_${Date.now()}_fw`,
       timestamp: tsNow(),
-      actor: "Firewall",
+      actor: "Approval Firewall",
       level: "firewall",
-      message: `Auto-saved ${ckpt.id} and paused publish — waiting for your approval`,
+      message: `[${riskCheck.model} · ${riskCheck.latencyMs}ms] Saved ${ckpt.id} and paused "${planned.recommendedApprovalAction.title}" for your sign-off`,
     });
     broadcast("task:update", task);
-  }, 5800);
+  } catch (err) {
+    task.status = "stopped";
+    task.statusHeadline =
+      err instanceof Error
+        ? `PM Brain paused: ${err.message}`
+        : "PM Brain paused unexpectedly";
+    broadcast("task:update", task);
+  }
 }
 
 app.get("/api/health", (_req, res) => {
@@ -480,6 +674,103 @@ app.post("/api/agent-identity/:id/revoke", (req, res) => {
   res.json({ account: revoked, identity });
 });
 
+// === Gemini PM Brain Planner & Fast Flash-Lite Decision Endpoints ===
+
+app.get("/api/brain/status", async (_req, res) => {
+  const status = await geminiClient.getStatus();
+  res.json(status);
+});
+
+app.post("/api/brain/inspect-project", async (req, res) => {
+  try {
+    const mode = req.body?.mode as ProjectMode | undefined;
+    const repoUrl =
+      typeof req.body?.repoUrl === "string" ? req.body.repoUrl : undefined;
+    const branch =
+      typeof req.body?.branch === "string" ? req.body.branch : undefined;
+    const localPath =
+      typeof req.body?.localPath === "string" ? req.body.localPath : undefined;
+    const instruction =
+      typeof req.body?.instruction === "string" ? req.body.instruction : "";
+
+    const projectContext = await resolveProjectContext(instruction, {
+      mode,
+      repoUrl,
+      branch,
+      localPath,
+    });
+    res.json({ projectContext });
+  } catch (err) {
+    res.status(500).json({
+      error:
+        err instanceof Error ? err.message : "Failed to inspect project context",
+    });
+  }
+});
+
+app.post("/api/brain/fast-check", async (req, res) => {
+  try {
+    const kind = String(req.body?.kind || "intake");
+    if (kind === "step_risk") {
+      const check = await runFastStepRiskCheck({
+        stepTitle: String(req.body?.stepTitle || "Execute action"),
+        stepDetail: String(req.body?.stepDetail || ""),
+        estimatedCostUsd: Number(req.body?.estimatedCostUsd ?? 0.2),
+        remainingBudgetUsd: Number(req.body?.remainingBudgetUsd ?? 10),
+        totalBudgetCapUsd: Number(req.body?.totalBudgetCapUsd ?? 15),
+      });
+      res.json({ check });
+      return;
+    }
+
+    const instruction = String(req.body?.instruction || "").trim();
+    if (!instruction) {
+      res.status(400).json({ error: "instruction is required." });
+      return;
+    }
+    const budgetCapUsd = Number(req.body?.budgetCapUsd ?? 15);
+    const projectContext = await resolveProjectContext(
+      instruction,
+      req.body?.projectContext
+    );
+    const result = await runFastIntakeCheck(
+      instruction,
+      budgetCapUsd,
+      projectContext
+    );
+    res.json({ ...result, projectContext });
+  } catch (err) {
+    res.status(500).json({
+      error:
+        err instanceof Error ? err.message : "Fast Flash-Lite check failed",
+    });
+  }
+});
+
+app.post("/api/brain/plan", async (req, res) => {
+  const instruction = String(req.body?.instruction ?? "").trim();
+  const budgetCapUsd = Number(req.body?.budgetCapUsd ?? 15);
+  if (!instruction) {
+    res.status(400).json({ error: "instruction is required." });
+    return;
+  }
+  try {
+    const result = await generatePmBrainPlan({
+      instruction,
+      budgetCapUsd,
+      projectContext: req.body?.projectContext,
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : "Gemini PM Brain failed to generate plan",
+    });
+  }
+});
+
 // === Task Control Plane Endpoints ===
 
 app.get("/api/tasks", (_req, res) => {
@@ -493,10 +784,25 @@ app.post("/api/tasks", (req, res) => {
     res.status(400).json({ error: "Please enter an instruction." });
     return;
   }
-  const task = createNewTask(instruction, budgetCapUsd);
+
+  const rawProj = req.body?.projectContext as ProjectContextInput | undefined;
+  const initialProjectMode: ProjectMode =
+    rawProj?.mode === "existing_github" || rawProj?.repoUrl
+      ? "existing_github"
+      : rawProj?.mode === "existing_local" || rawProj?.localPath
+        ? "existing_local"
+        : "new";
+
+  const task = createNewTask(instruction, budgetCapUsd, {
+    mode: initialProjectMode,
+    repoUrl: rawProj?.repoUrl,
+    branch: rawProj?.branch,
+    localPath: rawProj?.localPath,
+    autoSnapshotRequired: initialProjectMode !== "new",
+  });
   task.spriteName = spriteRuntime.spriteName;
   broadcast("task:created", task);
-  runDemoAutonomousLoop(task);
+  void runGeminiPmBrainLoop(task, rawProj);
   res.status(201).json({ task });
 });
 

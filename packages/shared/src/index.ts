@@ -10,22 +10,106 @@ export type RiskLevel = "low" | "medium" | "high";
 
 export type RiskyActionType = "deploy" | "send" | "pay" | "delete" | "submit";
 
+export type ExecutiveRole = "CEO" | "CTO" | "CFO" | "CMO";
+
+export type ProjectMode = "new" | "existing_github" | "existing_local";
+
+export interface ProjectContext {
+  mode: ProjectMode;
+  repoUrl?: string;
+  branch?: string;
+  localPath?: string;
+  detectedStack?: string[];
+  detectedSummary?: string;
+  conventions?: string[];
+  autoSnapshotRequired: boolean;
+}
+
+export interface FastDecisionCheck {
+  id: string;
+  kind:
+    | "scope_classify"
+    | "risk_check"
+    | "budget_check"
+    | "approval_gate"
+    | "quality_check";
+  model: string;
+  decision: "proceed" | "needs_approval" | "warn_budget" | "reject_fix";
+  reason: string;
+  latencyMs: number;
+  estimatedCostUsd: number;
+  checkedAt: string;
+}
+
+export interface PmBrainPlan {
+  id: string;
+  goalSummary: string;
+  projectMode: ProjectMode;
+  transport: "gemini_direct" | "sprite_connector" | "local_fallback";
+  plannerModel: string;
+  fastCheckModel: string;
+  planningLatencyMs: number;
+  firstStepDispatchedMs: number;
+  budgetAllocation: {
+    totalCapUsd: number;
+    warningThresholdUsd: number;
+    estimatedTotalUsd: number;
+    byRole: Partial<Record<ExecutiveRole, number>>;
+  };
+  activeRoles: Array<{
+    role: ExecutiveRole;
+    title: string;
+    responsibility: string;
+    engine: SpecialistWorker["engine"];
+    budgetUsd: number;
+  }>;
+  riskFlags: Array<{
+    action: RiskyActionType;
+    reason: string;
+    requiresApproval: boolean;
+  }>;
+  fastChecks: FastDecisionCheck[];
+  qualityCriteria: string[];
+  generatedAt: string;
+}
+
+export interface BrainStatusInfo {
+  ready: boolean;
+  transport: "gemini_direct" | "sprite_connector" | "local_fallback";
+  primaryModel: string;
+  advancedModel: string;
+  fallbackModel: string;
+  plannerModel: string;
+  fastCheckModel: string;
+  keysOutsideSprite: boolean;
+  connectorName?: string;
+  connectorGatewayUrl?: string;
+  checkedAt: string;
+}
+
 export interface ChecklistItem {
   id: string;
   title: string;
   detail: string;
   status: "done" | "fixing" | "in_progress" | "waiting_approval" | "remaining";
   worker: string;
+  executiveRole?: ExecutiveRole;
+  estimatedCostUsd?: number;
+  requiresApproval?: boolean;
+  dispatchedAtMs?: number;
   updatedAt: string;
 }
 
 export interface SpecialistWorker {
   id: string;
   role: string;
+  executiveRole?: ExecutiveRole;
+  responsibility?: string;
   engine: "Gemini" | "OpenCode" | "Claude Code" | "Playwright";
   status: "idle" | "working" | "done" | "fixing";
   currentAction: string;
   costUsd: number;
+  budgetUsd?: number;
 }
 
 export interface ApprovalRequest {
@@ -145,6 +229,8 @@ export interface AgentTask {
   spriteName: string;
   activeCheckpointId: string;
   previewUrl: string;
+  projectContext?: ProjectContext;
+  plan?: PmBrainPlan | null;
   workers: SpecialistWorker[];
   checklist: ChecklistItem[];
   pendingApproval: ApprovalRequest | null;

@@ -6,6 +6,7 @@ import type {
   AgentProfile,
   AgentTask,
   ApprovalRequest,
+  BrainStatusInfo,
   DedicatedAgentIdentity,
   PermissionMode,
   SpriteCheckpointTestResult,
@@ -20,6 +21,7 @@ import {
   decideApproval,
   fetchAgentIdentity,
   fetchAuthSession,
+  fetchBrainStatus,
   fetchProfile,
   fetchSpriteStatus,
   fetchTasks,
@@ -32,6 +34,7 @@ import {
   testSpriteCheckpointRestore,
   updateAgentIdentity,
   updateScopedPermission,
+  type TaskProjectInput,
 } from "@/lib/api";
 import {
   FALLBACK_APPROVAL_HISTORY,
@@ -55,6 +58,7 @@ export function InfiniteWorkspace() {
   const [spriteStatus, setSpriteStatus] = useState<SpriteStatusInfo | null>(
     null
   );
+  const [brainStatus, setBrainStatus] = useState<BrainStatusInfo | null>(null);
   const [authSession, setAuthSession] = useState<WorkOSAuthSession | null>(
     null
   );
@@ -95,12 +99,14 @@ export function InfiniteWorkspace() {
           loadedTasks,
           loadedProfile,
           loadedSprite,
+          loadedBrain,
           loadedAuth,
           loadedIdentity,
         ] = await Promise.all([
           fetchTasks(),
           fetchProfile(),
           fetchSpriteStatus().catch(() => null),
+          fetchBrainStatus().catch(() => null),
           fetchAuthSession().catch(() => null),
           fetchAgentIdentity().catch(() => null),
         ]);
@@ -111,6 +117,7 @@ export function InfiniteWorkspace() {
         }
         setProfile(loadedProfile);
         if (loadedSprite) setSpriteStatus(loadedSprite);
+        if (loadedBrain) setBrainStatus(loadedBrain);
         if (loadedAuth) setAuthSession(loadedAuth);
         if (loadedIdentity) setAgentIdentity(loadedIdentity);
         setApiConnected(true);
@@ -159,17 +166,29 @@ export function InfiniteWorkspace() {
     };
   }, []);
 
-  async function handleStartGoal(instruction: string, budgetCap: number) {
+  async function handleStartGoal(
+    instruction: string,
+    budgetCap: number,
+    projectContext?: TaskProjectInput
+  ) {
     setSubmitting(true);
     try {
       if (apiConnected) {
-        const created = await createTask(instruction, budgetCap);
+        const created = await createTask(
+          instruction,
+          budgetCap,
+          projectContext
+        );
         setTasks((prev) => {
           const exists = prev.some((t) => t.id === created.id);
           return exists ? prev : [created, ...prev];
         });
         setSelectedId(created.id);
-        showToast("Goal started on Fly.io Sprite — live updates streaming.");
+        showToast(
+          projectContext?.mode && projectContext.mode !== "new"
+            ? "Gemini PM Brain inspecting existing project & streaming plan..."
+            : "Gemini PM Brain planning & streaming Step 1..."
+        );
         return;
       }
     } catch {
@@ -542,6 +561,7 @@ export function InfiniteWorkspace() {
             tasks={tasks}
             sideChats={INITIAL_SIDE_CHATS}
             selectedTask={selectedTask}
+            brainStatus={brainStatus}
             onSelectTask={(id) => setSelectedId(id)}
             onStartGoal={handleStartGoal}
             onDecideApproval={handleDecideApproval}
@@ -557,6 +577,7 @@ export function InfiniteWorkspace() {
           <GoalsView
             task={selectedTask}
             spriteStatus={spriteStatus}
+            brainStatus={brainStatus}
             onOpenChat={() => setActiveScreen("chat")}
             onNewGoal={() => {
               setActiveScreen("chat");

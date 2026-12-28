@@ -13,6 +13,7 @@
     "sprite:sync-connectors": "pnpm --filter @infinite/api sprite:sync-connectors",
     "sprite:verify-connectors": "pnpm --filter @infinite/api sprite:verify-connectors",
     "auth:verify-workos": "pnpm --filter @infinite/api auth:verify-workos",
+    "brain:verify": "pnpm --filter @infinite/api brain:verify",
     "build": "pnpm --filter @infinite/shared build && pnpm --filter @infinite/api build && pnpm --filter @infinite/webapp build && pnpm --filter @infinite/website build"
   }
 }

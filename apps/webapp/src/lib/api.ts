@@ -2,14 +2,24 @@ import type {
   AgentIdentityId,
   AgentProfile,
   AgentTask,
+  BrainStatusInfo,
   DedicatedAgentIdentity,
   PermissionMode,
+  ProjectContext,
+  ProjectMode,
   ScopedPermissionRule,
   SpriteCheckpoint,
   SpriteCheckpointTestResult,
   SpriteStatusInfo,
   WorkOSAuthSession,
 } from "@infinite/shared";
+
+export interface TaskProjectInput {
+  mode: ProjectMode;
+  repoUrl?: string;
+  branch?: string;
+  localPath?: string;
+}
 
 export const API_URL =
   process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000";
@@ -164,15 +174,39 @@ export async function fetchProfile(): Promise<AgentProfile> {
   return res.json();
 }
 
+export async function fetchBrainStatus(): Promise<BrainStatusInfo> {
+  const res = await fetch(`${API_URL}/api/brain/status`, {
+    cache: "no-store",
+    credentials: "include",
+  });
+  if (!res.ok) throw new Error("Failed to load Gemini PM Brain status");
+  return res.json();
+}
+
+export async function inspectProjectContext(
+  input: TaskProjectInput
+): Promise<ProjectContext> {
+  const res = await fetch(`${API_URL}/api/brain/inspect-project`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify(input),
+  });
+  if (!res.ok) throw new Error("Failed to inspect project");
+  const data = await res.json();
+  return data.projectContext;
+}
+
 export async function createTask(
   instruction: string,
-  budgetCapUsd: number
+  budgetCapUsd: number,
+  projectContext?: TaskProjectInput
 ): Promise<AgentTask> {
   const res = await fetch(`${API_URL}/api/tasks`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     credentials: "include",
-    body: JSON.stringify({ instruction, budgetCapUsd }),
+    body: JSON.stringify({ instruction, budgetCapUsd, projectContext }),
   });
   if (!res.ok) throw new Error("Failed to start task");
   const data = await res.json();

@@ -59,6 +59,16 @@ import {
   updateBugFixLesson,
 } from "./quality/lessonStore.js";
 import { runQualityGateLoop } from "./quality/qualityGate.js";
+import {
+  buildResilienceStatusSummary,
+  recoverTaskAfterCrash,
+} from "./resilience/recovery.js";
+import {
+  ensureTaskResilience,
+  loadAllPersistedTasks,
+  persistTaskState,
+  recordPauseProofSpend,
+} from "./resilience/stateStore.js";
 import type {
   AgentIdentityId,
   AgentTask,
@@ -141,11 +151,320 @@ async function waitWhilePaused(task: AgentTask): Promise<boolean> {
   return !isTaskStopped(task);
 }
 
+interface RecommendedApprovalSpec {
+  type: "deploy" | "send" | "pay" | "delete" | "submit";
+  title: string;
+  plainSummary: string;
+  commandPreview: string;
+  targetUrl?: string;
+  connectorName: string;
+  estimatedCostUsd: number;
+}
+
+const taskApprovalSpecs = new Map<string, RecommendedApprovalSpec>();
+
+async function runTaskMilestonesFromIndex(
+  task: AgentTask,
+  startStepIndex: number,
+  explicitApprovalSpec?: RecommendedApprovalSpec
+) {
+  const approvalSpec: RecommendedApprovalSpec =
+    explicitApprovalSpec ||
+    taskApprovalSpecs.get(task.id) || {
+      type: "deploy",
+      title: `Publish "${task.title}" live`,
+      plainSummary:
+        "All Quality Gate checks passed. Ready to execute via zero-key Fly.io Sprites Connector.",
+      commandPreview: `fly deploy --app infinite-${task.id} --strategy rolling`,
+      targetUrl: `https://infinite-${task.id}.fly.dev`,
+      connectorName: "infinite-fly-deploy",
+      estimatedCostUsd: 0.18,
+    };
+  taskApprovalSpecs.set(task.id, approvalSpec);
+
+  const approvalIdx = task.checklist.findIndex((c) => c.requiresApproval);
+  const stopBeforeIdx =
+    approvalIdx !== -1 ? approvalIdx : Math.max(1, task.checklist.length - 2);
+
+  for (let i = Math.max(0, startStepIndex); i < stopBeforeIdx; i++) {
+    if (!(await waitWhilePaused(task))) return;
+
+    const step = task.checklist[i];
+    if (step.status === "done") continue;
+
+    const nextStep = task.checklist[i + 1];
+    const stepCost = Math.max(0.05, step.estimatedCostUsd ?? 0.25);
+
+    // Pause-proof budget check + ledger recording before spending
+    const budgetCheck = await recordPauseProofSpend(task, {
+      stepId: step.id,
+      actor: `${step.executiveRole || "CTO"} · ${step.worker}`,
+      amountUsd: stepCost,
+      mirrorToSprite: false,
+    });
+
+    if (!budgetCheck.allowed) {
+      task.statusHeadline = `CFO Hard Budget Cap reached ($${task.spentUsd.toFixed(2)} / $${task.budgetCapUsd.toFixed(2)}) — verified 0 active workers`;
+      task.logs.push({
+        id: `l_${Date.now()}_cap`,
+        timestamp: tsNow(),
+        actor: "CFO · Pause-Proof Cap",
+        level: "warn",
+        message: `Verified 100% hard stop before "${step.title}" ($${task.spentUsd.toFixed(2)} / $${task.budgetCapUsd.toFixed(2)}, 0 active workers)`,
+      });
+      broadcast("task:update", task);
+      return;
+    }
+
+    if (budgetCheck.warning80JustTriggered) {
+      task.logs.push({
+        id: `l_${Date.now()}_warn80`,
+        timestamp: tsNow(),
+        actor: "CFO · Budget Guard",
+        level: "warn",
+        message: `80% budget warning: $${task.spentUsd.toFixed(2)} of $${task.budgetCapUsd.toFixed(2)} used (pause-proof ledger)`,
+      });
+    }
+
+    // Execute Step 1 (or first resumed build step) LIVE inside Fly.io Sprite with One-Owner Step Lock & infinite[bot] commit
+    if (i === Math.max(0, startStepIndex)) {
+      const ownerWorker =
+        task.workers.find((w) => w.executiveRole === step.executiveRole) ||
+        task.workers[0];
+      task.status = "working";
+      task.statusHeadline = `[${step.executiveRole || "CTO"}] Running "${step.title}" inside ${spriteRuntime.spriteName}...`;
+      broadcast("task:update", task);
+
+      try {
+        const runRecord = await executeWorkerStepOnSprite({
+          taskId: task.id,
+          taskTitle: task.title,
+          instruction: task.instruction,
+          stepId: step.id,
+          stepTitle: step.title,
+          stepDetail: step.detail,
+          executiveRole: (step.executiveRole || "CTO") as ExecutiveRole,
+          workerLabel: step.worker || ownerWorker?.engine || "OpenCode",
+          workerId: ownerWorker?.id || "w_cto_1",
+          projectContext: task.projectContext,
+        });
+        task.workerRuns = [runRecord, ...(task.workerRuns || [])];
+        task.activeLocks = listActiveStepLocks(task.id);
+        task.logs.push({
+          id: `l_${Date.now()}_wrun`,
+          timestamp: tsNow(),
+          actor: `${runRecord.executiveRole} · ${runRecord.engine}`,
+          level: "success",
+          message: `Sprite worker (${runRecord.executionMode}, ${runRecord.durationMs}ms) committed ${runRecord.filesTouched.join(", ")} as ${runRecord.gitAuthor}${runRecord.playbookUsed ? ` [SKILL: ${runRecord.playbookUsed}]` : ""}`,
+        });
+        broadcast("worker:run", runRecord);
+      } catch (err) {
+        task.logs.push({
+          id: `l_${Date.now()}_werr`,
+          timestamp: tsNow(),
+          actor: "Sprite Worker",
+          level: "warn",
+          message:
+            err instanceof Error
+              ? `Worker step fallback: ${err.message}`
+              : "Worker step fallback",
+        });
+      }
+      if (!(await waitWhilePaused(task))) return;
+    } else {
+      await sleep(1200);
+      if (!(await waitWhilePaused(task))) return;
+    }
+
+    // Highlight Quality Gate pass on the step right before approval — runs REAL NOCA 3-role loop!
+    const isQualityStep =
+      i === stopBeforeIdx - 1 ||
+      /(quality|test|verify|playwright|check)/i.test(step.title);
+
+    if (isQualityStep) {
+      task.status = "quality_fixing";
+      task.statusHeadline = `NOCA Proof Checker inspecting "${step.title}"...`;
+      step.status = "fixing";
+      step.updatedAt = tsNow();
+      broadcast("task:update", task);
+
+      try {
+        const report = await runQualityGateLoop({
+          taskId: task.id,
+          taskTitle: task.title,
+          instruction: task.instruction,
+          stepId: step.id,
+          stepTitle: step.title,
+          qualityCriteria: task.plan?.qualityCriteria || [
+            "Deliverable satisfies user goal with zero placeholders or broken markers",
+            "Zero raw API keys leaked inside Fly.io Sprite",
+          ],
+          doerWorkerLabel: step.worker || "Claude Code",
+          projectContext: task.projectContext,
+          maxAttempts: 2,
+          callbacks: {
+            onAttempt: (attempt) => {
+              task.logs.push({
+                id: `l_${Date.now()}_qg${attempt.attemptNumber}`,
+                timestamp: tsNow(),
+                actor: `Proof Checker (${attempt.proofCheckerModel})`,
+                level: attempt.verdict === "passed" ? "success" : "warn",
+                message: `Attempt #${attempt.attemptNumber}: ${attempt.verdict} (${attempt.score}/100)${attempt.defectsFound.length ? ` — ${attempt.defectsFound[0]}` : ""}`,
+              });
+              broadcast("quality:attempt", { taskId: task.id, attempt });
+              broadcast("task:update", task);
+            },
+            onFixing: (attempt, ckptId) => {
+              task.status = "quality_fixing";
+              task.statusHeadline = `Quality Gate rejected Attempt #${attempt.attemptNumber} — auto-fixing inside ${spriteRuntime.spriteName}...`;
+              if (ckptId) {
+                task.activeCheckpointId = ckptId;
+              }
+              task.logs.push({
+                id: `l_${Date.now()}_qgfix`,
+                timestamp: tsNow(),
+                actor: "Quality Gate",
+                level: "warn",
+                message: `Saved ${ckptId || "checkpoint"} and dispatched Doer (${attempt.doerEngine}) to fix defects automatically`,
+              });
+              broadcast("task:update", task);
+            },
+            onLessonSaved: (lesson) => {
+              task.logs.push({
+                id: `l_${Date.now()}_qglsn`,
+                timestamp: tsNow(),
+                actor: "Hermes Lessons",
+                level: "success",
+                message: `Saved bug-fix lesson "${lesson.title}" (${lesson.storage})`,
+              });
+              broadcast("lessons:update", listLessons());
+            },
+          },
+        });
+        task.qualityReports = [report, ...(task.qualityReports || [])];
+        step.detail = `Verified by NOCA Proof Checker (${report.finalScore}/100 across ${report.attempts.length} attempt${report.attempts.length > 1 ? "s" : ""}).`;
+        broadcast("quality:report", { taskId: task.id, report });
+      } catch (err) {
+        task.logs.push({
+          id: `l_${Date.now()}_qgerr`,
+          timestamp: tsNow(),
+          actor: "Quality Gate",
+          level: "warn",
+          message:
+            err instanceof Error
+              ? `Quality Gate warning: ${err.message}`
+              : "Quality Gate warning",
+        });
+      }
+      if (!(await waitWhilePaused(task))) return;
+    }
+
+    step.status = "done";
+    step.updatedAt = tsNow();
+    if (nextStep && i + 1 < stopBeforeIdx) {
+      nextStep.status = "in_progress";
+      nextStep.updatedAt = tsNow();
+    }
+
+    for (const w of task.workers) {
+      if (w.executiveRole === step.executiveRole) {
+        w.status = "done";
+        w.currentAction = `Completed: ${step.title}`;
+        w.costUsd = Number((w.costUsd + stepCost).toFixed(2));
+      } else if (nextStep && w.executiveRole === nextStep.executiveRole) {
+        w.status = "working";
+        w.currentAction = nextStep.title;
+      }
+    }
+
+    task.status = "working";
+    task.statusHeadline =
+      nextStep && i + 1 < stopBeforeIdx
+        ? `[${nextStep.executiveRole || "CTO"}] ${nextStep.title}...`
+        : "All build & Quality Gate checks passed — preparing Approval Firewall...";
+    task.logs.push({
+      id: `l_${Date.now()}_s${i}`,
+      timestamp: tsNow(),
+      actor: `${step.executiveRole || "CTO"} · ${step.worker}`,
+      level: isQualityStep ? "success" : "info",
+      message: `Completed "${step.title}" ($${stepCost.toFixed(2)}) · saved 48h state checkpoint`,
+    });
+
+    // Durable 48h checkpoint persistence after EVERY milestone!
+    await persistTaskState(task, { mirrorToSprite: i === 0 || isQualityStep });
+    broadcast("task:update", task);
+  }
+
+  if (isTaskStopped(task)) return;
+
+  // Run live Helium fast step risk check right before Approval Firewall pause
+  const approvalStep = task.checklist[stopBeforeIdx];
+  const remainingBudget = Math.max(0, task.budgetCapUsd - task.spentUsd);
+  const riskCheck = await runFastStepRiskCheck({
+    stepTitle: approvalStep?.title || approvalSpec.title,
+    stepDetail: approvalSpec.commandPreview,
+    estimatedCostUsd: approvalSpec.estimatedCostUsd,
+    remainingBudgetUsd: remainingBudget,
+    totalBudgetCapUsd: task.budgetCapUsd,
+  });
+  if (task.plan) {
+    task.plan.fastChecks.push(riskCheck);
+  }
+  broadcast("brain:fast_check", { taskId: task.id, check: riskCheck });
+
+  // Capture Fly.io Sprite checkpoint right before Approval Firewall pause
+  const ckpt = await captureCheckpointForTask(
+    task,
+    "Auto-saved right before Approval Firewall pause"
+  );
+
+  if (approvalStep) {
+    approvalStep.status = "waiting_approval";
+    approvalStep.updatedAt = "Waiting";
+  }
+  for (const w of task.workers) {
+    if (w.executiveRole === "CFO") {
+      w.status = "working";
+      w.currentAction = "Holding action at Approval Firewall";
+    } else if (w.status === "working") {
+      w.status = "done";
+    }
+  }
+
+  task.status = "awaiting_approval";
+  task.statusHeadline = "Checks passed — waiting for your approval at Firewall";
+  task.pendingApproval = {
+    id: `apr_${Date.now()}`,
+    taskId: task.id,
+    type: approvalSpec.type,
+    risk: "high",
+    title: approvalSpec.title,
+    plainSummary: approvalSpec.plainSummary,
+    commandPreview: approvalSpec.commandPreview,
+    targetUrl: approvalSpec.targetUrl,
+    connectorName: approvalSpec.connectorName,
+    snapshotId: ckpt.id,
+    estimatedCostUsd: approvalSpec.estimatedCostUsd,
+    channelsNotified: ["web", "desktop", "telegram", "slack"],
+    status: "pending",
+  };
+  task.logs.push({
+    id: `l_${Date.now()}_fw`,
+    timestamp: tsNow(),
+    actor: "Approval Firewall",
+    level: "firewall",
+    message: `[${riskCheck.model} · ${riskCheck.latencyMs}ms] Saved ${ckpt.id} and paused "${approvalSpec.title}" for your sign-off`,
+  });
+  await persistTaskState(task, { checkpointId: ckpt.id, mirrorToSprite: true });
+  broadcast("task:update", task);
+}
+
 async function runGeminiPmBrainLoop(
   task: AgentTask,
   projectInput?: ProjectContextInput
 ) {
   task.spriteName = spriteRuntime.spriteName;
+  ensureTaskResilience(task);
   const streamedSteps: ChecklistItem[] = [];
 
   try {
@@ -177,7 +496,7 @@ async function runGeminiPmBrainLoop(
           task.logs.push({
             id: `l_${Date.now()}_fchk`,
             timestamp: tsNow(),
-            actor: "CFO · Flash-Lite",
+            actor: "CFO · Helium Fast Check",
             level: check.decision === "needs_approval" ? "firewall" : "info",
             message: `[${check.model} · ${check.latencyMs}ms] ${check.decision}: ${check.reason}`,
           });
@@ -228,7 +547,6 @@ async function runGeminiPmBrainLoop(
       message: `Planned ${planned.checklist.length} steps with ${planned.plan.activeRoles.map((r) => r.role).join("/")} via ${planned.plan.plannerModel} (${planned.plan.transport}, ${planned.plan.planningLatencyMs}ms)`,
     });
 
-    // Existing project guardrail: always save pre-edit Fly.io Sprite checkpoint before editing
     if (planned.projectContext.autoSnapshotRequired) {
       const preEditCkpt = await captureCheckpointForTask(
         task,
@@ -243,6 +561,7 @@ async function runGeminiPmBrainLoop(
       });
     }
 
+    await persistTaskState(task, { mirrorToSprite: true });
     broadcast("brain:plan_ready", {
       taskId: task.id,
       plan: planned.plan,
@@ -250,284 +569,16 @@ async function runGeminiPmBrainLoop(
     });
     broadcast("task:update", task);
 
-    // Step through planned milestones cleanly until the Approval Firewall gate
-    const approvalIdx = task.checklist.findIndex((c) => c.requiresApproval);
-    const stopBeforeIdx =
-      approvalIdx !== -1 ? approvalIdx : Math.max(1, task.checklist.length - 2);
-
-    for (let i = 0; i < stopBeforeIdx; i++) {
-      if (!(await waitWhilePaused(task))) return;
-
-      const step = task.checklist[i];
-      const nextStep = task.checklist[i + 1];
-      const stepCost = Math.max(0.05, step.estimatedCostUsd ?? 0.25);
-
-      // Enforce hard budget cap before spending
-      if (task.spentUsd + stepCost >= task.budgetCapUsd) {
-        task.status = "stopped";
-        task.statusHeadline = `CFO Hard Budget Cap reached ($${task.spentUsd.toFixed(2)} / $${task.budgetCapUsd.toFixed(2)})`;
-        task.logs.push({
-          id: `l_${Date.now()}_cap`,
-          timestamp: tsNow(),
-          actor: "CFO · Budget Cap",
-          level: "warn",
-          message: `Hard stopped before "${step.title}" to keep spend strictly within $${task.budgetCapUsd.toFixed(2)} cap`,
-        });
-        broadcast("task:update", task);
-        return;
-      }
-
-      // Execute Step 1 LIVE inside Fly.io Sprite with One-Owner Step Lock, Teach Mode SKILL.md & infinite[bot] commit!
-      if (i === 0) {
-        const ownerWorker =
-          task.workers.find((w) => w.executiveRole === step.executiveRole) ||
-          task.workers[0];
-        task.status = "working";
-        task.statusHeadline = `[${step.executiveRole || "CTO"}] Running "${step.title}" inside ${spriteRuntime.spriteName}...`;
-        broadcast("task:update", task);
-
-        try {
-          const runRecord = await executeWorkerStepOnSprite({
-            taskId: task.id,
-            taskTitle: task.title,
-            instruction: task.instruction,
-            stepId: step.id,
-            stepTitle: step.title,
-            stepDetail: step.detail,
-            executiveRole: (step.executiveRole || "CTO") as ExecutiveRole,
-            workerLabel: step.worker || ownerWorker?.engine || "OpenCode",
-            workerId: ownerWorker?.id || "w_cto_1",
-            projectContext: task.projectContext,
-          });
-          task.workerRuns = [runRecord, ...(task.workerRuns || [])];
-          task.activeLocks = listActiveStepLocks(task.id);
-          task.logs.push({
-            id: `l_${Date.now()}_wrun`,
-            timestamp: tsNow(),
-            actor: `${runRecord.executiveRole} · ${runRecord.engine}`,
-            level: "success",
-            message: `Sprite worker (${runRecord.executionMode}, ${runRecord.durationMs}ms) committed ${runRecord.filesTouched.join(", ")} as ${runRecord.gitAuthor}${runRecord.playbookUsed ? ` [SKILL: ${runRecord.playbookUsed}]` : ""}`,
-          });
-          broadcast("worker:run", runRecord);
-        } catch (err) {
-          task.logs.push({
-            id: `l_${Date.now()}_werr`,
-            timestamp: tsNow(),
-            actor: "Sprite Worker",
-            level: "warn",
-            message:
-              err instanceof Error
-                ? `Worker step fallback: ${err.message}`
-                : "Worker step fallback",
-          });
-        }
-        if (!(await waitWhilePaused(task))) return;
-      } else {
-        await sleep(1200);
-        if (!(await waitWhilePaused(task))) return;
-      }
-
-      // 80% Paperclip warning threshold
-      const prevRatio = task.spentUsd / task.budgetCapUsd;
-      task.spentUsd = Number((task.spentUsd + stepCost).toFixed(2));
-      const nextRatio = task.spentUsd / task.budgetCapUsd;
-      if (prevRatio < 0.8 && nextRatio >= 0.8) {
-        task.logs.push({
-          id: `l_${Date.now()}_warn80`,
-          timestamp: tsNow(),
-          actor: "CFO · Budget Guard",
-          level: "warn",
-          message: `80% budget warning: $${task.spentUsd.toFixed(2)} of $${task.budgetCapUsd.toFixed(2)} used`,
-        });
-      }
-
-      // Highlight Quality Gate pass on the step right before approval — runs REAL NOCA 3-role loop!
-      const isQualityStep =
-        i === stopBeforeIdx - 1 ||
-        /(quality|test|verify|playwright|check)/i.test(step.title);
-
-      if (isQualityStep) {
-        task.status = "quality_fixing";
-        task.statusHeadline = `NOCA Proof Checker inspecting "${step.title}"...`;
-        step.status = "fixing";
-        step.updatedAt = tsNow();
-        broadcast("task:update", task);
-
-        try {
-          const report = await runQualityGateLoop({
-            taskId: task.id,
-            taskTitle: task.title,
-            instruction: task.instruction,
-            stepId: step.id,
-            stepTitle: step.title,
-            qualityCriteria: task.plan?.qualityCriteria || [
-              "Deliverable satisfies user goal with zero placeholders or broken markers",
-              "Zero raw API keys leaked inside Fly.io Sprite",
-            ],
-            doerWorkerLabel: step.worker || "Claude Code",
-            projectContext: task.projectContext,
-            maxAttempts: 2,
-            callbacks: {
-              onAttempt: (attempt) => {
-                task.logs.push({
-                  id: `l_${Date.now()}_qg${attempt.attemptNumber}`,
-                  timestamp: tsNow(),
-                  actor: `Proof Checker (${attempt.proofCheckerModel})`,
-                  level:
-                    attempt.verdict === "passed" ? "success" : "warn",
-                  message: `Attempt #${attempt.attemptNumber}: ${attempt.verdict} (${attempt.score}/100)${attempt.defectsFound.length ? ` — ${attempt.defectsFound[0]}` : ""}`,
-                });
-                broadcast("quality:attempt", { taskId: task.id, attempt });
-                broadcast("task:update", task);
-              },
-              onFixing: (attempt, ckptId) => {
-                task.status = "quality_fixing";
-                task.statusHeadline = `Quality Gate rejected Attempt #${attempt.attemptNumber} — auto-fixing inside ${spriteRuntime.spriteName}...`;
-                if (ckptId) {
-                  task.activeCheckpointId = ckptId;
-                }
-                task.logs.push({
-                  id: `l_${Date.now()}_qgfix`,
-                  timestamp: tsNow(),
-                  actor: "Quality Gate",
-                  level: "warn",
-                  message: `Saved ${ckptId || "checkpoint"} and dispatched Doer (${attempt.doerEngine}) to fix defects automatically`,
-                });
-                broadcast("task:update", task);
-              },
-              onLessonSaved: (lesson) => {
-                task.logs.push({
-                  id: `l_${Date.now()}_qglsn`,
-                  timestamp: tsNow(),
-                  actor: "Hermes Lessons",
-                  level: "success",
-                  message: `Saved bug-fix lesson "${lesson.title}" (${lesson.storage})`,
-                });
-                broadcast("lessons:update", listLessons());
-              },
-            },
-          });
-          task.qualityReports = [report, ...(task.qualityReports || [])];
-          step.detail = `Verified by NOCA Proof Checker (${report.finalScore}/100 across ${report.attempts.length} attempt${report.attempts.length > 1 ? "s" : ""}).`;
-          broadcast("quality:report", { taskId: task.id, report });
-        } catch (err) {
-          task.logs.push({
-            id: `l_${Date.now()}_qgerr`,
-            timestamp: tsNow(),
-            actor: "Quality Gate",
-            level: "warn",
-            message:
-              err instanceof Error
-                ? `Quality Gate warning: ${err.message}`
-                : "Quality Gate warning",
-          });
-        }
-        if (!(await waitWhilePaused(task))) return;
-      }
-
-      step.status = "done";
-      step.updatedAt = tsNow();
-      if (nextStep && i + 1 < stopBeforeIdx) {
-        nextStep.status = "in_progress";
-        nextStep.updatedAt = tsNow();
-      }
-
-      // Sync matching executive worker status
-      for (const w of task.workers) {
-        if (w.executiveRole === step.executiveRole) {
-          w.status = "done";
-          w.currentAction = `Completed: ${step.title}`;
-          w.costUsd = Number((w.costUsd + stepCost).toFixed(2));
-        } else if (nextStep && w.executiveRole === nextStep.executiveRole) {
-          w.status = "working";
-          w.currentAction = nextStep.title;
-        }
-      }
-
-      task.status = "working";
-      task.statusHeadline =
-        nextStep && i + 1 < stopBeforeIdx
-          ? `[${nextStep.executiveRole || "CTO"}] ${nextStep.title}...`
-          : "All build & Quality Gate checks passed — preparing Approval Firewall...";
-      task.logs.push({
-        id: `l_${Date.now()}_s${i}`,
-        timestamp: tsNow(),
-        actor: `${step.executiveRole || "CTO"} · ${step.worker}`,
-        level: isQualityStep ? "success" : "info",
-        message: `Completed "${step.title}" ($${stepCost.toFixed(2)})`,
-      });
-      broadcast("task:update", task);
-    }
-
-    if (isTaskStopped(task)) return;
-
-    // Run live Flash-Lite step risk check right before Approval Firewall pause
-    const approvalStep = task.checklist[stopBeforeIdx];
-    const remainingBudget = Math.max(0, task.budgetCapUsd - task.spentUsd);
-    const riskCheck = await runFastStepRiskCheck({
-      stepTitle:
-        approvalStep?.title || planned.recommendedApprovalAction.title,
-      stepDetail: planned.recommendedApprovalAction.commandPreview,
-      estimatedCostUsd: planned.recommendedApprovalAction.estimatedCostUsd,
-      remainingBudgetUsd: remainingBudget,
-      totalBudgetCapUsd: task.budgetCapUsd,
-    });
-    if (task.plan) {
-      task.plan.fastChecks.push(riskCheck);
-    }
-    broadcast("brain:fast_check", { taskId: task.id, check: riskCheck });
-
-    // Capture Fly.io Sprite checkpoint right before Approval Firewall pause
-    const ckpt = await captureCheckpointForTask(
-      task,
-      "Auto-saved right before Approval Firewall pause"
-    );
-
-    if (approvalStep) {
-      approvalStep.status = "waiting_approval";
-      approvalStep.updatedAt = "Waiting";
-    }
-    for (const w of task.workers) {
-      if (w.executiveRole === "CFO") {
-        w.status = "working";
-        w.currentAction = "Holding action at Approval Firewall";
-      } else if (w.status === "working") {
-        w.status = "done";
-      }
-    }
-
-    task.status = "awaiting_approval";
-    task.statusHeadline =
-      "Checks passed — waiting for your approval at Firewall";
-    task.pendingApproval = {
-      id: `apr_${Date.now()}`,
-      taskId: task.id,
-      type: planned.recommendedApprovalAction.type,
-      risk: "high",
-      title: planned.recommendedApprovalAction.title,
-      plainSummary: planned.recommendedApprovalAction.plainSummary,
-      commandPreview: planned.recommendedApprovalAction.commandPreview,
-      targetUrl: planned.recommendedApprovalAction.targetUrl,
-      connectorName: planned.recommendedApprovalAction.connectorName,
-      snapshotId: ckpt.id,
-      estimatedCostUsd: planned.recommendedApprovalAction.estimatedCostUsd,
-      channelsNotified: ["web", "desktop", "telegram", "slack"],
-      status: "pending",
-    };
-    task.logs.push({
-      id: `l_${Date.now()}_fw`,
-      timestamp: tsNow(),
-      actor: "Approval Firewall",
-      level: "firewall",
-      message: `[${riskCheck.model} · ${riskCheck.latencyMs}ms] Saved ${ckpt.id} and paused "${planned.recommendedApprovalAction.title}" for your sign-off`,
-    });
-    broadcast("task:update", task);
+    await runTaskMilestonesFromIndex(task, 0, planned.recommendedApprovalAction);
   } catch (err) {
     task.status = "stopped";
     task.statusHeadline =
       err instanceof Error
         ? `PM Brain paused: ${err.message}`
         : "PM Brain paused unexpectedly";
+    await persistTaskState(task, { mirrorToSprite: false }).catch(
+      () => undefined
+    );
     broadcast("task:update", task);
   }
 }
@@ -1079,6 +1130,9 @@ app.post("/api/tasks/:id/command", async (req, res) => {
       : undefined,
     source: req.body?.source ? String(req.body.source) : "web",
   });
+  await persistTaskState(task, { mirrorToSprite: false }).catch(
+    () => undefined
+  );
   broadcast("task:update", task);
   res.json({ result, task });
 });
@@ -1182,6 +1236,45 @@ app.post("/api/lessons/recall", async (req, res) => {
   const topK = Number(req.body?.topK ?? 3);
   const lessons = await recallBugFixLessons(query, topK);
   res.json({ lessons });
+});
+
+// === 48h Durable Checkpoints, NOCA Safe Crash Recovery & Auto-Resume ===
+
+app.get("/api/resilience/status", (_req, res) => {
+  res.json(buildResilienceStatusSummary(tasks));
+});
+
+app.post("/api/tasks/:id/checkpoint-state", async (req, res) => {
+  const task = tasks.find((t) => t.id === req.params.id);
+  if (!task) {
+    res.status(404).json({ error: "Task not found." });
+    return;
+  }
+  const comment = String(
+    req.body?.comment || `48h milestone checkpoint for "${task.title}"`
+  );
+  const ckpt = await captureCheckpointForTask(task, comment);
+  const resilience = await persistTaskState(task, {
+    checkpointId: ckpt.id,
+    mirrorToSprite: true,
+  });
+  broadcast("task:update", task);
+  res.status(201).json({ checkpoint: ckpt, resilience, task });
+});
+
+app.post("/api/tasks/:id/recover", async (req, res) => {
+  const task = tasks.find((t) => t.id === req.params.id);
+  if (!task) {
+    res.status(404).json({ error: "Task not found." });
+    return;
+  }
+  const result = await recoverTaskAfterCrash(task, {
+    restoreSpriteCheckpoint: Boolean(req.body?.restoreSpriteCheckpoint),
+    forceUnpause: req.body?.forceUnpause !== false,
+    resumeRunner: (t, startIdx) => runTaskMilestonesFromIndex(t, startIdx),
+  });
+  broadcast("task:update", task);
+  res.json({ ...result, task });
 });
 
 // === Task Control Plane Endpoints ===
@@ -1317,6 +1410,7 @@ app.post("/api/tasks/:id/approval", async (req, res) => {
     });
   }
 
+  await persistTaskState(task, { mirrorToSprite: true }).catch(() => undefined);
   broadcast("task:update", task);
   res.json({ task });
 });
@@ -1365,8 +1459,40 @@ app.post("/api/tasks/:id/stop", async (req, res) => {
   res.json({ task, result });
 });
 
+// Hydrate any persisted 48h tasks from disk on startup & run NOCA safe crash recovery
+async function bootstrapPersisted48hTasks() {
+  for (const t of tasks) ensureTaskResilience(t);
+  const persisted = loadAllPersistedTasks();
+  for (const saved of persisted) {
+    const existingIdx = tasks.findIndex((t) => t.id === saved.id);
+    if (existingIdx !== -1) {
+      tasks[existingIdx] = saved;
+    } else {
+      tasks.unshift(saved);
+    }
+    if (saved.status === "working" || saved.status === "quality_fixing") {
+      const rec = await recoverTaskAfterCrash(saved, {
+        resumeRunner: (t, startIdx) => runTaskMilestonesFromIndex(t, startIdx),
+      });
+      console.log(
+        `[Infinite 48h Recovery] ${saved.id} -> ${rec.analysis.decision}: ${rec.analysis.reason}`
+      );
+    }
+  }
+}
+
+// 48-hour heartbeat: persists active task checkpoints & budget ledgers every 60s
+setInterval(() => {
+  for (const t of tasks) {
+    if (t.status === "working" || t.status === "quality_fixing" || t.status === "awaiting_approval") {
+      void persistTaskState(t, { mirrorToSprite: false }).catch(() => undefined);
+    }
+  }
+}, 60_000).unref();
+
 const port = Number(process.env.PORT || 4000);
 server.listen(port, () => {
+  void bootstrapPersisted48hTasks();
   console.log(
     `Infinite Control Plane listening on http://localhost:${port} (Sprite: ${spriteRuntime.spriteName} · mode: ${spriteRuntime.isLive ? "live" : "local_fallback"})`
   );

@@ -16,6 +16,7 @@
     "brain:verify": "pnpm --filter @infinite/api brain:verify",
     "workers:verify": "pnpm --filter @infinite/api workers:verify",
     "quality:verify": "pnpm --filter @infinite/api quality:verify",
+    "resilience:verify": "pnpm --filter @infinite/api resilience:verify",
     "build": "pnpm --filter @infinite/shared build && pnpm --filter @infinite/api build && pnpm --filter @infinite/webapp build && pnpm --filter @infinite/website build"
   }
 }

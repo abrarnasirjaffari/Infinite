@@ -297,6 +297,40 @@ export async function deleteLesson(id: string): Promise<BugFixLesson[]> {
   return data.lessons;
 }
 
+export async function triggerTaskRecovery(
+  taskId: string,
+  options?: { restoreSpriteCheckpoint?: boolean }
+): Promise<{
+  analysis: { decision: string; reason: string; resumeStepIndex: number };
+  restoredLiveCheckpoint: boolean;
+  task: AgentTask;
+}> {
+  const res = await fetch(`${API_URL}/api/tasks/${taskId}/recover`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify(options || {}),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Failed to run crash recovery");
+  return data;
+}
+
+export async function saveMilestoneCheckpointState(
+  taskId: string,
+  comment?: string
+): Promise<{ checkpoint: SpriteCheckpoint; task: AgentTask }> {
+  const res = await fetch(`${API_URL}/api/tasks/${taskId}/checkpoint-state`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify({ comment }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Failed to save 48h checkpoint");
+  return data;
+}
+
 export async function sendInstantCommand(
   taskId: string,
   action: InstantCommandAction,

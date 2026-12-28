@@ -20,7 +20,6 @@ import type {
 import { X } from "lucide-react";
 import {
   API_URL,
-  createSpriteCheckpoint,
   createTask,
   decideApproval,
   deleteLesson,
@@ -36,10 +35,12 @@ import {
   logoutWorkOSSession,
   restoreCheckpoint,
   revokeAgentIdentity,
+  saveMilestoneCheckpointState,
   saveTeachPlaybook,
   sendInstantCommand,
   syncSpriteConnectors,
   testSpriteCheckpointRestore,
+  triggerTaskRecovery,
   updateAgentIdentity,
   updateScopedPermission,
   type TaskProjectInput,
@@ -351,13 +352,19 @@ export function InfiniteWorkspace() {
   async function handleSaveCheckpoint() {
     if (apiConnected) {
       try {
-        const ckpt = await createSpriteCheckpoint(
-          `Manual checkpoint for "${selectedTask.title}"`,
-          selectedTask.id
+        const { checkpoint, task: updatedTask } =
+          await saveMilestoneCheckpointState(
+            selectedTask.id,
+            `48h milestone checkpoint for "${selectedTask.title}"`
+          );
+        setTasks((prev) =>
+          prev.map((t) => (t.id === updatedTask.id ? updatedTask : t))
         );
         const refreshed = await fetchSpriteStatus().catch(() => null);
         if (refreshed) setSpriteStatus(refreshed);
-        showToast(`Saved Fly.io Sprite checkpoint ${ckpt.id}.`);
+        showToast(
+          `Saved 48h state + Fly.io Sprite checkpoint ${checkpoint.id}.`
+        );
         return;
       } catch {
         // fallback locally
@@ -632,6 +639,26 @@ export function InfiniteWorkspace() {
     }
   }
 
+  async function handleRecoverTask() {
+    if (!apiConnected) {
+      showToast("Start Control Plane API (pnpm dev:api) to run 48h crash recovery.");
+      return;
+    }
+    try {
+      const res = await triggerTaskRecovery(selectedTask.id);
+      setTasks((prev) =>
+        prev.map((t) => (t.id === res.task.id ? res.task : t))
+      );
+      showToast(
+        `[48h Recovery · ${res.analysis.decision}] ${res.analysis.reason}`
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "48h crash recovery check failed."
+      );
+    }
+  }
+
   async function handleDeleteLesson(id: string) {
     if (!apiConnected) {
       setLessons((prev) => prev.filter((l) => l.id !== id));
@@ -732,6 +759,7 @@ export function InfiniteWorkspace() {
             }}
             onSaveCheckpoint={handleSaveCheckpoint}
             onRestoreCheckpoint={handleRestoreCheckpoint}
+            onRecoverTask={handleRecoverTask}
             onSavePlaybook={handleSavePlaybook}
             onDeleteLesson={handleDeleteLesson}
           />

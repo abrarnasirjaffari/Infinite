@@ -32,6 +32,7 @@ interface GoalsViewProps {
   onNewGoal: () => void;
   onSaveCheckpoint: () => Promise<void>;
   onRestoreCheckpoint: (checkpointId: string) => Promise<void>;
+  onRecoverTask: () => Promise<void>;
   onSavePlaybook: (input: {
     name: string;
     description: string;
@@ -52,6 +53,7 @@ export function GoalsView({
   onNewGoal,
   onSaveCheckpoint,
   onRestoreCheckpoint,
+  onRecoverTask,
   onSavePlaybook,
   onDeleteLesson,
 }: GoalsViewProps) {
@@ -248,21 +250,50 @@ export function GoalsView({
                   </span>
                 )}
               </div>
-              <button
-                type="button"
-                onClick={onSaveCheckpoint}
-                className="shrink-0 cursor-pointer rounded-full bg-[var(--bg-card)] px-[11px] py-[5px] text-[11.5px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)]"
-              >
-                + Checkpoint
-              </button>
+              <div className="flex items-center gap-[6px]">
+                <button
+                  type="button"
+                  onClick={onRecoverTask}
+                  title="Run NOCA safe crash recovery / auto-resume"
+                  className="shrink-0 cursor-pointer rounded-full bg-[var(--bg-card)] px-[10px] py-[5px] text-[11.5px] font-medium text-[var(--accent-blue)] transition-colors hover:bg-[var(--bg-active-row)]"
+                >
+                  Auto-Resume
+                </button>
+                <button
+                  type="button"
+                  onClick={onSaveCheckpoint}
+                  className="shrink-0 cursor-pointer rounded-full bg-[var(--bg-card)] px-[11px] py-[5px] text-[11.5px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)]"
+                >
+                  + Checkpoint
+                </button>
+              </div>
             </div>
             <p className="text-[13px] leading-[1.48] text-[var(--ink-secondary)]">
-              Every step saves a restore point on{" "}
+              Every step saves a restore point + pause-proof budget ledger on{" "}
               <span className="font-medium text-[var(--ink-primary)]">
                 {spriteStatus?.spriteName || task.spriteName}
               </span>{" "}
-              so crashes auto-resume and mistakes undo in one click.
+              so safe steps auto-resume while risky actions stay held.
             </p>
+            {task.resilience && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] bg-[var(--bg-card)] px-[11px] py-[7px] text-[11.5px]">
+                <span className="text-[var(--ink-secondary)]">
+                  48h Ledger:{" "}
+                  <strong className="font-medium text-[var(--ink-primary)]">
+                    ${task.resilience.budgetLedger.spentUsd.toFixed(2)} / $
+                    {task.resilience.budgetLedger.budgetCapUsd.toFixed(2)}
+                  </strong>
+                  {task.resilience.recoveryCount > 0
+                    ? ` · ${task.resilience.recoveryCount} recovery`
+                    : ""}
+                </span>
+                <span className="font-medium text-[var(--accent-green)]">
+                  {task.resilience.persistedToSpriteDisk
+                    ? "Sprite + Disk Synced"
+                    : "Disk Persisted"}
+                </span>
+              </div>
+            )}
 
             {(spriteStatus?.mode === "live" && spriteStatus.checkpoints.length > 0
               ? spriteStatus.checkpoints

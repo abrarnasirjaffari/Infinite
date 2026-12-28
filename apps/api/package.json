@@ -14,7 +14,8 @@
     "auth:verify-workos": "tsx src/auth/verify-workos-cli.ts",
     "brain:verify": "tsx src/planner/verify-brain-cli.ts",
     "workers:verify": "tsx src/workers/verify-workers-cli.ts",
-    "quality:verify": "tsx src/quality/verify-quality-cli.ts"
+    "quality:verify": "tsx src/quality/verify-quality-cli.ts",
+    "resilience:verify": "tsx src/resilience/verify-resilience-cli.ts"
   },
   "dependencies": {
     "@fly/sprites": "^0.3.0",

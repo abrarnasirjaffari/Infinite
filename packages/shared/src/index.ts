@@ -210,6 +210,67 @@ export interface BugFixLesson {
   createdAt: string;
 }
 
+export type RecoveryDecision =
+  | "auto_resumed"
+  | "held_risky_action"
+  | "budget_cap_locked"
+  | "completed"
+  | "idle";
+
+export interface TaskBudgetLedger {
+  taskId: string;
+  budgetCapUsd: number;
+  spentUsd: number;
+  warningThresholdUsd: number;
+  warning80Emitted: boolean;
+  hardCapTripped: boolean;
+  verifiedZeroActiveWorkers: boolean;
+  entries: Array<{
+    id: string;
+    stepId: string;
+    actor: string;
+    amountUsd: number;
+    recordedAt: string;
+  }>;
+  updatedAt: string;
+}
+
+export interface TaskResilienceState {
+  taskId: string;
+  startedAtIso: string;
+  expiresAtIso: string;
+  lastCheckpointId: string;
+  lastPersistedAt: string;
+  lastCompletedStepIndex: number;
+  interruptedStepId?: string;
+  interruptedStepTitle?: string;
+  interruptedStepRisky?: boolean;
+  recoveryCount: number;
+  lastRecoveryDecision: RecoveryDecision;
+  lastRecoveryNote?: string;
+  persistedToLocalDisk: boolean;
+  persistedToSpriteDisk: boolean;
+  budgetLedger: TaskBudgetLedger;
+}
+
+export interface ResilienceStatusSummary {
+  storageDir: string;
+  spriteStateDir: string;
+  heartbeatIntervalSec: number;
+  maxHorizonHours: 48;
+  persistedTaskCount: number;
+  recoverableTasks: Array<{
+    taskId: string;
+    title: string;
+    decision: RecoveryDecision;
+    lastCheckpointId: string;
+    spentUsd: number;
+    budgetCapUsd: number;
+    note: string;
+  }>;
+  checkedAt: string;
+}
+
 export interface QualityGateReport {
   id: string;
   taskId: string;
@@ -376,6 +437,7 @@ export interface AgentTask {
   activeLocks?: StepOwnerLock[];
   workerRuns?: WorkerRunRecord[];
   qualityReports?: QualityGateReport[];
+  resilience?: TaskResilienceState;
   workers: SpecialistWorker[];
   checklist: ChecklistItem[];
   pendingApproval: ApprovalRequest | null;

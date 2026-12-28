@@ -7,6 +7,7 @@ import type {
   AgentTask,
   ApprovalRequest,
   BrainStatusInfo,
+  BugFixLesson,
   DedicatedAgentIdentity,
   InstantCommandAction,
   PermissionMode,
@@ -22,9 +23,11 @@ import {
   createSpriteCheckpoint,
   createTask,
   decideApproval,
+  deleteLesson,
   fetchAgentIdentity,
   fetchAuthSession,
   fetchBrainStatus,
+  fetchBugFixLessons,
   fetchProfile,
   fetchSpriteStatus,
   fetchTasks,
@@ -67,6 +70,7 @@ export function InfiniteWorkspace() {
   const [workerStatus, setWorkerStatus] = useState<WorkerRuntimeStatus | null>(
     null
   );
+  const [lessons, setLessons] = useState<BugFixLesson[]>([]);
   const lastEscPressRef = useRef<number>(0);
   const [authSession, setAuthSession] = useState<WorkOSAuthSession | null>(
     null
@@ -110,6 +114,7 @@ export function InfiniteWorkspace() {
           loadedSprite,
           loadedBrain,
           loadedWorkers,
+          loadedLessons,
           loadedAuth,
           loadedIdentity,
         ] = await Promise.all([
@@ -118,6 +123,7 @@ export function InfiniteWorkspace() {
           fetchSpriteStatus().catch(() => null),
           fetchBrainStatus().catch(() => null),
           fetchWorkerStatus().catch(() => null),
+          fetchBugFixLessons().catch(() => []),
           fetchAuthSession().catch(() => null),
           fetchAgentIdentity().catch(() => null),
         ]);
@@ -130,6 +136,7 @@ export function InfiniteWorkspace() {
         if (loadedSprite) setSpriteStatus(loadedSprite);
         if (loadedBrain) setBrainStatus(loadedBrain);
         if (loadedWorkers) setWorkerStatus(loadedWorkers);
+        if (loadedLessons.length > 0) setLessons(loadedLessons);
         if (loadedAuth) setAuthSession(loadedAuth);
         if (loadedIdentity) setAgentIdentity(loadedIdentity);
         setApiConnected(true);
@@ -167,6 +174,8 @@ export function InfiniteWorkspace() {
             setWorkerStatus((prev) =>
               prev ? { ...prev, playbooks: msg.payload } : prev
             );
+          } else if (msg.event === "lessons:update") {
+            setLessons(msg.payload);
           } else if (msg.event === "worker:run") {
             setWorkerStatus((prev) =>
               prev
@@ -623,6 +632,20 @@ export function InfiniteWorkspace() {
     }
   }
 
+  async function handleDeleteLesson(id: string) {
+    if (!apiConnected) {
+      setLessons((prev) => prev.filter((l) => l.id !== id));
+      return;
+    }
+    try {
+      const updated = await deleteLesson(id);
+      setLessons(updated);
+      showToast("Removed bug-fix lesson from memory.");
+    } catch {
+      showToast("Failed to delete lesson.");
+    }
+  }
+
   // Freefall-style Double-Esc (Esc Esc) instant zero-AI emergency stop
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
@@ -699,6 +722,7 @@ export function InfiniteWorkspace() {
             spriteStatus={spriteStatus}
             brainStatus={brainStatus}
             workerStatus={workerStatus}
+            lessons={lessons}
             onOpenChat={() => setActiveScreen("chat")}
             onNewGoal={() => {
               setActiveScreen("chat");
@@ -709,6 +733,7 @@ export function InfiniteWorkspace() {
             onSaveCheckpoint={handleSaveCheckpoint}
             onRestoreCheckpoint={handleRestoreCheckpoint}
             onSavePlaybook={handleSavePlaybook}
+            onDeleteLesson={handleDeleteLesson}
           />
         )}
 

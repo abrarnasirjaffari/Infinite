@@ -496,6 +496,89 @@ export function ChatView({
             </div>
           )}
 
+          {/* NOCA 3-Role Quality Gate Report Card */}
+          {selectedTask.qualityReports &&
+            selectedTask.qualityReports.length > 0 && (() => {
+              const report = selectedTask.qualityReports[0];
+              const hadReject = report.attempts.some(
+                (a) => a.verdict === "rejected_needs_fix"
+              );
+              return (
+                <div className="flex flex-col gap-[10px] rounded-[18px] border border-[var(--border-card)] bg-[var(--bg-card)] p-[16px]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-[7px]">
+                      <CheckCircle2
+                        className={`size-[15px] ${
+                          report.status === "passed"
+                            ? "text-[var(--accent-green)]"
+                            : "text-[var(--accent-red)]"
+                        }`}
+                      />
+                      <span className="text-[13.5px] font-semibold text-[var(--ink-primary)]">
+                        Quality Gate (NOCA 3-Role Loop)
+                      </span>
+                      <span className="rounded-full bg-[var(--bg-subtle)] px-[8px] py-[2px] text-[11px] font-medium text-[var(--ink-secondary)]">
+                        {hadReject
+                          ? `Rejected -> Auto-Fixed -> ${report.finalScore}/100`
+                          : `Passed ${report.finalScore}/100`}
+                      </span>
+                    </div>
+                    <span className="text-[11.5px] text-[var(--ink-secondary)]">
+                      Proof Checker:{" "}
+                      {report.attempts[report.attempts.length - 1]
+                        ?.proofCheckerModel || "gemini-4-neon"}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-col gap-[6px]">
+                    {report.attempts.map((att) => (
+                      <div
+                        key={att.attemptNumber}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] bg-[var(--bg-subtle)] px-[11px] py-[7px] text-[12px]"
+                      >
+                        <div className="flex min-w-0 items-center gap-[8px]">
+                          <span
+                            className={`rounded-full px-[7px] py-[1px] text-[10.5px] font-semibold ${
+                              att.verdict === "passed"
+                                ? "bg-[var(--accent-green)]/15 text-[var(--accent-green)]"
+                                : "bg-[var(--accent-red)]/15 text-[var(--accent-red)]"
+                            }`}
+                          >
+                            #{att.attemptNumber}{" "}
+                            {att.verdict === "passed" ? "Passed" : "Rejected"}
+                          </span>
+                          <span className="truncate text-[var(--ink-primary)]">
+                            {att.defectsFound.length > 0
+                              ? att.defectsFound[0]
+                              : att.testLogSnippet.split("\n")[0]}
+                          </span>
+                        </div>
+                        <span className="shrink-0 font-medium text-[var(--ink-secondary)]">
+                          {att.score}/100
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+
+                  {report.lessonsSaved.length > 0 && (
+                    <div className="flex items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-[8px] text-[11.5px]">
+                      <span className="truncate text-[var(--ink-secondary)]">
+                        <strong className="font-medium text-[var(--ink-primary)]">
+                          Hermes Lesson Saved:
+                        </strong>{" "}
+                        {report.lessonsSaved[0].title}
+                      </span>
+                      <span className="shrink-0 rounded-full bg-[var(--accent-blue)]/10 px-[8px] py-[1px] text-[10.5px] font-medium text-[var(--accent-blue)]">
+                        {report.lessonsSaved[0].storage === "pinecone"
+                          ? "Pinecone"
+                          : "Sprite Memory"}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
           {/* Acme Cloud Preview Artifact Card */}
           <div
             className="flex items-center justify-between gap-4 rounded-[20px] border border-[var(--border-card)] bg-[var(--bg-card)] py-[14px] pl-[14px] pr-[18px]"

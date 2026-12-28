@@ -233,7 +233,13 @@ export async function executeWorkerStepOnSprite(
       await syncPlaybookToSprite(matchedPlaybook).catch(() => undefined);
     }
 
-    const artifactRelPath = buildArtifactFilename(input.stepId, input.stepTitle);
+    const isWebDeliverable =
+      /(website|landing|pricing|page|html|stripe|homepage|docs|contact)/i.test(
+        `${input.taskTitle} ${input.stepTitle} ${input.instruction}`
+      );
+    const artifactRelPath = isWebDeliverable
+      ? "index.html"
+      : buildArtifactFilename(input.stepId, input.stepTitle);
     const workerPrompt = [
       `You are Infinite's ${input.executiveRole} specialist (${input.workerLabel}) running inside Fly.io Sprite "${spriteRuntime.spriteName}".`,
       `Task: ${input.taskTitle}`,
@@ -243,7 +249,9 @@ export async function executeWorkerStepOnSprite(
       matchedPlaybook
         ? `Active Teach Mode Playbook (${matchedPlaybook.slug}):\n${matchedPlaybook.markdown}`
         : "",
-      "Produce a concise, concrete Markdown implementation log (<= 16 lines) describing the exact files, design/code decisions, and verification checks completed for this milestone.",
+      isWebDeliverable
+        ? "Return ONLY a complete, standalone, production-ready HTML5 document starting with <!DOCTYPE html> (embedded responsive CSS with @media queries for 390px mobile and 1440px desktop, zero horizontal overflow, clean Stripe-inspired design, and working vanilla JS for any requested toggles/forms). Do NOT wrap in markdown explanations and include ZERO incomplete markers or placeholders."
+        : "Produce a complete, concrete, production-ready deliverable for this milestone with concrete implementation details and zero incomplete placeholders.",
     ]
       .filter(Boolean)
       .join("\n\n");
@@ -259,7 +267,8 @@ export async function executeWorkerStepOnSprite(
       const clis = await detectSpriteWorkerClis();
       const targetCli = clis.find((c) => c.engine === engine);
 
-      // Prefer native CLI if installed AND not requiring missing local keys
+      // Prefer native CLI if installed AND authenticated inside Sprite;
+      // catch non-zero exits (e.g. zero raw keys in VM) and seamlessly fall back to Zero-Key Sprites Connector!
       if (targetCli?.installed && engine !== "gemini") {
         const promptFile = `${ws.workspaceDir}/.infinite-prompt-${input.stepId}.txt`;
         const promptB64 = Buffer.from(workerPrompt, "utf8").toString("base64");
@@ -268,19 +277,18 @@ export async function executeWorkerStepOnSprite(
           `cd '${ws.workspaceDir}'`,
           `mkdir -p artifacts`,
           `printf '%s' '${promptB64}' | base64 -d > '${promptFile}'`,
-          `(${cliCmd}) > '${artifactRelPath}' 2>&1`,
-          `rc=$?`,
-          `rm -f '${promptFile}'`,
-          `git add -A && git commit -m "infinite(${input.executiveRole}): ${input.stepTitle.replace(/["'$`\\]/g, "")}" --allow-empty -q`,
-          `head -c 320 '${artifactRelPath}'`,
-          `exit $rc`,
+          `(${cliCmd}) > '${artifactRelPath}' 2>&1; rc=$?; rm -f '${promptFile}'; if [ "$rc" -eq 0 ] && [ -s '${artifactRelPath}' ]; then git add -A && git commit -m "infinite(${input.executiveRole}): ${input.stepTitle.replace(/["'$`\\]/g, "")}" --allow-empty -q && head -c 320 '${artifactRelPath}'; else rm -f '${artifactRelPath}'; exit 1; fi`,
         ].join(" && ");
 
-        const execRes = await spriteRuntime.execCommand(runCmd);
-        if (execRes.exitCode === 0 && execRes.stdout.trim()) {
-          executionMode = "live_cli";
-          stdoutPreview = execRes.stdout.trim().slice(0, 320);
-          exitCode = 0;
+        try {
+          const execRes = await spriteRuntime.execCommand(runCmd);
+          if (execRes.exitCode === 0 && execRes.stdout.trim()) {
+            executionMode = "live_cli";
+            stdoutPreview = execRes.stdout.trim().slice(0, 320);
+            exitCode = 0;
+          }
+        } catch {
+          // Native CLI requires local auth not present in zero-key Sprite -> fall through to Zero-Key Sprites Connector
         }
       }
 
@@ -295,7 +303,7 @@ export async function executeWorkerStepOnSprite(
             contents: [{ role: "user", parts: [{ text: workerPrompt }] }],
             generationConfig: {
               temperature: 0.2,
-              maxOutputTokens: 640,
+              maxOutputTokens: 4096,
               thinkingConfig: { thinkingLevel: "MINIMAL" },
             },
           });
@@ -310,9 +318,10 @@ export async function executeWorkerStepOnSprite(
           const spriteScript = [
             `cd '${ws.workspaceDir}'`,
             `mkdir -p artifacts`,
-            `printf '%s' '${payloadB64}' | base64 -d | curl -sS --max-time 35 -X POST -H 'Content-Type: application/json' --data-binary @- '${gatewayEndpoint}' > /tmp/inf_worker_resp.json`,
-            `node -e "const fs=require('fs'); const r=JSON.parse(fs.readFileSync('/tmp/inf_worker_resp.json','utf8')); const parts=(r.candidates&&r.candidates[0]&&r.candidates[0].content&&r.candidates[0].content.parts)||[]; const txt=parts.filter(p=>!p.thought).map(p=>p.text||'').join('').trim() || 'Completed milestone: ${input.stepTitle.replace(/["'\\]/g, "")}'; fs.writeFileSync('${artifactRelPath}', '# ${input.stepTitle.replace(/["'\\]/g, "")}\\n\\n' + txt + '\\n'); console.log(txt.slice(0, 280));"`,
-            `git add '${artifactRelPath}' .infinite-task.json && git commit -m "${safeCommitMsg}" --allow-empty -q`,
+            `rm -f .infinite-prompt-*.txt`,
+            `printf '%s' '${payloadB64}' | base64 -d | curl -sS --max-time 40 -X POST -H 'Content-Type: application/json' --data-binary @- '${gatewayEndpoint}' > /tmp/inf_worker_resp.json`,
+            `node -e "const fs=require('fs'); const r=JSON.parse(fs.readFileSync('/tmp/inf_worker_resp.json','utf8')); const parts=(r.candidates&&r.candidates[0]&&r.candidates[0].content&&r.candidates[0].content.parts)||[]; let txt=parts.filter(p=>!p.thought).map(p=>p.text||'').join('').trim(); const fenced=txt.match(/\\\`\\\`\\\`(?:html)?\\s*([\\s\\S]*?)\\\`\\\`\\\`/i); if (fenced && '${artifactRelPath}'.endsWith('.html')) txt=fenced[1].trim(); if (!txt) txt='Completed milestone: ${input.stepTitle.replace(/["'\\]/g, "")}'; const out='${artifactRelPath}'.endsWith('.html') ? txt + '\\n' : '# ${input.stepTitle.replace(/["'\\]/g, "")}\\n\\n' + txt + '\\n'; fs.writeFileSync('${artifactRelPath}', out); console.log(out.slice(0, 280));"`,
+            `git add -A && git commit -m "${safeCommitMsg}" --allow-empty -q`,
             `printf '\\n__INFINITE_FILES__\\n' && git diff-tree --no-commit-id --name-only -r HEAD | tr '\\n' ','`,
           ].join(" && ");
 

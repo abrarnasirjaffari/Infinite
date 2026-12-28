@@ -4,6 +4,7 @@ import { useState } from "react";
 import type {
   AgentTask,
   BrainStatusInfo,
+  BugFixLesson,
   SpriteStatusInfo,
   WorkerCliEngine,
   WorkerRuntimeStatus,
@@ -17,6 +18,7 @@ import {
   Shield,
   Sparkles,
   Terminal,
+  Trash2,
   Zap,
 } from "lucide-react";
 
@@ -25,6 +27,7 @@ interface GoalsViewProps {
   spriteStatus: SpriteStatusInfo | null;
   brainStatus: BrainStatusInfo | null;
   workerStatus: WorkerRuntimeStatus | null;
+  lessons: BugFixLesson[];
   onOpenChat: () => void;
   onNewGoal: () => void;
   onSaveCheckpoint: () => Promise<void>;
@@ -36,6 +39,7 @@ interface GoalsViewProps {
     preferredEngine?: WorkerCliEngine;
     markdown: string;
   }) => Promise<void>;
+  onDeleteLesson: (id: string) => Promise<void>;
 }
 
 export function GoalsView({
@@ -43,11 +47,13 @@ export function GoalsView({
   spriteStatus,
   brainStatus,
   workerStatus,
+  lessons,
   onOpenChat,
   onNewGoal,
   onSaveCheckpoint,
   onRestoreCheckpoint,
   onSavePlaybook,
+  onDeleteLesson,
 }: GoalsViewProps) {
   const [teachingOpen, setTeachingOpen] = useState(false);
   const [pbName, setPbName] = useState("");
@@ -459,6 +465,51 @@ export function GoalsView({
                     )}
                   </div>
                 ))}
+              </div>
+            </div>
+
+            {/* Hermes Self-Saving Bug-Fix Lessons */}
+            <div className="border-t border-[var(--border-subtle)] pt-[10px]">
+              <div className="mb-[8px] flex items-center justify-between gap-2">
+                <span className="text-[13px] font-semibold text-[var(--ink-primary)]">
+                  Bug-Fix Lessons (Hermes)
+                </span>
+                <span className="text-[11px] text-[var(--ink-secondary)]">
+                  {lessons.length} saved
+                </span>
+              </div>
+              <div className="flex flex-col gap-[6px]">
+                {(lessons.length > 0
+                  ? lessons
+                  : task.qualityReports?.[0]?.lessonsSaved || []
+                )
+                  .slice(0, 3)
+                  .map((lesson) => (
+                    <div
+                      key={lesson.id}
+                      className="flex items-start justify-between gap-2 rounded-[10px] bg-[var(--bg-subtle)] px-[10px] py-[7px]"
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate text-[12px] font-medium text-[var(--ink-primary)]">
+                          {lesson.title}
+                        </div>
+                        <div className="truncate text-[10.5px] text-[var(--ink-secondary)]">
+                          {lesson.storage === "pinecone"
+                            ? "Pinecone vector memory"
+                            : "Sprite persistent memory"}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteLesson(lesson.id)}
+                        title="Remove lesson"
+                        aria-label={`Remove lesson ${lesson.title}`}
+                        className="shrink-0 cursor-pointer rounded-full p-[4px] text-[var(--ink-secondary)] hover:bg-[var(--bg-card)] hover:text-[var(--accent-red)]"
+                      >
+                        <Trash2 className="size-[12px]" />
+                      </button>
+                    </div>
+                  ))}
               </div>
             </div>
           </div>

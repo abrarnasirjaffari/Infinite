@@ -173,6 +173,58 @@ export interface WorkerRunRecord {
   finishedAt: string;
 }
 
+export interface QualityCheckItem {
+  id: string;
+  label: string;
+  category: "visual" | "functional" | "responsive" | "build" | "security";
+  passed: boolean;
+  evidence: string;
+}
+
+export interface QualityGateAttempt {
+  attemptNumber: number;
+  verdict: "passed" | "rejected_needs_fix";
+  score: number;
+  plannerRole: ExecutiveRole;
+  doerEngine: WorkerCliEngine;
+  proofCheckerModel: string;
+  checks: QualityCheckItem[];
+  defectsFound: string[];
+  fixInstructions?: string;
+  screenshotArtifact?: string;
+  testLogSnippet: string;
+  checkpointBeforeFixId?: string;
+  lessonSavedId?: string;
+  durationMs: number;
+  checkedAt: string;
+}
+
+export interface BugFixLesson {
+  id: string;
+  title: string;
+  defectPattern: string;
+  fixApplied: string;
+  tags: string[];
+  taskId: string;
+  storage: "pinecone" | "sprite_local";
+  createdAt: string;
+}
+
+export interface QualityGateReport {
+  id: string;
+  taskId: string;
+  stepId: string;
+  stepTitle: string;
+  status: "passed" | "failed_max_retries";
+  maxAttempts: number;
+  attempts: QualityGateAttempt[];
+  lessonsSaved: BugFixLesson[];
+  lessonsRecalled: BugFixLesson[];
+  finalScore: number;
+  totalDurationMs: number;
+  completedAt: string;
+}
+
 export interface WorkerRuntimeStatus {
   spriteName: string;
   spriteMode: "live" | "local_fallback";
@@ -323,6 +375,7 @@ export interface AgentTask {
   paused?: boolean;
   activeLocks?: StepOwnerLock[];
   workerRuns?: WorkerRunRecord[];
+  qualityReports?: QualityGateReport[];
   workers: SpecialistWorker[];
   checklist: ChecklistItem[];
   pendingApproval: ApprovalRequest | null;

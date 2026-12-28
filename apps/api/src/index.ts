@@ -51,6 +51,14 @@ import {
   listActiveStepLocks,
   StepLockConflictError,
 } from "./workers/stepLock.js";
+import {
+  deleteBugFixLesson,
+  listLessons,
+  recallBugFixLessons,
+  saveBugFixLesson,
+  updateBugFixLesson,
+} from "./quality/lessonStore.js";
+import { runQualityGateLoop } from "./quality/qualityGate.js";
 import type {
   AgentIdentityId,
   AgentTask,
@@ -333,18 +341,87 @@ async function runGeminiPmBrainLoop(
         });
       }
 
-      // Highlight Quality Gate pass on the step right before approval
+      // Highlight Quality Gate pass on the step right before approval — runs REAL NOCA 3-role loop!
       const isQualityStep =
         i === stopBeforeIdx - 1 ||
         /(quality|test|verify|playwright|check)/i.test(step.title);
 
       if (isQualityStep) {
         task.status = "quality_fixing";
-        task.statusHeadline = `Quality Gate verifying "${step.title}"...`;
+        task.statusHeadline = `NOCA Proof Checker inspecting "${step.title}"...`;
         step.status = "fixing";
         step.updatedAt = tsNow();
         broadcast("task:update", task);
-        await sleep(1000);
+
+        try {
+          const report = await runQualityGateLoop({
+            taskId: task.id,
+            taskTitle: task.title,
+            instruction: task.instruction,
+            stepId: step.id,
+            stepTitle: step.title,
+            qualityCriteria: task.plan?.qualityCriteria || [
+              "Deliverable satisfies user goal with zero placeholders or broken markers",
+              "Zero raw API keys leaked inside Fly.io Sprite",
+            ],
+            doerWorkerLabel: step.worker || "Claude Code",
+            projectContext: task.projectContext,
+            maxAttempts: 2,
+            callbacks: {
+              onAttempt: (attempt) => {
+                task.logs.push({
+                  id: `l_${Date.now()}_qg${attempt.attemptNumber}`,
+                  timestamp: tsNow(),
+                  actor: `Proof Checker (${attempt.proofCheckerModel})`,
+                  level:
+                    attempt.verdict === "passed" ? "success" : "warn",
+                  message: `Attempt #${attempt.attemptNumber}: ${attempt.verdict} (${attempt.score}/100)${attempt.defectsFound.length ? ` — ${attempt.defectsFound[0]}` : ""}`,
+                });
+                broadcast("quality:attempt", { taskId: task.id, attempt });
+                broadcast("task:update", task);
+              },
+              onFixing: (attempt, ckptId) => {
+                task.status = "quality_fixing";
+                task.statusHeadline = `Quality Gate rejected Attempt #${attempt.attemptNumber} — auto-fixing inside ${spriteRuntime.spriteName}...`;
+                if (ckptId) {
+                  task.activeCheckpointId = ckptId;
+                }
+                task.logs.push({
+                  id: `l_${Date.now()}_qgfix`,
+                  timestamp: tsNow(),
+                  actor: "Quality Gate",
+                  level: "warn",
+                  message: `Saved ${ckptId || "checkpoint"} and dispatched Doer (${attempt.doerEngine}) to fix defects automatically`,
+                });
+                broadcast("task:update", task);
+              },
+              onLessonSaved: (lesson) => {
+                task.logs.push({
+                  id: `l_${Date.now()}_qglsn`,
+                  timestamp: tsNow(),
+                  actor: "Hermes Lessons",
+                  level: "success",
+                  message: `Saved bug-fix lesson "${lesson.title}" (${lesson.storage})`,
+                });
+                broadcast("lessons:update", listLessons());
+              },
+            },
+          });
+          task.qualityReports = [report, ...(task.qualityReports || [])];
+          step.detail = `Verified by NOCA Proof Checker (${report.finalScore}/100 across ${report.attempts.length} attempt${report.attempts.length > 1 ? "s" : ""}).`;
+          broadcast("quality:report", { taskId: task.id, report });
+        } catch (err) {
+          task.logs.push({
+            id: `l_${Date.now()}_qgerr`,
+            timestamp: tsNow(),
+            actor: "Quality Gate",
+            level: "warn",
+            message:
+              err instanceof Error
+                ? `Quality Gate warning: ${err.message}`
+                : "Quality Gate warning",
+          });
+        }
         if (!(await waitWhilePaused(task))) return;
       }
 
@@ -1004,6 +1081,107 @@ app.post("/api/tasks/:id/command", async (req, res) => {
   });
   broadcast("task:update", task);
   res.json({ result, task });
+});
+
+// === NOCA 3-Role Quality Gate & Hermes Bug-Fix Lessons (Pinecone + Sprite) ===
+
+app.post("/api/quality/run", async (req, res) => {
+  const taskId = String(req.body?.taskId || tasks[0]?.id || "task_manual");
+  const task = tasks.find((t) => t.id === taskId);
+  try {
+    const report = await runQualityGateLoop({
+      taskId,
+      taskTitle: task?.title || String(req.body?.taskTitle || "Quality Check"),
+      instruction: String(
+        req.body?.instruction || task?.instruction || "Verify workspace deliverable"
+      ),
+      stepId: String(req.body?.stepId || `qg_${Date.now().toString().slice(-4)}`),
+      stepTitle: String(req.body?.stepTitle || "NOCA Quality Gate Verification"),
+      qualityCriteria: Array.isArray(req.body?.qualityCriteria)
+        ? req.body.qualityCriteria.map((c: unknown) => String(c))
+        : task?.plan?.qualityCriteria || [
+            "Zero TODO, FIXME, or placeholder markers",
+            "Deliverable cleanly satisfies the user goal",
+          ],
+      doerWorkerLabel: String(req.body?.doerWorkerLabel || "Claude Code"),
+      projectContext: task?.projectContext,
+      maxAttempts: Number(req.body?.maxAttempts ?? 2),
+    });
+
+    if (task) {
+      task.qualityReports = [report, ...(task.qualityReports || [])];
+      broadcast("task:update", task);
+    }
+    broadcast("quality:report", { taskId, report });
+    if (report.lessonsSaved.length > 0) {
+      broadcast("lessons:update", listLessons());
+    }
+    res.json({ report });
+  } catch (err) {
+    res.status(500).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : "Quality Gate verification failed",
+    });
+  }
+});
+
+app.get("/api/lessons", (_req, res) => {
+  res.json({ lessons: listLessons() });
+});
+
+app.post("/api/lessons", async (req, res) => {
+  const title = String(req.body?.title || "").trim();
+  const defectPattern = String(req.body?.defectPattern || "").trim();
+  const fixApplied = String(req.body?.fixApplied || "").trim();
+  if (!title || !fixApplied) {
+    res.status(400).json({ error: "title and fixApplied are required." });
+    return;
+  }
+  const lesson = await saveBugFixLesson({
+    title,
+    defectPattern: defectPattern || title,
+    fixApplied,
+    tags: Array.isArray(req.body?.tags)
+      ? req.body.tags.map((t: unknown) => String(t))
+      : undefined,
+    taskId: String(req.body?.taskId || "manual"),
+  });
+  broadcast("lessons:update", listLessons());
+  res.status(201).json({ lesson, lessons: listLessons() });
+});
+
+app.put("/api/lessons/:id", async (req, res) => {
+  const updated = await updateBugFixLesson(req.params.id, {
+    title: req.body?.title,
+    defectPattern: req.body?.defectPattern,
+    fixApplied: req.body?.fixApplied,
+    tags: Array.isArray(req.body?.tags) ? req.body.tags : undefined,
+  });
+  if (!updated) {
+    res.status(404).json({ error: "Bug-fix lesson not found." });
+    return;
+  }
+  broadcast("lessons:update", listLessons());
+  res.json({ lesson: updated, lessons: listLessons() });
+});
+
+app.delete("/api/lessons/:id", async (req, res) => {
+  const ok = await deleteBugFixLesson(req.params.id);
+  if (!ok) {
+    res.status(404).json({ error: "Bug-fix lesson not found." });
+    return;
+  }
+  broadcast("lessons:update", listLessons());
+  res.json({ ok: true, lessons: listLessons() });
+});
+
+app.post("/api/lessons/recall", async (req, res) => {
+  const query = String(req.body?.query || "").trim();
+  const topK = Number(req.body?.topK ?? 3);
+  const lessons = await recallBugFixLessons(query, topK);
+  res.json({ lessons });
 });
 
 // === Task Control Plane Endpoints ===

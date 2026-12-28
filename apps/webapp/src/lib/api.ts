@@ -3,6 +3,7 @@ import type {
   AgentProfile,
   AgentTask,
   BrainStatusInfo,
+  BugFixLesson,
   DedicatedAgentIdentity,
   InstantCommandAction,
   InstantCommandResult,
@@ -274,6 +275,26 @@ export async function saveTeachPlaybook(input: {
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || "Failed to save SKILL.md playbook");
   return data;
+}
+
+export async function fetchBugFixLessons(): Promise<BugFixLesson[]> {
+  const res = await fetch(`${API_URL}/api/lessons`, {
+    cache: "no-store",
+    credentials: "include",
+  });
+  if (!res.ok) throw new Error("Failed to load Hermes bug-fix lessons");
+  const data = await res.json();
+  return data.lessons;
+}
+
+export async function deleteLesson(id: string): Promise<BugFixLesson[]> {
+  const res = await fetch(`${API_URL}/api/lessons/${id}`, {
+    method: "DELETE",
+    credentials: "include",
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Failed to delete lesson");
+  return data.lessons;
 }
 
 export async function sendInstantCommand(

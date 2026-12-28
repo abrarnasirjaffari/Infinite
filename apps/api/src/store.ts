@@ -149,6 +149,100 @@ export const tasks: AgentTask[] = [
       ],
       generatedAt: "14:21:07",
     },
+    qualityReports: [
+      {
+        id: "qgate_042",
+        taskId: "task_042",
+        stepId: "c3",
+        stepTitle: "Verify Pricing page & mobile responsiveness",
+        status: "passed",
+        maxAttempts: 3,
+        finalScore: 96,
+        totalDurationMs: 14820,
+        completedAt: "14:25:42",
+        lessonsRecalled: [],
+        lessonsSaved: [
+          {
+            id: "lesson_pricing_toggle",
+            title:
+              "Always wire working monthly/annual pricing toggle & mobile card stack",
+            defectPattern:
+              "First Pricing draft omitted annual toggle and overflowed horizontally at 390px mobile width.",
+            fixApplied:
+              "Added interactive monthly/annual toggle + single-column responsive stack below 768px.",
+            tags: ["pricing", "mobile", "responsive", "toggle"],
+            taskId: "task_042",
+            storage: "sprite_local",
+            createdAt: "2026-12-28T14:25:00.000Z",
+          },
+        ],
+        attempts: [
+          {
+            attemptNumber: 1,
+            verdict: "rejected_needs_fix",
+            score: 54,
+            plannerRole: "CEO",
+            doerEngine: "claude-code",
+            proofCheckerModel: "gemini-4-neon",
+            checks: [
+              {
+                id: "chk_1",
+                label: "Pricing annual toggle",
+                category: "functional",
+                passed: false,
+                evidence: "Missing monthly/annual toggle button",
+              },
+              {
+                id: "chk_2",
+                label: "Mobile 390px viewport fit",
+                category: "responsive",
+                passed: false,
+                evidence: "Horizontal overflow on 3-tier pricing row",
+              },
+            ],
+            defectsFound: [
+              "Missing interactive monthly/annual pricing toggle",
+              "Pricing cards overflow horizontally on 390px mobile screens",
+            ],
+            fixInstructions:
+              "Add working monthly/annual toggle and stack pricing cards cleanly on mobile.",
+            checkpointBeforeFixId: "ckpt_012",
+            testLogSnippet: "Attempt 1: 2 defects caught by NOCA Proof Checker",
+            durationMs: 6940,
+            checkedAt: "14:24:19",
+          },
+          {
+            attemptNumber: 2,
+            verdict: "passed",
+            score: 96,
+            plannerRole: "CEO",
+            doerEngine: "claude-code",
+            proofCheckerModel: "gemini-4-neon",
+            checks: [
+              {
+                id: "chk_1",
+                label: "Pricing annual toggle",
+                category: "functional",
+                passed: true,
+                evidence: "Interactive monthly/annual switch verified",
+              },
+              {
+                id: "chk_2",
+                label: "Mobile 390px & Desktop 1440px fit",
+                category: "responsive",
+                passed: true,
+                evidence: "Zero horizontal overflow across 14 checks",
+              },
+            ],
+            defectsFound: [],
+            lessonSavedId: "lesson_pricing_toggle",
+            testLogSnippet: "Attempt 2: 14/14 visual & functional checks passed",
+            durationMs: 7880,
+            checkedAt: "14:25:42",
+          },
+        ],
+      },
+    ],
     workers: [
       { id: "w1", role: "CEO · Lead Strategist", executiveRole: "CEO", responsibility: "Scope pages & enforce acceptance criteria", engine: "Gemini", status: "done", currentAction: "Verified all 4 pages against goal", costUsd: 0.94, budgetUsd: 2.25 },
       { id: "w2", role: "CMO · Design & Copy", executiveRole: "CMO", responsibility: "Layout, typography & responsive grid", engine: "OpenCode", status: "done", currentAction: "Layout, typography & responsive grid", costUsd: 1.68, budgetUsd: 4.5 },

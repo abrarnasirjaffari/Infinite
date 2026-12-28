@@ -232,6 +232,68 @@ export const FALLBACK_TASKS: AgentTask[] = [
       ],
       generatedAt: "14:21:07",
     },
+    qualityReports: [
+      {
+        id: "qgate_042",
+        taskId: "task_042",
+        stepId: "c3",
+        stepTitle: "Verify Pricing page & mobile responsiveness",
+        status: "passed",
+        maxAttempts: 3,
+        finalScore: 96,
+        totalDurationMs: 14820,
+        completedAt: "14:25:42",
+        lessonsRecalled: [],
+        lessonsSaved: [
+          {
+            id: "lesson_pricing_toggle",
+            title:
+              "Always wire working monthly/annual pricing toggle & mobile card stack",
+            defectPattern:
+              "First Pricing draft omitted annual toggle and overflowed horizontally at 390px mobile width.",
+            fixApplied:
+              "Added interactive monthly/annual toggle + single-column responsive stack below 768px.",
+            tags: ["pricing", "mobile", "responsive", "toggle"],
+            taskId: "task_042",
+            storage: "sprite_local",
+            createdAt: "2026-12-28T14:25:00.000Z",
+          },
+        ],
+        attempts: [
+          {
+            attemptNumber: 1,
+            verdict: "rejected_needs_fix",
+            score: 54,
+            plannerRole: "CEO",
+            doerEngine: "claude-code",
+            proofCheckerModel: "gemini-4-neon",
+            checks: [],
+            defectsFound: [
+              "Missing interactive monthly/annual pricing toggle",
+              "Pricing cards overflow horizontally on 390px mobile screens",
+            ],
+            checkpointBeforeFixId: "ckpt_012",
+            testLogSnippet: "Attempt 1: 2 defects caught by NOCA Proof Checker",
+            durationMs: 6940,
+            checkedAt: "14:24:19",
+          },
+          {
+            attemptNumber: 2,
+            verdict: "passed",
+            score: 96,
+            plannerRole: "CEO",
+            doerEngine: "claude-code",
+            proofCheckerModel: "gemini-4-neon",
+            checks: [],
+            defectsFound: [],
+            lessonSavedId: "lesson_pricing_toggle",
+            testLogSnippet: "Attempt 2: 14/14 visual & functional checks passed",
+            durationMs: 7880,
+            checkedAt: "14:25:42",
+          },
+        ],
+      },
+    ],
     workers: [
       {
         id: "w1",

@@ -1,4 +1,9 @@
 import type { BugFixLesson } from "@infinite/shared";
+import {
+  createMemory,
+  embedMemoryText,
+  ensurePineconeIndex,
+} from "../memory/pineconeMemory.js";
 import { spriteRuntime } from "../sprites/service.js";
 
 const SPRITE_LESSONS_FILE = "/home/sprite/workspace/.infinite/lessons.json";
@@ -49,60 +54,13 @@ function pineconeIndexName(): string {
 
 async function resolvePineconeHost(): Promise<string | null> {
   if (!pineconeApiKey()) return null;
-  if (process.env.PINECONE_HOST?.trim()) {
-    return process.env.PINECONE_HOST.trim().replace(/\/+$/, "");
-  }
   if (cachedPineconeHost) return cachedPineconeHost;
-
-  try {
-    const res = await fetch(
-      `https://api.pinecone.io/indexes/${encodeURIComponent(pineconeIndexName())}`,
-      {
-        headers: { "Api-Key": pineconeApiKey() },
-        signal: AbortSignal.timeout(5000),
-      }
-    );
-    if (!res.ok) return null;
-    const data = (await res.json()) as { host?: string };
-    if (data.host) {
-      cachedPineconeHost = data.host.startsWith("http")
-        ? data.host.replace(/\/+$/, "")
-        : `https://${data.host.replace(/\/+$/, "")}`;
-      return cachedPineconeHost;
-    }
-  } catch {
-    return null;
-  }
-  return null;
+  cachedPineconeHost = await ensurePineconeIndex().catch(() => null);
+  return cachedPineconeHost;
 }
 
 async function embedText(text: string): Promise<number[] | null> {
-  const apiKey = (process.env.GEMINI_API_KEY || "").trim();
-  if (!apiKey) return null;
-  try {
-    const res = await fetch(
-      "https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:embedContent",
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": apiKey,
-        },
-        body: JSON.stringify({
-          model: "models/gemini-embedding-001",
-          content: { parts: [{ text: text.slice(0, 2000) }] },
-        }),
-        signal: AbortSignal.timeout(6000),
-      }
-    );
-    if (!res.ok) return null;
-    const data = (await res.json()) as {
-      embedding?: { values?: number[] };
-    };
-    return Array.isArray(data.embedding?.values) ? data.embedding!.values : null;
-  } catch {
-    return null;
-  }
+  return embedMemoryText(text);
 }
 
 async function upsertLessonToPinecone(lesson: BugFixLesson): Promise<boolean> {
@@ -200,6 +158,16 @@ export async function saveBugFixLesson(input: {
   if (savedInPinecone) {
     lesson.storage = "pinecone";
   }
+
+  // Also mirror into unified Muse-style Editable Pinecone Memory so user can view/edit/delete it
+  void createMemory({
+    id: lesson.id,
+    category: "bug_fix",
+    title: lesson.title,
+    content: `Defect: ${lesson.defectPattern} | Fix: ${lesson.fixApplied}`,
+    tags: lesson.tags,
+    taskId: lesson.taskId,
+  }).catch(() => undefined);
 
   lessons.set(lesson.id, lesson);
   await mirrorLessonsToSprite();

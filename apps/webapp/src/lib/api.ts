@@ -9,7 +9,10 @@ import type {
   InstantCommandAction,
   InstantCommandResult,
   LocalProjectEntry,
+  MemoryCategory,
+  MemoryEntry,
   PermissionMode,
+  PineconeMemoryStatus,
   ProjectContext,
   ProjectMode,
   ScopedPermissionRule,
@@ -260,6 +263,82 @@ export async function fetchWorkerStatus(): Promise<WorkerRuntimeStatus> {
   });
   if (!res.ok) throw new Error("Failed to load Sprite worker status");
   return res.json();
+}
+
+export async function fetchMemoryStatus(): Promise<PineconeMemoryStatus> {
+  const res = await fetch(`${API_URL}/api/memory/status`, {
+    cache: "no-store",
+    credentials: "include",
+  });
+  if (!res.ok) throw new Error("Failed to load Pinecone memory status");
+  return res.json();
+}
+
+export async function fetchMemories(): Promise<MemoryEntry[]> {
+  const res = await fetch(`${API_URL}/api/memory`, {
+    cache: "no-store",
+    credentials: "include",
+  });
+  if (!res.ok) throw new Error("Failed to load memories");
+  const data = await res.json();
+  return data.memories;
+}
+
+export async function createMemoryEntry(input: {
+  category: MemoryCategory;
+  title: string;
+  content: string;
+  tags?: string[];
+}): Promise<{ memory: MemoryEntry; memories: MemoryEntry[] }> {
+  const res = await fetch(`${API_URL}/api/memory`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify(input),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Failed to save memory");
+  return data;
+}
+
+export async function updateMemoryEntry(
+  id: string,
+  patch: { title?: string; content?: string; category?: MemoryCategory }
+): Promise<MemoryEntry[]> {
+  const res = await fetch(`${API_URL}/api/memory/${encodeURIComponent(id)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify(patch),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Failed to update memory");
+  return data.memories;
+}
+
+export async function deleteMemoryEntry(id: string): Promise<MemoryEntry[]> {
+  const res = await fetch(`${API_URL}/api/memory/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+    credentials: "include",
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Failed to delete memory");
+  return data.memories;
+}
+
+export async function recallMemoryEntries(
+  query: string,
+  category?: MemoryCategory
+): Promise<MemoryEntry[]> {
+  const res = await fetch(`${API_URL}/api/memory/recall`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify({ query, category, topK: 6 }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Semantic recall failed");
+  return data.matches;
 }
 
 export async function fetchDoctorReport(): Promise<DoctorReport> {

@@ -253,6 +253,36 @@ export interface TaskResilienceState {
   budgetLedger: TaskBudgetLedger;
 }
 
+export type MemoryCategory = "preference" | "task_context" | "bug_fix";
+
+export interface MemoryEntry {
+  id: string;
+  category: MemoryCategory;
+  title: string;
+  content: string;
+  tags: string[];
+  taskId?: string;
+  storage: "pinecone" | "sprite_local";
+  score?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PineconeMemoryStatus {
+  connected: boolean;
+  indexName: string;
+  host?: string;
+  dimension: number;
+  metric: string;
+  namespace: string;
+  totalVectors: number;
+  localEntryCount: number;
+  embeddingModel: string;
+  keysOutsideSprite: true;
+  checkedAt: string;
+  error?: string;
+}
+
 export interface SpeedClockSample {
   id: string;
   stage:

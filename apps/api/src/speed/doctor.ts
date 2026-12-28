@@ -6,6 +6,7 @@ import type {
   LocalProjectEntry,
 } from "@infinite/shared";
 import { verifyWorkOSCredentials } from "../auth/workos.js";
+import { getPineconeMemoryStatus } from "../memory/pineconeMemory.js";
 import { geminiClient } from "../planner/geminiClient.js";
 import { listLessons } from "../quality/lessonStore.js";
 import { LOCAL_STATE_DIR } from "../resilience/stateStore.js";
@@ -21,7 +22,7 @@ import { getSpeedClockSummary } from "./speedClocks.js";
 export async function runInfiniteDoctor(): Promise<DoctorReport> {
   const startedAt = Date.now();
 
-  const [spriteCheck, brainCheck, workosCheck, workersCheck, stateCheck] =
+  const [spriteCheck, brainCheck, pineconeCheck, workosCheck, workersCheck, stateCheck] =
     await Promise.all([
       // 1. Fly.io Sprites 2.0 + Zero-Key Connectors
       (async (): Promise<DoctorCheckItem[]> => {
@@ -87,6 +88,31 @@ export async function runInfiniteDoctor(): Promise<DoctorReport> {
             name: "Gemini 4 PM Brain Stack",
             status: "fail",
             detail: err instanceof Error ? err.message : "Brain status check failed",
+            durationMs: Date.now() - t0,
+          };
+        }
+      })(),
+
+      // 2b. Pinecone Long-Horizon Memory
+      (async (): Promise<DoctorCheckItem> => {
+        const t0 = Date.now();
+        try {
+          const pm = await getPineconeMemoryStatus();
+          return {
+            id: "pinecone_memory",
+            name: "Pinecone Long-Horizon Memory",
+            status: pm.connected ? "pass" : "warn",
+            detail: pm.connected
+              ? `Index "${pm.indexName}" live (${pm.dimension}-dim ${pm.metric}, ${pm.totalVectors} vectors, ${pm.embeddingModel})`
+              : pm.error || "Pinecone not configured",
+            durationMs: Date.now() - t0,
+          };
+        } catch (err) {
+          return {
+            id: "pinecone_memory",
+            name: "Pinecone Long-Horizon Memory",
+            status: "warn",
+            detail: err instanceof Error ? err.message : "Pinecone check failed",
             durationMs: Date.now() - t0,
           };
         }
@@ -173,6 +199,7 @@ export async function runInfiniteDoctor(): Promise<DoctorReport> {
   const checks: DoctorCheckItem[] = [
     ...spriteCheck,
     brainCheck,
+    pineconeCheck,
     workosCheck,
     workersCheck,
     stateCheck,

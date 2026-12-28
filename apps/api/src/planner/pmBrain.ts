@@ -8,6 +8,10 @@ import type {
   SpecialistWorker,
 } from "@infinite/shared";
 import {
+  createMemory,
+  recallMemories,
+} from "../memory/pineconeMemory.js";
+import {
   geminiClient,
   parseJsonFromModelText,
   type GeminiTransport,
@@ -431,11 +435,11 @@ export async function generatePmBrainPlan(
   const startedAt = Date.now();
   const budgetCapUsd = Math.max(1, Math.min(Number(req.budgetCapUsd) || 15, 500));
 
-  // Step A: Resolve project context (New vs Existing GitHub Repo vs Existing Local Folder)
-  const projectContext = await resolveProjectContext(
-    req.instruction,
-    req.projectContext
-  );
+  // Step A + Memory Recall in parallel: Resolve project context & recall Pinecone long-horizon memories
+  const [projectContext, recalledMemories] = await Promise.all([
+    resolveProjectContext(req.instruction, req.projectContext),
+    recallMemories(req.instruction, { topK: 3 }).catch(() => []),
+  ]);
   req.callbacks?.onProjectInspected?.(projectContext);
 
   // Step B: Freefall-style fast Flash-Lite decision check
@@ -470,6 +474,11 @@ export async function generatePmBrainPlan(
     `DETECTED STACK: ${(projectContext.detectedStack || []).join(", ")}`,
     `PROJECT SUMMARY: ${projectContext.detectedSummary || "Fresh workspace"}`,
     `CONVENTIONS: ${(projectContext.conventions || []).join(" | ")}`,
+    recalledMemories.length > 0
+      ? `RECALLED PINECONE MEMORIES & LESSONS: ${recalledMemories
+          .map((m) => `[${m.category}] ${m.title}: ${m.content.slice(0, 140)}`)
+          .join(" | ")}`
+      : "",
     `FAST FLASH-LITE TRIAGE: roles=${fastIntake.recommendedRoles.join(",")}, risky=${fastIntake.riskyActions.join(",") || "none"}, note="${fastIntake.check.reason}"`,
     "",
     "Return JSON with this exact key order (checklist early for streaming step dispatch):",
@@ -820,6 +829,15 @@ export async function generatePmBrainPlan(
       ),
     },
   };
+
+  // Save concise 48h task context into Pinecone long-horizon memory (non-blocking)
+  void createMemory({
+    category: "task_context",
+    title: `Plan: ${title}`,
+    content: `${plan.goalSummary} Roles: ${activeRoles.map((r) => r.role).join("/")}. Budget cap: $${budgetCapUsd.toFixed(2)}.`,
+    tags: [projectContext.mode, ...activeRoles.map((r) => r.role.toLowerCase())],
+    taskId: plan.id,
+  }).catch(() => undefined);
 
   req.callbacks?.onPlanReady?.(result);
   return result;

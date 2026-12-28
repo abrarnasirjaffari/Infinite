@@ -12,7 +12,10 @@ import type {
   DoctorReport,
   InstantCommandAction,
   LocalProjectEntry,
+  MemoryCategory,
+  MemoryEntry,
   PermissionMode,
+  PineconeMemoryStatus,
   ProjectContext,
   SpeedClockSummary,
   SpriteCheckpointTestResult,
@@ -25,15 +28,19 @@ import { X } from "lucide-react";
 import {
   API_URL,
   browseLocalProjectFolders,
+  createMemoryEntry,
   createTask,
   decideApproval,
   deleteLesson,
+  deleteMemoryEntry,
   deleteTeachPlaybook,
   fetchAgentIdentity,
   fetchAuthSession,
   fetchBrainStatus,
   fetchBugFixLessons,
   fetchDoctorReport,
+  fetchMemories,
+  fetchMemoryStatus,
   fetchProfile,
   fetchSpeedMetrics,
   fetchSpriteStatus,
@@ -42,6 +49,7 @@ import {
   getWorkOSLoginUrl,
   inspectProjectContext,
   logoutWorkOSSession,
+  recallMemoryEntries,
   restoreCheckpoint,
   revokeAgentIdentity,
   saveMilestoneCheckpointState,
@@ -51,6 +59,7 @@ import {
   testSpriteCheckpointRestore,
   triggerTaskRecovery,
   updateAgentIdentity,
+  updateMemoryEntry,
   updateScopedPermission,
   type TaskProjectInput,
 } from "@/lib/api";
@@ -81,6 +90,10 @@ export function InfiniteWorkspace() {
     null
   );
   const [lessons, setLessons] = useState<BugFixLesson[]>([]);
+  const [memories, setMemories] = useState<MemoryEntry[]>([]);
+  const [memoryStatus, setMemoryStatus] = useState<PineconeMemoryStatus | null>(
+    null
+  );
   const [localProjects, setLocalProjects] = useState<LocalProjectEntry[]>([]);
   const [speedClocks, setSpeedClocks] = useState<SpeedClockSummary | null>(
     null
@@ -130,6 +143,8 @@ export function InfiniteWorkspace() {
           loadedBrain,
           loadedWorkers,
           loadedLessons,
+          loadedMemories,
+          loadedMemoryStatus,
           loadedLocalProjects,
           loadedSpeed,
           loadedAuth,
@@ -141,6 +156,8 @@ export function InfiniteWorkspace() {
           fetchBrainStatus().catch(() => null),
           fetchWorkerStatus().catch(() => null),
           fetchBugFixLessons().catch(() => []),
+          fetchMemories().catch(() => []),
+          fetchMemoryStatus().catch(() => null),
           browseLocalProjectFolders().catch(() => null),
           fetchSpeedMetrics().catch(() => null),
           fetchAuthSession().catch(() => null),
@@ -156,6 +173,8 @@ export function InfiniteWorkspace() {
         if (loadedBrain) setBrainStatus(loadedBrain);
         if (loadedWorkers) setWorkerStatus(loadedWorkers);
         if (loadedLessons.length > 0) setLessons(loadedLessons);
+        if (loadedMemories.length > 0) setMemories(loadedMemories);
+        if (loadedMemoryStatus) setMemoryStatus(loadedMemoryStatus);
         if (loadedLocalProjects?.projects)
           setLocalProjects(loadedLocalProjects.projects);
         if (loadedSpeed) setSpeedClocks(loadedSpeed);
@@ -198,6 +217,8 @@ export function InfiniteWorkspace() {
             );
           } else if (msg.event === "lessons:update") {
             setLessons(msg.payload);
+          } else if (msg.event === "memory:update") {
+            setMemories(msg.payload);
           } else if (msg.event === "worker:run") {
             setWorkerStatus((prev) =>
               prev
@@ -726,6 +747,72 @@ export function InfiniteWorkspace() {
     }
   }
 
+  async function handleCreateMemory(input: {
+    category: MemoryCategory;
+    title: string;
+    content: string;
+    tags?: string[];
+  }) {
+    if (!apiConnected) return;
+    try {
+      const res = await createMemoryEntry(input);
+      setMemories(res.memories);
+      const st = await fetchMemoryStatus().catch(() => null);
+      if (st) setMemoryStatus(st);
+      showToast(
+        res.memory.storage === "pinecone"
+          ? "Saved & indexed memory in Pinecone."
+          : "Saved memory locally."
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Failed to save memory.");
+    }
+  }
+
+  async function handleUpdateMemory(
+    id: string,
+    patch: { title?: string; content?: string; category?: MemoryCategory }
+  ) {
+    if (!apiConnected) return;
+    try {
+      const updated = await updateMemoryEntry(id, patch);
+      setMemories(updated);
+      showToast("Updated memory in Pinecone.");
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Failed to update memory."
+      );
+    }
+  }
+
+  async function handleDeleteMemory(id: string) {
+    if (!apiConnected) {
+      setMemories((prev) => prev.filter((m) => m.id !== id));
+      return;
+    }
+    try {
+      const updated = await deleteMemoryEntry(id);
+      setMemories(updated);
+      const st = await fetchMemoryStatus().catch(() => null);
+      if (st) setMemoryStatus(st);
+      showToast("Deleted memory from Pinecone.");
+    } catch {
+      showToast("Failed to delete memory.");
+    }
+  }
+
+  async function handleRecallMemory(
+    query: string,
+    category?: MemoryCategory
+  ): Promise<MemoryEntry[]> {
+    if (!apiConnected) return [];
+    try {
+      return await recallMemoryEntries(query, category);
+    } catch {
+      return [];
+    }
+  }
+
   async function handleDeleteLesson(id: string) {
     if (!apiConnected) {
       setLessons((prev) => prev.filter((l) => l.id !== id));
@@ -847,7 +934,16 @@ export function InfiniteWorkspace() {
         )}
 
         {activeScreen === "library" && (
-          <LibraryView task={selectedTask} onHardStop={handleHardStop} />
+          <LibraryView
+            task={selectedTask}
+            memories={memories}
+            memoryStatus={memoryStatus}
+            onHardStop={handleHardStop}
+            onCreateMemory={handleCreateMemory}
+            onUpdateMemory={handleUpdateMemory}
+            onDeleteMemory={handleDeleteMemory}
+            onRecallMemory={handleRecallMemory}
+          />
         )}
 
         {activeScreen === "settings" && (

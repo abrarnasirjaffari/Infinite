@@ -74,12 +74,22 @@ import {
   getSpeedClockSummary,
   recordSpeedClock,
 } from "./speed/speedClocks.js";
+import {
+  createMemory,
+  deleteMemory,
+  getPineconeMemoryStatus,
+  listMemories,
+  recallMemories,
+  syncStarterMemoriesToPinecone,
+  updateMemory,
+} from "./memory/pineconeMemory.js";
 import type {
   AgentIdentityId,
   AgentTask,
   ChecklistItem,
   ExecutiveRole,
   InstantCommandAction,
+  MemoryCategory,
   PermissionMode,
   ProjectMode,
   WorkerCliEngine,
@@ -1273,6 +1283,91 @@ app.post("/api/lessons/recall", async (req, res) => {
   res.json({ lessons });
 });
 
+// === Pinecone Long-Horizon Editable Memory (Preferences, 48h Context & Bug-Fix Lessons) ===
+
+app.get("/api/memory/status", async (_req, res) => {
+  const status = await getPineconeMemoryStatus();
+  res.json(status);
+});
+
+app.get("/api/memory", (req, res) => {
+  const rawCat = typeof req.query.category === "string" ? req.query.category : undefined;
+  const category =
+    rawCat && ["preference", "task_context", "bug_fix"].includes(rawCat)
+      ? (rawCat as MemoryCategory)
+      : undefined;
+  res.json({ memories: listMemories(category) });
+});
+
+app.post("/api/memory", async (req, res) => {
+  const title = String(req.body?.title || "").trim();
+  const content = String(req.body?.content || "").trim();
+  const rawCat = String(req.body?.category || "preference");
+  const category: MemoryCategory = ["preference", "task_context", "bug_fix"].includes(rawCat)
+    ? (rawCat as MemoryCategory)
+    : "preference";
+  if (!title || !content) {
+    res.status(400).json({ error: "title and content are required." });
+    return;
+  }
+  const tags = Array.isArray(req.body?.tags)
+    ? req.body.tags.map((t: unknown) => String(t))
+    : typeof req.body?.tags === "string"
+      ? req.body.tags.split(",").map((s: string) => s.trim())
+      : undefined;
+
+  const entry = await createMemory({
+    category,
+    title,
+    content,
+    tags,
+    taskId: req.body?.taskId ? String(req.body.taskId) : undefined,
+  });
+  broadcast("memory:update", listMemories());
+  res.status(201).json({ memory: entry, memories: listMemories() });
+});
+
+app.put("/api/memory/:id", async (req, res) => {
+  const updated = await updateMemory(req.params.id, {
+    category: req.body?.category as MemoryCategory | undefined,
+    title: req.body?.title,
+    content: req.body?.content,
+    tags: Array.isArray(req.body?.tags) ? req.body.tags : undefined,
+  });
+  if (!updated) {
+    res.status(404).json({ error: "Memory entry not found." });
+    return;
+  }
+  broadcast("memory:update", listMemories());
+  res.json({ memory: updated, memories: listMemories() });
+});
+
+app.delete("/api/memory/:id", async (req, res) => {
+  const ok = await deleteMemory(req.params.id);
+  if (!ok) {
+    res.status(404).json({ error: "Memory entry not found." });
+    return;
+  }
+  broadcast("memory:update", listMemories());
+  res.json({ ok: true, memories: listMemories() });
+});
+
+app.post("/api/memory/recall", async (req, res) => {
+  const query = String(req.body?.query || "").trim();
+  if (!query) {
+    res.status(400).json({ error: "query is required." });
+    return;
+  }
+  const topK = Number(req.body?.topK ?? 5);
+  const rawCat = typeof req.body?.category === "string" ? req.body.category : undefined;
+  const category =
+    rawCat && ["preference", "task_context", "bug_fix"].includes(rawCat)
+      ? (rawCat as MemoryCategory)
+      : undefined;
+  const matches = await recallMemories(query, { topK, category });
+  res.json({ matches });
+});
+
 // === Freefall Speed Engine, infinite doctor & Existing Project Browser ===
 
 app.get("/api/doctor", async (_req, res) => {
@@ -1551,6 +1646,7 @@ setInterval(() => {
 const port = Number(process.env.PORT || 4000);
 server.listen(port, () => {
   void bootstrapPersisted48hTasks();
+  void syncStarterMemoriesToPinecone().catch(() => undefined);
   console.log(
     `Infinite Control Plane listening on http://localhost:${port} (Sprite: ${spriteRuntime.spriteName} · mode: ${spriteRuntime.isLive ? "live" : "local_fallback"})`
   );

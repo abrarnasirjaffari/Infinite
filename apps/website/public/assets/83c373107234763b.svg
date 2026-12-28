@@ -1,0 +1,8 @@
+<svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="36" height="36" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="Box">
+<g id="Shield">
+<path id="Icon" d="M18 25.0833C18 25.0833 23.6667 22.25 23.6667 18V13.0417L18 10.9167L12.3333 13.0417V18C12.3333 22.25 18 25.0833 18 25.0833Z" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" stroke="#65686D"/>
+</g>
+<circle id="Ellipse" cx="28" cy="9" r="3" fill="#0064D4"/>
+</g>
+</svg>

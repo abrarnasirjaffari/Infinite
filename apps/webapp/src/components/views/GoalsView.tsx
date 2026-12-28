@@ -1,0 +1,188 @@
+"use client";
+
+import type { AgentTask } from "@infinite/shared";
+import { CheckCircle2, Clock, Plus, Shield } from "lucide-react";
+
+interface GoalsViewProps {
+  task: AgentTask;
+  onOpenChat: () => void;
+  onNewGoal: () => void;
+  onRestoreCheckpoint: (checkpointId: string) => Promise<void>;
+}
+
+export function GoalsView({
+  task,
+  onOpenChat,
+  onNewGoal,
+  onRestoreCheckpoint,
+}: GoalsViewProps) {
+  const doneCount = task.checklist.filter((c) => c.status === "done").length;
+
+  return (
+    <div className="flex h-full min-w-0 flex-1 flex-col gap-[32px] overflow-y-auto bg-[var(--bg-app)] px-6 py-8 lg:px-[72px] lg:py-[44px]">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="flex flex-col gap-[4px]">
+          <h1 className="text-[28px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)]">
+            Goals
+          </h1>
+          <p className="text-[14.5px] text-[var(--ink-secondary)]">
+            Everything Infinite is working on, in plain English.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={onNewGoal}
+          className="inline-flex cursor-pointer items-center gap-[7px] rounded-full bg-[var(--accent-blue)] px-[18px] py-[10px] text-[13.5px] font-semibold text-white transition-colors hover:bg-[var(--accent-blue-hover)]"
+        >
+          <Plus className="size-[16px]" />
+          New goal
+        </button>
+      </div>
+
+      {/* Main 2-Column Split */}
+      <div className="flex flex-col gap-[40px] lg:flex-row lg:items-start">
+        {/* Left Checklist */}
+        <div className="flex min-w-0 flex-1 flex-col gap-[14px]">
+          <div className="flex items-center justify-between gap-4 border-b border-[var(--border-subtle)] pb-[14px]">
+            <div className="flex flex-col gap-[2px]">
+              <h2 className="text-[18px] font-semibold text-[var(--ink-primary)]">
+                {task.title}
+              </h2>
+              <p className="text-[13px] text-[var(--ink-secondary)]">
+                {doneCount} of {task.checklist.length} steps done · $
+                {task.spentUsd.toFixed(2)} of ${task.budgetCapUsd.toFixed(2)}{" "}
+                budget
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onOpenChat}
+              className="shrink-0 cursor-pointer rounded-full bg-[var(--bg-subtle)] px-[14px] py-[8px] text-[13px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)]"
+            >
+              Open chat
+            </button>
+          </div>
+
+          <div className="flex flex-col">
+            {task.checklist.map((step) => {
+              const isDone = step.status === "done";
+              const isWaiting = step.status === "waiting_approval";
+              const isRemaining =
+                step.status === "remaining" || step.status === "in_progress";
+
+              return (
+                <div
+                  key={step.id}
+                  className="flex items-start justify-between gap-4 border-b border-[var(--border-subtle)] py-[12px]"
+                >
+                  <div className="flex items-start gap-[12px]">
+                    <div className="pt-[2px]">
+                      {isDone ? (
+                        <CheckCircle2 className="size-[17px] text-[var(--accent-green)]" />
+                      ) : isWaiting ? (
+                        <Shield className="size-[17px] text-[var(--accent-blue)]" />
+                      ) : (
+                        <Clock className="size-[17px] text-[var(--ink-secondary)]" />
+                      )}
+                    </div>
+                    <div className="flex flex-col gap-[2px]">
+                      <span
+                        className={`text-[14.5px] ${
+                          isWaiting
+                            ? "font-semibold text-[var(--ink-primary)]"
+                            : isRemaining
+                              ? "font-medium text-[var(--ink-secondary)]"
+                              : "font-medium text-[var(--ink-primary)]"
+                        }`}
+                      >
+                        {step.title}
+                      </span>
+                      <span className="text-[13px] text-[var(--ink-secondary)]">
+                        {step.detail}
+                      </span>
+                    </div>
+                  </div>
+
+                  <span
+                    className={`shrink-0 text-[12px] font-medium ${
+                      isWaiting
+                        ? "text-[var(--accent-blue)]"
+                        : "text-[var(--ink-secondary)]"
+                    }`}
+                  >
+                    {isWaiting
+                      ? "Waiting"
+                      : step.updatedAt === "Queued"
+                        ? "Next"
+                        : step.updatedAt}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Right 380px Undo Points + Active Team */}
+        <div className="flex w-full shrink-0 flex-col gap-[24px] lg:w-[380px]">
+          <div className="flex flex-col gap-[14px] rounded-[20px] bg-[var(--bg-subtle)] p-[22px]">
+            <h3 className="text-[15.5px] font-semibold text-[var(--ink-primary)]">
+              Undo points (48h resilient)
+            </h3>
+            <p className="text-[13px] leading-[1.48] text-[var(--ink-secondary)]">
+              Every step saves a restore point on your Fly.io Sprite so crashes
+              auto-resume and mistakes undo in one click.
+            </p>
+
+            {task.checkpoints.slice(0, 3).map((ckpt) => (
+              <div
+                key={ckpt.id}
+                className="flex items-center justify-between gap-3 rounded-[12px] bg-[var(--bg-card)] p-[12px]"
+              >
+                <div className="min-w-0">
+                  <div className="text-[13px] font-semibold text-[var(--ink-primary)]">
+                    {ckpt.label}
+                  </div>
+                  <div className="truncate text-[11.5px] text-[var(--ink-secondary)]">
+                    {ckpt.note} · {ckpt.createdAt}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onRestoreCheckpoint(ckpt.id)}
+                  className="shrink-0 cursor-pointer rounded-full bg-[var(--bg-subtle)] px-[12px] py-[6px] text-[12px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)]"
+                >
+                  Restore
+                </button>
+              </div>
+            ))}
+          </div>
+
+          <div className="flex flex-col gap-[10px] rounded-[20px] border border-[var(--border-card)] bg-[var(--bg-card)] p-[22px]">
+            <h3 className="text-[15.5px] font-semibold text-[var(--ink-primary)]">
+              Active team
+            </h3>
+            {task.workers.map((worker) => (
+              <div
+                key={worker.id}
+                className="flex items-center justify-between py-[4px]"
+              >
+                <span className="text-[13.5px] text-[var(--ink-primary)]">
+                  {worker.role} · {worker.engine}
+                </span>
+                <span className="text-[13px] font-medium text-[var(--accent-green)]">
+                  {worker.engine === "Playwright"
+                    ? "14/14"
+                    : worker.status === "done"
+                      ? "Done"
+                      : worker.status}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

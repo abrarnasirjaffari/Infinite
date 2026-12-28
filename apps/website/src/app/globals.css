@@ -1,0 +1,108 @@
+@import "tailwindcss";
+
+@theme inline {
+  --font-sans: var(--font-geist), var(--font-inter), system-ui, -apple-system, sans-serif;
+  --font-inter: var(--font-inter), system-ui, -apple-system, sans-serif;
+  --font-mono: var(--font-mono), ui-monospace, SFMono-Regular, monospace;
+}
+
+:root {
+  --bg-gallery: #f7f6f2;
+  --bg-card: #efede7;
+  --bg-pill: #eae8e1;
+  --bg-surface: #fcfcfc;
+  --border-warm: #e5e2d9;
+  --border-app: #eaecef;
+  --ink-primary: #1c1b18;
+  --ink-secondary: #6b6960;
+  --ink-muted: #8c897e;
+  --ink-dark-cta: #23221d;
+  --accent-blue: #0064d4;
+  --accent-green: #16803c;
+  --accent-red: #c01f37;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-gallery);
+  color: var(--ink-primary);
+  -webkit-font-smoothing: antialiased;
+  scroll-behavior: smooth;
+}
+
+/* Exact 7.5s Figma Motion Context keyframes for Hero Walkthrough */
+@keyframes heroStep1 {
+  0%, 5.33% { opacity: 0; transform: translateY(18px); }
+  13.33%, 95% { opacity: 1; transform: translateY(0); }
+  100% { opacity: 0; transform: translateY(0); }
+}
+
+@keyframes heroStep2 {
+  0%, 17.33% { opacity: 0; transform: translateY(18px); }
+  26%, 95% { opacity: 1; transform: translateY(0); }
+  100% { opacity: 0; transform: translateY(0); }
+}
+
+@keyframes heroStep3 {
+  0%, 30.67% { opacity: 0; transform: translateY(18px); }
+  39.33%, 95% { opacity: 1; transform: translateY(0); }
+  100% { opacity: 0; transform: translateY(0); }
+}
+
+@keyframes heroStep4 {
+  0%, 44% { opacity: 0; transform: translateY(22px); }
+  52.67%, 95% { opacity: 1; transform: translateY(0); }
+  100% { opacity: 0; transform: translateY(0); }
+}
+
+@keyframes heroStep5 {
+  0%, 57.33% { opacity: 0; transform: translateY(26px); }
+  66.67%, 95% { opacity: 1; transform: translateY(0); }
+  100% { opacity: 0; transform: translateY(0); }
+}
+
+@keyframes heroApprovePulse {
+  0%, 73.33% { transform: scale(1); }
+  77.33% { transform: scale(0.94); }
+  81.33% { transform: scale(1.03); }
+  85.33%, 100% { transform: scale(1); }
+}
+
+@keyframes heroBudgetBar {
+  0%, 13.33% { width: 8px; }
+  32% { width: 58px; }
+  60%, 95% { width: 102px; }
+  100% { width: 8px; }
+}
+
+@keyframes heroWordIn {
+  0% { opacity: 0; transform: translateY(14px); filter: blur(6px); }
+  100% { opacity: 1; transform: translateY(0); filter: blur(0); }
+}
+
+.anim-step-1 { animation: heroStep1 7.5s cubic-bezier(0, 0, 0.58, 1) infinite; }
+.anim-step-2 { animation: heroStep2 7.5s cubic-bezier(0, 0, 0.58, 1) infinite; }
+.anim-step-3 { animation: heroStep3 7.5s cubic-bezier(0, 0, 0.58, 1) infinite; }
+.anim-step-4 { animation: heroStep4 7.5s cubic-bezier(0, 0, 0.58, 1) infinite; }
+.anim-step-5 { animation: heroStep5 7.5s cubic-bezier(0, 0, 0.58, 1) infinite; }
+.anim-approve-cta { animation: heroApprovePulse 7.5s ease-in-out infinite; }
+.anim-budget-bar { animation: heroBudgetBar 7.5s ease-out infinite; }
+.anim-hero-title { animation: heroWordIn 0.7s cubic-bezier(0, 0, 0.58, 1) both; }
+
+@media (prefers-reduced-motion: reduce) {
+  .anim-step-1,
+  .anim-step-2,
+  .anim-step-3,
+  .anim-step-4,
+  .anim-step-5,
+  .anim-approve-cta,
+  .anim-budget-bar,
+  .anim-hero-title {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+    filter: none !important;
+  }
+}

@@ -1,0 +1,132 @@
+"use client";
+
+import {
+  CheckCircle2,
+  Folder,
+  MessageCircle,
+  Moon,
+  Settings,
+  Shield,
+  Sun,
+} from "lucide-react";
+import { AppLogoOrb } from "./AppLogoOrb";
+
+export type AppScreen = "chat" | "goals" | "approvals" | "library" | "settings";
+
+interface MuseDockProps {
+  activeScreen: AppScreen;
+  onSelectScreen: (screen: AppScreen) => void;
+  hasPendingApproval: boolean;
+  theme: "light" | "dark";
+  onToggleTheme: () => void;
+}
+
+export function MuseDock({
+  activeScreen,
+  onSelectScreen,
+  hasPendingApproval,
+  theme,
+  onToggleTheme,
+}: MuseDockProps) {
+  const navBtnClass = (active: boolean) =>
+    `relative flex size-[44px] cursor-pointer items-center justify-center rounded-[14px] transition-colors ${
+      active
+        ? "bg-[var(--bg-dock-active)] text-[var(--accent-blue)]"
+        : "text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
+    }`;
+
+  return (
+    <aside
+      aria-label="Primary navigation"
+      className="flex h-full w-[72px] shrink-0 flex-col items-center justify-between border-r border-[var(--border-subtle)] bg-[var(--bg-app)] py-[22px]"
+    >
+      <button
+        type="button"
+        onClick={() => onSelectScreen("chat")}
+        title="Infinite Home"
+        className="cursor-pointer rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-blue)]"
+      >
+        <AppLogoOrb size={36} />
+      </button>
+
+      <nav className="flex flex-col items-center gap-[14px]">
+        <button
+          type="button"
+          onClick={() => onSelectScreen("chat")}
+          title="Chats"
+          aria-label="Chats"
+          aria-current={activeScreen === "chat" ? "page" : undefined}
+          className={navBtnClass(activeScreen === "chat")}
+        >
+          <MessageCircle className="size-[20px]" strokeWidth={1.8} />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onSelectScreen("goals")}
+          title="Goals & Undo Points"
+          aria-label="Goals"
+          aria-current={activeScreen === "goals" ? "page" : undefined}
+          className={navBtnClass(activeScreen === "goals")}
+        >
+          <CheckCircle2 className="size-[20px]" strokeWidth={1.8} />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onSelectScreen("approvals")}
+          title="Approval Firewall"
+          aria-label="Approvals"
+          aria-current={activeScreen === "approvals" ? "page" : undefined}
+          className={navBtnClass(activeScreen === "approvals")}
+        >
+          <Shield className="size-[20px]" strokeWidth={1.8} />
+          {hasPendingApproval && activeScreen !== "approvals" && (
+            <span
+              className="absolute right-[7px] top-[8px] size-[7px] rounded-full bg-[var(--accent-blue)]"
+              aria-label="Pending approval"
+            />
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onSelectScreen("library")}
+          title="Proof & Budget"
+          aria-label="Proof & Budget"
+          aria-current={activeScreen === "library" ? "page" : undefined}
+          className={navBtnClass(activeScreen === "library")}
+        >
+          <Folder className="size-[20px]" strokeWidth={1.8} />
+        </button>
+      </nav>
+
+      <div className="flex flex-col items-center gap-[10px]">
+        <button
+          type="button"
+          onClick={onToggleTheme}
+          title={theme === "light" ? "Switch to Dark Mode" : "Switch to Light Mode"}
+          aria-label={theme === "light" ? "Switch to Dark Mode" : "Switch to Light Mode"}
+          className="flex size-[38px] cursor-pointer items-center justify-center rounded-[12px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
+        >
+          {theme === "light" ? (
+            <Moon className="size-[18px]" strokeWidth={1.8} />
+          ) : (
+            <Sun className="size-[18px]" strokeWidth={1.8} />
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onSelectScreen("settings")}
+          title="Settings"
+          aria-label="Settings"
+          aria-current={activeScreen === "settings" ? "page" : undefined}
+          className={navBtnClass(activeScreen === "settings")}
+        >
+          <Settings className="size-[19px]" strokeWidth={1.8} />
+        </button>
+      </div>
+    </aside>
+  );
+}

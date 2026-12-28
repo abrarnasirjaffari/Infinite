@@ -1,0 +1,9 @@
+{
+  "name": "@infinite/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Lightweight desktop wrapper for Infinite WebApp with system tray status and native OS Approval Firewall notifications",
+  "scripts": {
+    "dev": "echo 'Desktop wrapper loads NEXT_PUBLIC_WEBAPP_URL (http://localhost:3001)'"
+  }
+}

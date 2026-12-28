@@ -2,6 +2,16 @@
 
 > Built for **Fly.io Hack-mas 2026**
 
+<p align="center">
+  <a href="docs/assets/infinite-webapp-demo.mp4">
+    <img src="docs/assets/infinite-webapp-demo.gif" alt="Infinite WebApp Walkthrough — Chat (Light & Dark), Goals & Undo Points, Approval Firewall, Box Proof Receipts & Budget, and Settings" width="100%" />
+  </a>
+</p>
+
+<p align="center">
+  <em>Live 6-screen Infinite WebApp walkthrough: Chat (Light &amp; Dark), Goals &amp; 48h Undo Points, Approval Firewall, Box Proof &amp; Budget, and Channels &amp; Sprites Connectors · <a href="docs/assets/infinite-webapp-demo.mp4">Watch HD MP4 (1440×900)</a></em>
+</p>
+
 ## What Is Infinite?
 
 **Infinite** is an autonomous, end-to-end Product Manager agent with a built-in **Approval Firewall**, running on persistent **Fly.io Sprites**. Given a single instruction and a budget (via the Web App, voice, Telegram, or Slack), Infinite plans the entire deliverable, spawns specialized workers on its own Sprite computer, verifies quality, pauses for human approval on risky actions, and delivers verifiable proof.
@@ -22,6 +32,52 @@ Most AI agents stop at a rough draft or act without oversight. Infinite runs a c
 - **No Fake Done** — Every deliverable requires verifiable proof before completion.
 - **Keys Stay Outside the Sprite** — Credentials are managed via Sprites Connectors, never exposed inside the execution environment.
 - **48-Hour Resilience & Budget Cap** — Every step writes a checkpoint (git snapshot, state JSON, and Pinecone memory) and enforces a hard budget cap.
+
+## Project Structure
+
+Infinite is structured as a clean monorepo separating the **public website**, the **hosted Web App** (live for judges on Fly.io), a lightweight **Desktop App** shell wrapping the same Web App, the **Control Plane & Approval Firewall API**, and the isolated **Fly.io Sprite** runtime:
+
+```text
+HackMas/
+├── apps/
+│   ├── website/                      # Public landing website (pitch, live demo CTA, desktop download & self-host docs)
+│   ├── webapp/                       # 7-view Infinite Command Center Web App (Next.js — hosted live for judges)
+│   │   └── src/app/
+│   │       ├── (auth)/               # WorkOS login & callback
+│   │       ├── page.tsx              # 1. Home / Command Center
+│   │       ├── new/                  # 2. New Task (prompt + Deepgram voice + budget cap)
+│   │       ├── live/                 # 3. Team & Live Work (Sprite stream + QA checks)
+│   │       ├── tasks/                # 4. Done / Remaining checklist
+│   │       ├── firewall/             # 5. Approval Firewall (exact preview + Approve/Reject/Undo)
+│   │       ├── proof/                # 6. Proof & Budget (Box receipts + spend cap)
+│   │       └── profile/              # 7. Agent Profile & Channels (Telegram / Slack connect)
+│   ├── desktop/                      # Thin Desktop App wrapper (Tauri/Electron) around apps/webapp (tray + OS approval alerts)
+│   └── api/                          # Control Plane & Approval Firewall (Node.js/TS on Fly.io or local self-host)
+│       └── src/
+│           ├── routes/               # REST + WebSocket live stream endpoints
+│           ├── pm-brain/             # Gemini planner, team spawner & Quality Gate fix loop
+│           ├── firewall/             # Risky-action policy interceptor, approval state & Sprite undo
+│           ├── budget/               # Real-time spend tracker & hard budget cap
+│           ├── sprite/               # Fly.io Sprite lifecycle, Sprites Connectors & Checkpoint/Restore
+│           ├── channels/             # Telegram & Slack bots (start tasks, 1-tap approvals)
+│           └── integrations/         # Box (proof receipts), Pinecone, Deepgram, WorkOS, PostHog
+│
+├── sprite/                           # Runs INSIDE the Fly.io Sprite sandbox (zero raw API keys)
+│   ├── runner/                       # Worker harness & CLI adapters (OpenCode / Claude Code / Gemini)
+│   ├── checkpoints/                  # Git + state JSON checkpoint & crash auto-resume scripts
+│   └── connectors.json               # Sprites Connectors & egress policy config
+│
+├── packages/
+│   └── shared/                       # Shared TypeScript types, Zod schemas & WebSocket event contracts
+│
+├── docs/                             # Architecture, self-host guide & demo script
+├── .env.example                      # Environment variable template
+├── docker-compose.yml                # 1-command local PC self-host
+├── fly.toml                          # Fly.io deployment config
+├── package.json                      # Workspace root scripts
+├── README.md
+└── LICENSE
+```
 
 ## License
 

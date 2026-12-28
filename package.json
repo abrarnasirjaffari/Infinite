@@ -1,0 +1,12 @@
+{
+  "name": "infinite-hackmas",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Infinite — Never-Stop Autonomous Agent + Approval Firewall on Fly.io Sprites",
+  "scripts": {
+    "dev:website": "pnpm --filter @infinite/website dev",
+    "dev:webapp": "pnpm --filter @infinite/webapp dev",
+    "dev:api": "pnpm --filter @infinite/api dev",
+    "build": "pnpm --filter @infinite/shared build && pnpm --filter @infinite/api build && pnpm --filter @infinite/webapp build && pnpm --filter @infinite/website build"
+  }
+}

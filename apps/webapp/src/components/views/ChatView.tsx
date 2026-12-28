@@ -1,0 +1,639 @@
+"use client";
+
+import { useMemo, useState } from "react";
+import type { AgentTask } from "@infinite/shared";
+import {
+  ArrowUp,
+  CheckCircle2,
+  Clock,
+  Mic,
+  PanelRight,
+  Plus,
+  Search,
+  Shield,
+} from "lucide-react";
+import { AppLogoOrb } from "../AppLogoOrb";
+import type { SideChatSummary } from "@/lib/fallbackData";
+
+interface ChatViewProps {
+  tasks: AgentTask[];
+  sideChats: SideChatSummary[];
+  selectedTask: AgentTask;
+  onSelectTask: (taskId: string) => void;
+  onStartGoal: (instruction: string, budgetCap: number) => Promise<void>;
+  onDecideApproval: (
+    decision: "approve" | "reject",
+    via?: "web" | "voice"
+  ) => Promise<void>;
+  onPauseTask: () => Promise<void>;
+  onOpenPreview: () => void;
+  onVoicePrompt: () => void;
+  voiceListening: boolean;
+  submitting: boolean;
+}
+
+export function ChatView({
+  tasks,
+  sideChats,
+  selectedTask,
+  onSelectTask,
+  onStartGoal,
+  onDecideApproval,
+  onPauseTask,
+  onOpenPreview,
+  onVoicePrompt,
+  voiceListening,
+  submitting,
+}: ChatViewProps) {
+  const [searchQuery, setSearchQuery] = useState("");
+  const [showInspector, setShowInspector] = useState(true);
+  const [prompt, setPrompt] = useState("");
+  const [budgetCap, setBudgetCap] = useState<number>(selectedTask.budgetCapUsd || 15);
+  const [editingBudget, setEditingBudget] = useState(false);
+
+  const combinedSideChats = useMemo(() => {
+    const dynamicChats: SideChatSummary[] = tasks.map((t) => ({
+      id: t.id,
+      title: t.title === "Startup website like Stripe" ? "Startup website" : t.title,
+      subtitle:
+        t.status === "completed"
+          ? `Published · $${t.spentUsd.toFixed(2)}`
+          : t.status === "awaiting_approval"
+            ? `Ready to publish · $${t.spentUsd.toFixed(2)}`
+            : t.status === "stopped"
+              ? `Paused · $${t.spentUsd.toFixed(2)}`
+              : `Working · $${t.spentUsd.toFixed(2)}`,
+      time: t.createdAt === "Today, 14:21" ? "2m" : t.createdAt,
+      taskId: t.id,
+    }));
+
+    const existingIds = new Set(dynamicChats.map((c) => c.taskId));
+    const extras = sideChats.filter((s) => !s.taskId || !existingIds.has(s.taskId));
+    const merged = [...dynamicChats, ...extras];
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return merged;
+    return merged.filter(
+      (c) =>
+        c.title.toLowerCase().includes(q) ||
+        c.subtitle.toLowerCase().includes(q)
+    );
+  }, [tasks, sideChats, searchQuery]);
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!prompt.trim() || submitting) return;
+    const text = prompt.trim();
+    setPrompt("");
+    await onStartGoal(text, budgetCap);
+  }
+
+  const budgetPct = Math.min(
+    100,
+    Math.round((selectedTask.spentUsd / Math.max(1, selectedTask.budgetCapUsd)) * 100)
+  );
+
+  const isWaiting = Boolean(selectedTask.pendingApproval);
+  const activeSnapshot =
+    selectedTask.checkpoints[0]?.label || "Snapshot #14";
+
+  // Condensed 5-step right inspector list matching Figma Screen 01/02
+  const inspectorSteps =
+    selectedTask.id === "task_042"
+      ? [
+          {
+            label: "Plan 4 pages",
+            state: "done" as const,
+          },
+          {
+            label: "Build Home, Docs & Contact",
+            state: "done" as const,
+          },
+          {
+            label: "Fix Pricing mobile layout",
+            state: "done" as const,
+          },
+          {
+            label: "Approve live publish",
+            state:
+              selectedTask.status === "completed"
+                ? ("done" as const)
+                : ("shield" as const),
+          },
+          {
+            label: "Save receipt in Box",
+            state:
+              selectedTask.status === "completed"
+                ? ("done" as const)
+                : ("clock" as const),
+          },
+        ]
+      : selectedTask.checklist.slice(0, 5).map((item) => ({
+          label: item.title,
+          state:
+            item.status === "done"
+              ? ("done" as const)
+              : item.status === "waiting_approval"
+                ? ("shield" as const)
+                : ("clock" as const),
+        }));
+
+  return (
+    <div className="flex h-full min-w-0 flex-1 overflow-hidden">
+      {/* 280px Chats Sidebar */}
+      <section
+        aria-label="Chats"
+        className="hidden h-full w-[280px] shrink-0 flex-col gap-[14px] border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-[16px] md:flex"
+      >
+        <div className="flex items-center justify-between px-[4px]">
+          <h1 className="text-[20px] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
+            Chats
+          </h1>
+          <button
+            type="button"
+            onClick={() => {
+              const input = document.getElementById("infinite-composer-input");
+              input?.focus();
+            }}
+            title="New goal"
+            aria-label="New goal"
+            className="flex size-[34px] cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)]"
+          >
+            <Plus className="size-[16px]" />
+          </button>
+        </div>
+
+        <label className="flex h-[36px] items-center gap-[8px] rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-[13px]">
+          <Search className="size-[15px] shrink-0 text-[var(--ink-secondary)]" />
+          <input
+            type="search"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search"
+            className="w-full bg-transparent text-[13.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)] focus:outline-none"
+          />
+        </label>
+
+        {/* Pinned Infinite Agent Card */}
+        <button
+          type="button"
+          onClick={() => onSelectTask(tasks[0]?.id || "task_042")}
+          className="flex w-full cursor-pointer items-center gap-[11px] rounded-[14px] border border-[var(--border-subtle)] bg-[var(--bg-card)] p-[10px] text-left transition-colors hover:border-[var(--accent-blue)]/40"
+        >
+          <AppLogoOrb size={38} />
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[14px] font-semibold text-[var(--ink-primary)]">
+                Infinite
+              </span>
+              <span
+                className="size-[8px] shrink-0 rounded-full bg-[var(--accent-blue)]"
+                aria-hidden="true"
+              />
+            </div>
+            <div className="truncate text-[12px] font-medium text-[var(--accent-blue)]">
+              {selectedTask.status === "completed"
+                ? "Published · Proof saved"
+                : selectedTask.status === "stopped"
+                  ? "Paused on Fly.io Sprite"
+                  : "Ready to publish your site"}
+            </div>
+          </div>
+        </button>
+
+        <div className="px-[6px] pt-[6px] text-[12px] font-medium text-[var(--ink-secondary)]">
+          Side chats
+        </div>
+
+        <div className="flex flex-1 flex-col gap-[6px] overflow-y-auto">
+          {combinedSideChats.map((chat) => {
+            const isSelected = chat.taskId === selectedTask.id;
+            return (
+              <button
+                key={chat.id}
+                type="button"
+                onClick={() => {
+                  if (chat.taskId) onSelectTask(chat.taskId);
+                }}
+                className={`flex w-full cursor-pointer flex-col gap-[3px] rounded-[12px] px-[12px] py-[10px] text-left transition-colors ${
+                  isSelected
+                    ? "bg-[var(--bg-active-row)]"
+                    : "hover:bg-[var(--bg-active-row)]/50"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span
+                    className={`truncate text-[13.5px] text-[var(--ink-primary)] ${
+                      isSelected ? "font-semibold" : "font-medium"
+                    }`}
+                  >
+                    {chat.title}
+                  </span>
+                  <span className="shrink-0 text-[11px] text-[var(--ink-secondary)]">
+                    {chat.time}
+                  </span>
+                </div>
+                <span className="truncate text-[12px] text-[var(--ink-secondary)]">
+                  {chat.subtitle}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Center Chat Stream */}
+      <section className="flex h-full min-w-0 flex-1 flex-col bg-[var(--bg-app)]">
+        {/* Top Chat Header */}
+        <header className="flex h-[63px] shrink-0 items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-app)] px-5 lg:px-[28px]">
+          <div className="flex items-center gap-[11px]">
+            <AppLogoOrb size={34} />
+            <div>
+              <div className="text-[15px] font-semibold leading-tight text-[var(--ink-primary)]">
+                Infinite
+              </div>
+              <div className="mt-[2px] flex items-center gap-[6px]">
+                <span
+                  className="size-[7px] rounded-full bg-[var(--accent-blue)]"
+                  aria-hidden="true"
+                />
+                <span className="text-[12px] text-[var(--ink-secondary)]">
+                  {selectedTask.statusHeadline || "Waiting for your approval"}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-[8px]">
+            <button
+              type="button"
+              onClick={onVoicePrompt}
+              title="Voice input (Deepgram)"
+              aria-label="Voice input"
+              className={`flex size-[34px] cursor-pointer items-center justify-center rounded-full transition-colors ${
+                voiceListening
+                  ? "bg-[var(--accent-blue)] text-white"
+                  : "bg-[var(--bg-subtle)] text-[var(--ink-primary)] hover:bg-[var(--bg-active-row)]"
+              }`}
+            >
+              <Mic className="size-[16px]" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowInspector((v) => !v)}
+              title="Toggle workspace inspector"
+              aria-label="Toggle workspace inspector"
+              className="flex size-[34px] cursor-pointer items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)]"
+            >
+              <PanelRight className="size-[16px]" />
+            </button>
+          </div>
+        </header>
+
+        {/* Scrollable Chat Thread */}
+        <div className="flex flex-1 flex-col gap-[16px] overflow-y-auto px-5 py-[26px] lg:px-[44px]">
+          {/* User Instruction Bubble */}
+          <div className="flex justify-end">
+            <div className="max-w-[456px] rounded-[22px] rounded-br-[6px] bg-[var(--bg-user-bubble)] px-[18px] py-[12px] text-[14.5px] leading-[1.48] text-[var(--ink-bubble-user)]">
+              {selectedTask.instruction}
+            </div>
+          </div>
+
+          {/* Agent Updates */}
+          <div className="max-w-[484px] rounded-[22px] rounded-bl-[6px] bg-[var(--bg-agent-bubble)] px-[18px] py-[12px] text-[14.5px] leading-[1.48] text-[var(--ink-bubble-agent)]">
+            {selectedTask.id === "task_042"
+              ? "On it. I'll plan all four pages, build them on your workspace computer, and test both phone and desktop layouts before asking to publish."
+              : `Started on ${selectedTask.spriteName} with a hard $${selectedTask.budgetCapUsd.toFixed(2)} budget cap. Saving restore checkpoints after every milestone.`}
+          </div>
+
+          <div className="max-w-[484px] rounded-[22px] rounded-bl-[6px] bg-[var(--bg-agent-bubble)] px-[18px] py-[12px] text-[14.5px] leading-[1.48] text-[var(--ink-bubble-agent)]">
+            {selectedTask.id === "task_042"
+              ? "The first Pricing draft missed the annual toggle and looked cramped on phones, so I rebuilt it. Everything passes cleanly now."
+              : selectedTask.logs[selectedTask.logs.length - 1]?.message ||
+                "Running automated checks and preparing preview."}
+          </div>
+
+          {/* Acme Cloud Preview Artifact Card */}
+          <div
+            className="flex items-center justify-between gap-4 rounded-[20px] border border-[var(--border-card)] bg-[var(--bg-card)] py-[14px] pl-[14px] pr-[18px]"
+            style={{ boxShadow: "var(--shadow-soft)" }}
+          >
+            <div className="flex min-w-0 items-center gap-[14px]">
+              <div className="flex h-[64px] w-[98px] shrink-0 flex-col gap-[6px] rounded-[12px] border border-[#e2e4e8] bg-white p-[10px]">
+                <div className="flex items-center justify-between">
+                  <span className="text-[9px] font-semibold text-[#111112]">
+                    Acme
+                  </span>
+                  <span className="text-[7.5px] font-medium text-[#0064d4]">
+                    Annual
+                  </span>
+                </div>
+                <div className="flex gap-[4px]">
+                  {["$0", "$39", "Pro"].map((tier) => (
+                    <span
+                      key={tier}
+                      className="flex-1 rounded-[4px] bg-[#f3f4f5] py-[4px] text-center text-[8px] font-semibold text-[#111112]"
+                    >
+                      {tier}
+                    </span>
+                  ))}
+                </div>
+              </div>
+
+              <div className="min-w-0">
+                <div className="text-[14.5px] font-semibold text-[var(--ink-primary)]">
+                  Acme Cloud
+                </div>
+                <div className="truncate text-[12.5px] text-[var(--ink-secondary)]">
+                  Home, Pricing, Docs &amp; Contact · Verified on mobile &amp;
+                  desktop
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={onOpenPreview}
+              className="shrink-0 cursor-pointer rounded-full bg-[var(--bg-subtle)] px-[16px] py-[9px] text-[13px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)]"
+            >
+              Preview
+            </button>
+          </div>
+
+          {/* Approval Firewall Card (or Completed Receipt Banner) */}
+          {selectedTask.pendingApproval ? (
+            <div
+              className="flex flex-col gap-[14px] rounded-[22px] border border-[var(--border-card)] bg-[var(--bg-card)] p-[20px]"
+              style={{ boxShadow: "var(--shadow-card)" }}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-[8px]">
+                  <Shield className="size-[17px] text-[var(--accent-blue)]" />
+                  <span className="text-[15.5px] font-semibold text-[var(--ink-primary)]">
+                    {selectedTask.pendingApproval.targetUrl
+                      ? `Publish to ${selectedTask.pendingApproval.targetUrl.replace(/^https?:\/\//, "")}?`
+                      : `${selectedTask.pendingApproval.title}?`}
+                  </span>
+                </div>
+                <span className="text-[12px] font-medium text-[var(--accent-blue)]">
+                  {activeSnapshot} saved
+                </span>
+              </div>
+
+              <div className="flex flex-col gap-[6px] border-y border-[var(--border-subtle)] py-[10px] text-[12.5px]">
+                <div className="flex items-center justify-between gap-4">
+                  <span className="text-[var(--ink-secondary)]">Cost</span>
+                  <span className="font-medium text-[var(--ink-primary)]">
+                    ${selectedTask.pendingApproval.estimatedCostUsd.toFixed(2)}{" "}
+                    ($
+                    {(
+                      selectedTask.spentUsd +
+                      selectedTask.pendingApproval.estimatedCostUsd
+                    ).toFixed(2)}{" "}
+                    of ${selectedTask.budgetCapUsd.toFixed(2)} budget)
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-4">
+                  <span className="text-[var(--ink-secondary)]">Safety</span>
+                  <span className="font-medium text-[var(--ink-primary)]">
+                    Keys stay outside computer · 1-click undo
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-4">
+                  <span className="text-[var(--ink-secondary)]">Receipt</span>
+                  <span className="font-medium text-[var(--ink-primary)]">
+                    Archived automatically to Box
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-[10px]">
+                <button
+                  type="button"
+                  onClick={() => onDecideApproval("approve", "web")}
+                  className="cursor-pointer rounded-full bg-[var(--accent-blue)] px-[22px] py-[10px] text-[14px] font-semibold text-white transition-colors hover:bg-[var(--accent-blue-hover)]"
+                >
+                  Approve
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onDecideApproval("reject", "web")}
+                  className="cursor-pointer rounded-full bg-[var(--bg-subtle)] px-[20px] py-[10px] text-[14px] font-medium text-[var(--accent-red)] transition-colors hover:bg-[var(--bg-active-row)]"
+                >
+                  Undo
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onDecideApproval("approve", "voice")}
+                  className="inline-flex cursor-pointer items-center gap-[6px] rounded-full bg-[var(--bg-subtle)] px-[18px] py-[10px] text-[14px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)]"
+                >
+                  <Mic className="size-[15px]" />
+                  Voice
+                </button>
+              </div>
+            </div>
+          ) : selectedTask.status === "completed" ? (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-[20px] border border-[var(--border-card)] bg-[var(--bg-card)] p-[18px]">
+              <div className="flex items-center gap-[10px]">
+                <CheckCircle2 className="size-[19px] text-[var(--accent-green)]" />
+                <div>
+                  <div className="text-[14.5px] font-semibold text-[var(--ink-primary)]">
+                    Published &amp; verified — Proof Receipt archived in Box
+                  </div>
+                  <div className="text-[12.5px] text-[var(--ink-secondary)]">
+                    Total spent ${selectedTask.spentUsd.toFixed(2)} of $
+                    {selectedTask.budgetCapUsd.toFixed(2)} budget cap
+                  </div>
+                </div>
+              </div>
+              <a
+                href={
+                  selectedTask.proofReceipt?.boxUrl ||
+                  "https://app.box.com/s/infinite-task_042-proof"
+                }
+                target="_blank"
+                rel="noreferrer"
+                className="rounded-full bg-[var(--accent-blue)] px-[16px] py-[8px] text-[13px] font-semibold text-white hover:bg-[var(--accent-blue-hover)]"
+              >
+                Open Box Vault
+              </a>
+            </div>
+          ) : null}
+        </div>
+
+        {/* Bottom Pill Composer */}
+        <form
+          onSubmit={handleSubmit}
+          className="shrink-0 px-5 pb-[22px] pt-[6px] lg:px-[44px]"
+        >
+          <div className="flex h-[58px] items-center justify-between gap-3 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-[12px]">
+            <div className="flex min-w-0 flex-1 items-center gap-[12px]">
+              <button
+                type="button"
+                onClick={() =>
+                  setPrompt(
+                    "Compare pricing across our top 12 competitors, write a 1-page summary PDF, and ask me before posting to #launches."
+                  )
+                }
+                title="Insert example goal"
+                className="flex size-[36px] shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)]"
+              >
+                <Plus className="size-[16px]" />
+              </button>
+              <input
+                id="infinite-composer-input"
+                type="text"
+                value={prompt}
+                onChange={(e) => setPrompt(e.target.value)}
+                placeholder="Message Infinite..."
+                className="min-w-0 flex-1 bg-transparent text-[15px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)] focus:outline-none"
+              />
+            </div>
+
+            <div className="flex shrink-0 items-center gap-[8px]">
+              {editingBudget ? (
+                <input
+                  type="number"
+                  min={1}
+                  max={500}
+                  value={budgetCap}
+                  onChange={(e) => setBudgetCap(Number(e.target.value) || 15)}
+                  onBlur={() => setEditingBudget(false)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") setEditingBudget(false);
+                  }}
+                  autoFocus
+                  className="w-[62px] rounded-full border border-[var(--accent-blue)] bg-[var(--bg-card)] px-[10px] py-[5px] text-center text-[12px] font-medium text-[var(--ink-primary)] focus:outline-none"
+                />
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setEditingBudget(true)}
+                  title="Edit hard budget cap"
+                  className="cursor-pointer rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-[11px] py-[6px] text-[12px] font-medium text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
+                >
+                  ${budgetCap}
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={onVoicePrompt}
+                title="Speak your goal (Deepgram)"
+                aria-label="Speak your goal"
+                className={`flex size-[36px] cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] transition-colors ${
+                  voiceListening
+                    ? "bg-[var(--accent-blue)] text-white"
+                    : "bg-[var(--bg-card)] text-[var(--ink-primary)] hover:bg-[var(--bg-active-row)]"
+                }`}
+              >
+                <Mic className="size-[16px]" />
+              </button>
+
+              <button
+                type="submit"
+                disabled={submitting || !prompt.trim()}
+                title="Send goal"
+                aria-label="Send goal"
+                className="flex size-[36px] cursor-pointer items-center justify-center rounded-full bg-[var(--accent-blue)] text-white transition-colors hover:bg-[var(--accent-blue-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <ArrowUp className="size-[17px]" />
+              </button>
+            </div>
+          </div>
+        </form>
+      </section>
+
+      {/* Collapsible 320px Right Inspector */}
+      {showInspector && (
+        <aside
+          aria-label="Workspace inspector"
+          className="hidden h-full w-[320px] shrink-0 flex-col gap-[24px] border-l border-[var(--border-subtle)] bg-[var(--bg-app)] p-[24px] xl:flex"
+        >
+          {/* Budget */}
+          <div className="flex flex-col gap-[10px]">
+            <div className="flex items-center justify-between">
+              <span className="text-[14px] font-semibold text-[var(--ink-primary)]">
+                Budget
+              </span>
+              <span className="text-[13px] font-medium text-[var(--ink-secondary)]">
+                ${selectedTask.spentUsd.toFixed(2)} / $
+                {selectedTask.budgetCapUsd}
+              </span>
+            </div>
+            <div className="h-[6px] w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+              <div
+                className="h-[6px] rounded-full bg-[var(--accent-blue)] transition-all duration-300"
+                style={{ width: `${Math.max(8, budgetPct)}%` }}
+              />
+            </div>
+          </div>
+
+          {/* Progress */}
+          <div className="flex flex-col gap-[12px]">
+            <span className="text-[14px] font-semibold text-[var(--ink-primary)]">
+              Progress
+            </span>
+            {inspectorSteps.map((step) => (
+              <div key={step.label} className="flex items-center gap-[10px]">
+                {step.state === "done" ? (
+                  <CheckCircle2 className="size-[16px] shrink-0 text-[var(--accent-green)]" />
+                ) : step.state === "shield" ? (
+                  <Shield className="size-[16px] shrink-0 text-[var(--accent-blue)]" />
+                ) : (
+                  <Clock className="size-[16px] shrink-0 text-[var(--ink-secondary)]" />
+                )}
+                <span
+                  className={`truncate text-[13.5px] ${
+                    step.state === "shield"
+                      ? "font-semibold text-[var(--ink-primary)]"
+                      : step.state === "clock"
+                        ? "text-[var(--ink-secondary)]"
+                        : "text-[var(--ink-primary)]"
+                  }`}
+                >
+                  {step.label}
+                </span>
+              </div>
+            ))}
+          </div>
+
+          {/* Workspace */}
+          <div className="flex flex-col gap-[8px]">
+            <span className="text-[14px] font-semibold text-[var(--ink-primary)]">
+              Workspace
+            </span>
+            {[
+              ["Computer", "Fly.io Sprite"],
+              ["Restore point", activeSnapshot],
+              ["Proof vault", "Box"],
+              ["Channels", "Telegram & Slack"],
+            ].map(([label, val]) => (
+              <div
+                key={label}
+                className="flex items-center justify-between py-[3px] text-[13px]"
+              >
+                <span className="text-[var(--ink-secondary)]">{label}</span>
+                <span className="font-medium text-[var(--ink-primary)]">
+                  {val}
+                </span>
+              </div>
+            ))}
+          </div>
+
+          {/* Pause Button */}
+          <button
+            type="button"
+            onClick={onPauseTask}
+            className="w-full cursor-pointer rounded-full bg-[var(--bg-subtle)] py-[10px] text-[13.5px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)]"
+          >
+            {selectedTask.status === "stopped"
+              ? "Paused"
+              : isWaiting
+                ? "Pause"
+                : "Pause"}
+          </button>
+        </aside>
+      )}
+    </div>
+  );
+}

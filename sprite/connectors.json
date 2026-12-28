@@ -1,0 +1,32 @@
+{
+  "$schema": "https://fly.io/schemas/sprites-connectors.v1.json",
+  "sprite": "infinite-sprite-01",
+  "egressPolicy": "deny-by-default",
+  "credentialsLocation": "control-plane-only",
+  "connectors": [
+    {
+      "name": "fly-deploy-token",
+      "target": "api.machines.dev",
+      "requiresApproval": true,
+      "autoSnapshotBeforeCall": true
+    },
+    {
+      "name": "box-proof-vault",
+      "target": "upload.box.com",
+      "requiresApproval": false,
+      "scope": "proof-receipts:write"
+    },
+    {
+      "name": "pinecone-memory",
+      "target": "api.pinecone.io",
+      "requiresApproval": false,
+      "scope": "memory:read-write"
+    },
+    {
+      "name": "deepgram-voice",
+      "target": "api.deepgram.com",
+      "requiresApproval": false,
+      "scope": "listen:transcribe"
+    }
+  ]
+}

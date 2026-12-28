@@ -19,6 +19,8 @@ interface MuseDockProps {
   hasPendingApproval: boolean;
   theme: "light" | "dark";
   onToggleTheme: () => void;
+  userInitials?: string;
+  workosLive?: boolean;
 }
 
 export function MuseDock({
@@ -27,6 +29,8 @@ export function MuseDock({
   hasPendingApproval,
   theme,
   onToggleTheme,
+  userInitials,
+  workosLive,
 }: MuseDockProps) {
   const navBtnClass = (active: boolean) =>
     `relative flex size-[44px] cursor-pointer items-center justify-center rounded-[14px] transition-colors ${
@@ -119,12 +123,28 @@ export function MuseDock({
         <button
           type="button"
           onClick={() => onSelectScreen("settings")}
-          title="Settings"
+          title={
+            workosLive
+              ? "Settings · WorkOS Verified"
+              : "Settings & Permissions"
+          }
           aria-label="Settings"
           aria-current={activeScreen === "settings" ? "page" : undefined}
           className={navBtnClass(activeScreen === "settings")}
         >
-          <Settings className="size-[19px]" strokeWidth={1.8} />
+          {userInitials ? (
+            <span className="text-[12px] font-semibold tracking-tight">
+              {userInitials}
+            </span>
+          ) : (
+            <Settings className="size-[19px]" strokeWidth={1.8} />
+          )}
+          {workosLive && (
+            <span
+              className="absolute right-[7px] top-[8px] size-[7px] rounded-full bg-[var(--accent-green)]"
+              aria-label="Signed in with WorkOS"
+            />
+          )}
         </button>
       </div>
     </aside>

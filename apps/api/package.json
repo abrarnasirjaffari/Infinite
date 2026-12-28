@@ -5,11 +5,20 @@
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "build": "tsc --noEmit",
-    "start": "tsx src/index.ts"
+    "start": "tsx src/index.ts",
+    "sprite:provision": "tsx src/sprites/provision-cli.ts provision",
+    "sprite:status": "tsx src/sprites/provision-cli.ts status",
+    "sprite:test-checkpoint": "tsx src/sprites/provision-cli.ts test-checkpoint",
+    "sprite:sync-connectors": "tsx src/sprites/provision-cli.ts sync-connectors",
+    "sprite:verify-connectors": "tsx src/sprites/provision-cli.ts verify-connectors",
+    "auth:verify-workos": "tsx src/auth/verify-workos-cli.ts"
   },
   "dependencies": {
+    "@fly/sprites": "^0.3.0",
     "@infinite/shared": "workspace:*",
+    "@workos-inc/node": "^12.6.0",
     "cors": "^2.8.5",
+    "dotenv": "^18.0.10",
     "express": "^4.21.2",
     "ws": "^8.18.0"
   },

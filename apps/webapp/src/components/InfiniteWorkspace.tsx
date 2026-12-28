@@ -1,16 +1,37 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import type { AgentProfile, AgentTask, ApprovalRequest } from "@infinite/shared";
+import type {
+  AgentIdentityId,
+  AgentProfile,
+  AgentTask,
+  ApprovalRequest,
+  DedicatedAgentIdentity,
+  PermissionMode,
+  SpriteCheckpointTestResult,
+  SpriteStatusInfo,
+  WorkOSAuthSession,
+} from "@infinite/shared";
 import { X } from "lucide-react";
 import {
   API_URL,
+  createSpriteCheckpoint,
   createTask,
   decideApproval,
+  fetchAgentIdentity,
+  fetchAuthSession,
   fetchProfile,
+  fetchSpriteStatus,
   fetchTasks,
+  getWorkOSLoginUrl,
   hardStopTask,
+  logoutWorkOSSession,
   restoreCheckpoint,
+  revokeAgentIdentity,
+  syncSpriteConnectors,
+  testSpriteCheckpointRestore,
+  updateAgentIdentity,
+  updateScopedPermission,
 } from "@/lib/api";
 import {
   FALLBACK_APPROVAL_HISTORY,
@@ -31,6 +52,14 @@ export function InfiniteWorkspace() {
   const [theme, setTheme] = useState<"light" | "dark">("light");
   const [tasks, setTasks] = useState<AgentTask[]>(FALLBACK_TASKS);
   const [profile, setProfile] = useState<AgentProfile>(FALLBACK_PROFILE);
+  const [spriteStatus, setSpriteStatus] = useState<SpriteStatusInfo | null>(
+    null
+  );
+  const [authSession, setAuthSession] = useState<WorkOSAuthSession | null>(
+    null
+  );
+  const [agentIdentity, setAgentIdentity] =
+    useState<DedicatedAgentIdentity | null>(null);
   const [selectedId, setSelectedId] = useState<string>(FALLBACK_TASKS[0].id);
   const [apiConnected, setApiConnected] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -62,9 +91,18 @@ export function InfiniteWorkspace() {
 
     async function loadFromApi() {
       try {
-        const [loadedTasks, loadedProfile] = await Promise.all([
+        const [
+          loadedTasks,
+          loadedProfile,
+          loadedSprite,
+          loadedAuth,
+          loadedIdentity,
+        ] = await Promise.all([
           fetchTasks(),
           fetchProfile(),
+          fetchSpriteStatus().catch(() => null),
+          fetchAuthSession().catch(() => null),
+          fetchAgentIdentity().catch(() => null),
         ]);
         if (!active) return;
         if (loadedTasks.length > 0) {
@@ -72,6 +110,9 @@ export function InfiniteWorkspace() {
           setSelectedId(loadedTasks[0].id);
         }
         setProfile(loadedProfile);
+        if (loadedSprite) setSpriteStatus(loadedSprite);
+        if (loadedAuth) setAuthSession(loadedAuth);
+        if (loadedIdentity) setAgentIdentity(loadedIdentity);
         setApiConnected(true);
       } catch {
         // Stay cleanly on seeded Figma workspace state if API isn't running yet
@@ -97,6 +138,12 @@ export function InfiniteWorkspace() {
                 ? prev.map((t) => (t.id === incoming.id ? incoming : t))
                 : [incoming, ...prev];
             });
+          } else if (msg.event === "auth:permissions") {
+            setAuthSession((prev) =>
+              prev ? { ...prev, permissions: msg.payload } : prev
+            );
+          } else if (msg.event === "agent:identity") {
+            setAgentIdentity(msg.payload);
           }
         } catch {
           // ignore malformed messages
@@ -248,6 +295,156 @@ export function InfiniteWorkspace() {
     );
   }
 
+  async function handleSaveCheckpoint() {
+    if (apiConnected) {
+      try {
+        const ckpt = await createSpriteCheckpoint(
+          `Manual checkpoint for "${selectedTask.title}"`,
+          selectedTask.id
+        );
+        const refreshed = await fetchSpriteStatus().catch(() => null);
+        if (refreshed) setSpriteStatus(refreshed);
+        showToast(`Saved Fly.io Sprite checkpoint ${ckpt.id}.`);
+        return;
+      } catch {
+        // fallback locally
+      }
+    }
+    const id = `ckpt_${Date.now().toString().slice(-4)}`;
+    setTasks((prev) =>
+      prev.map((t) =>
+        t.id === selectedTask.id
+          ? {
+              ...t,
+              activeCheckpointId: id,
+              checkpoints: [
+                {
+                  id,
+                  label: `Snapshot ${id}`,
+                  note: "Manual restore point",
+                  createdAt: "Just now",
+                  canRestore: true,
+                },
+                ...t.checkpoints,
+              ],
+            }
+          : t
+      )
+    );
+    showToast(`Saved restore point ${id}.`);
+  }
+
+  async function handleSyncConnectors() {
+    if (!apiConnected) {
+      showToast("Start the Control Plane API (pnpm dev:api) to sync Connectors.");
+      return;
+    }
+    try {
+      const res = await syncSpriteConnectors();
+      const refreshed = await fetchSpriteStatus().catch(() => null);
+      if (refreshed) setSpriteStatus(refreshed);
+      showToast(
+        res.mode === "live"
+          ? `Synced ${res.synced.length} Fly.io Sprites Connectors.`
+          : "Add SPRITES_TOKEN in .env to sync live Connectors."
+      );
+    } catch {
+      showToast("Failed to sync Fly.io Sprites Connectors.");
+    }
+  }
+
+  async function handleTestCheckpointRestore(): Promise<SpriteCheckpointTestResult | null> {
+    if (!apiConnected) {
+      showToast("Start the Control Plane API (pnpm dev:api) to run live tests.");
+      return null;
+    }
+    try {
+      const result = await testSpriteCheckpointRestore();
+      const refreshed = await fetchSpriteStatus().catch(() => null);
+      if (refreshed) setSpriteStatus(refreshed);
+      showToast(
+        result.passed
+          ? `Native Checkpoint & Restore verified (${result.checkpointId})!`
+          : result.error || "Checkpoint test needs SPRITES_TOKEN in .env."
+      );
+      return result;
+    } catch {
+      showToast("Checkpoint & Restore test failed.");
+      return null;
+    }
+  }
+
+  async function handleWorkOSLogin() {
+    try {
+      const url = await getWorkOSLoginUrl(window.location.origin);
+      window.location.href = url;
+    } catch (err) {
+      showToast(
+        err instanceof Error
+          ? err.message
+          : "Add WORKOS_API_KEY & WORKOS_CLIENT_ID in .env to enable live WorkOS AuthKit."
+      );
+    }
+  }
+
+  async function handleWorkOSLogout() {
+    try {
+      await logoutWorkOSSession();
+      const refreshed = await fetchAuthSession().catch(() => null);
+      if (refreshed) setAuthSession(refreshed);
+      showToast("Signed out of WorkOS session.");
+    } catch {
+      showToast("Failed to sign out.");
+    }
+  }
+
+  async function handleChangePermission(
+    permissionId: string,
+    mode: PermissionMode
+  ) {
+    try {
+      const permissions = await updateScopedPermission(permissionId, mode);
+      setAuthSession((prev) => (prev ? { ...prev, permissions } : prev));
+      showToast(`Permission updated to "${mode.replace("_", " ")}".`);
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Failed to update permission."
+      );
+    }
+  }
+
+  async function handleUpdateAgentIdentity(
+    id: AgentIdentityId,
+    patch: {
+      handle?: string;
+      mode?: PermissionMode;
+      status?: "connected" | "paused" | "setup_required";
+      filterOtpEmails?: boolean;
+    }
+  ) {
+    try {
+      const identity = await updateAgentIdentity(id, patch);
+      setAgentIdentity(identity);
+      showToast("Dedicated Agent Identity updated.");
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Failed to update agent identity."
+      );
+    }
+  }
+
+  async function handleRevokeAgentIdentity(id: AgentIdentityId) {
+    try {
+      const identity = await revokeAgentIdentity(id);
+      setAgentIdentity(identity);
+      showToast("Agent identity paused & revoked in 1 click.");
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Failed to revoke agent identity."
+      );
+    }
+  }
+
   async function handleRestoreCheckpoint(checkpointId: string) {
     if (apiConnected) {
       try {
@@ -328,6 +525,15 @@ export function InfiniteWorkspace() {
         onToggleTheme={() =>
           setTheme((prev) => (prev === "light" ? "dark" : "light"))
         }
+        userInitials={
+          authSession?.user
+            ? `${authSession.user.firstName?.[0] || ""}${authSession.user.lastName?.[0] || ""}`.toUpperCase() ||
+              undefined
+            : undefined
+        }
+        workosLive={Boolean(
+          authSession?.mode === "workos_live" && authSession?.authenticated
+        )}
       />
 
       <main className="flex h-full min-w-0 flex-1 overflow-hidden">
@@ -350,6 +556,7 @@ export function InfiniteWorkspace() {
         {activeScreen === "goals" && (
           <GoalsView
             task={selectedTask}
+            spriteStatus={spriteStatus}
             onOpenChat={() => setActiveScreen("chat")}
             onNewGoal={() => {
               setActiveScreen("chat");
@@ -357,6 +564,7 @@ export function InfiniteWorkspace() {
                 document.getElementById("infinite-composer-input")?.focus();
               }, 80);
             }}
+            onSaveCheckpoint={handleSaveCheckpoint}
             onRestoreCheckpoint={handleRestoreCheckpoint}
           />
         )}
@@ -376,6 +584,9 @@ export function InfiniteWorkspace() {
         {activeScreen === "settings" && (
           <SettingsView
             profile={profile}
+            spriteStatus={spriteStatus}
+            authSession={authSession}
+            agentIdentity={agentIdentity}
             theme={theme}
             onToggleTheme={() =>
               setTheme((prev) => (prev === "light" ? "dark" : "light"))
@@ -384,6 +595,13 @@ export function InfiniteWorkspace() {
               setProfile(next);
               showToast("Agent profile updated.");
             }}
+            onSyncConnectors={handleSyncConnectors}
+            onTestCheckpointRestore={handleTestCheckpointRestore}
+            onWorkOSLogin={handleWorkOSLogin}
+            onWorkOSLogout={handleWorkOSLogout}
+            onChangePermission={handleChangePermission}
+            onUpdateAgentIdentity={handleUpdateAgentIdentity}
+            onRevokeAgentIdentity={handleRevokeAgentIdentity}
           />
         )}
       </main>

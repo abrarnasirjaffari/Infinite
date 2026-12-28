@@ -10,12 +10,21 @@ importers:
 
   apps/api:
     dependencies:
+      '@fly/sprites':
+        specifier: ^0.3.0
+        version: 0.3.0
       '@infinite/shared':
         specifier: workspace:*
         version: link:../../packages/shared
+      '@workos-inc/node':
+        specifier: ^12.6.0
+        version: 12.6.0
       cors:
         specifier: ^2.8.5
         version: 2.8.6
+      dotenv:
+        specifier: ^18.0.10
+        version: 18.0.10
       express:
         specifier: ^4.21.2
         version: 4.22.3
@@ -41,6 +50,8 @@ importers:
       typescript:
         specifier: ^5.7.2
         version: 5.9.3
+
+  apps/desktop: {}
 
   apps/webapp:
     dependencies:
@@ -283,6 +294,12 @@ packages:
     engines: {node: '>=18'}
     cpu: [x64]
     os: [win32]
+
+  '@fly/sprites@0.3.0':
+    resolution: {integrity: sha512-FNfOTjAvlR546J2kLMIjXPcad230J0ErfKYX7Lc/1sJ8DHtkKExu/k6HZYHGu0t4YT8s1gHwMkBZfdv7ppfULA==}
+    engines: {node: '>=24.0.0'}
+    bundledDependencies:
+      - '@fly/client-signals'
 
   '@img/colour@1.1.0':
     resolution: {integrity: sha512-Td76q7j57o/tLVdgS746cYARfSyxk8iEfRxewL9h4OMzYhbW4TAcppl0mT4eyqXddh6L/jwoM75mo7ixa/pCeQ==}
@@ -631,6 +648,10 @@ packages:
   '@types/ws@8.18.2':
     resolution: {integrity: sha512-67MQl+fpWKVTT1NYdnmo3U4sc/xPo/zQBncVnI74qmQa0z/b+1g6iYqNmGCPbxO+zz2aklb08a0oHfegiVd0/w==}
 
+  '@workos-inc/node@12.6.0':
+    resolution: {integrity: sha512-XlNmNTa9B771FEw50KVO+Tc+ZL3u+v7qOLF28VbBpakNAYHW75ACKspMaQ0z1qlJ2sxIec4YwCUMJ+Cge3cEJg==}
+    engines: {node: '>=22.11.0'}
+
   accepts@1.3.9:
     resolution: {integrity: sha512-rE953YTErUDjIGLSJLf0OXT8AsdAFY8mI6ghNtJxWLNz5LqNYWCIJ8QfIZlDQI+QtmVUOGB59UrxMVdZ1Kni9Q==}
     engines: {node: '>= 0.6'}
@@ -701,6 +722,11 @@ packages:
   detect-libc@2.1.2:
     resolution: {integrity: sha512-Btj2BOOO83o3WyH59e8MgXsxEQVcarkUOpEYrubB0urwnN10yQ364rsiByU11nZlqWYZm05i/of7io4mzihBtQ==}
     engines: {node: '>=8'}
+
+  dotenv@18.0.10:
+    resolution: {integrity: sha512-89FAA1xchzK2mxVWdr5F/0rldwiueXs6zJM86rO66EzekR1iBdiXRthyG+m5GvkJaFH3C2LESzamTkgndmLT2A==}
+    engines: {node: '>=12'}
+    hasBin: true
 
   dunder-proto@1.0.1:
     resolution: {integrity: sha512-KIN/nDJBQRcXw0MLVhZE9iQHmG68qAVIBg9CqmUYjmQIhgij9U5MFvrqkUL5FbtyyzZuOeOt0zdeRe4UY7ct+A==}
@@ -1217,6 +1243,8 @@ snapshots:
   '@esbuild/win32-x64@0.28.2':
     optional: true
 
+  '@fly/sprites@0.3.0': {}
+
   '@img/colour@1.1.0':
     optional: true
 
@@ -1499,6 +1527,8 @@ snapshots:
     dependencies:
       '@types/node': 22.20.8
 
+  '@workos-inc/node@12.6.0': {}
+
   accepts@1.3.9:
     dependencies:
       mime-types: 2.1.35
@@ -1565,6 +1595,8 @@ snapshots:
   destroy@1.2.0: {}
 
   detect-libc@2.1.2: {}
+
+  dotenv@18.0.10: {}
 
   dunder-proto@1.0.1:
     dependencies:

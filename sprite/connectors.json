@@ -1,32 +1,120 @@
 {
   "$schema": "https://fly.io/schemas/sprites-connectors.v1.json",
   "sprite": "infinite-sprite-01",
+  "apiVersion": "2026-12-01",
+  "labels": ["infinite", "agent"],
   "egressPolicy": "deny-by-default",
-  "credentialsLocation": "control-plane-only",
+  "credentialsLocation": "fly-org-connectors-only",
+  "gatewayBaseUrl": {
+    "sprites_2": "http://sprite.internal/v1/gateway",
+    "sprites_1": "https://api.sprites.dev/v1/gateway"
+  },
+  "networkPolicy": {
+    "rules": [
+      { "include": "package-registries" },
+      { "include": "os-packages" },
+      { "include": "source-hosting" },
+      { "domain": "api.sprites.dev", "action": "allow" }
+    ]
+  },
+  "forbiddenSpriteEnvVars": [
+    "SPRITES_TOKEN",
+    "FLY_API_TOKEN",
+    "GEMINI_API_KEY",
+    "WORKOS_API_KEY",
+    "BOX_ACCESS_TOKEN",
+    "PINECONE_API_KEY",
+    "DEEPGRAM_API_KEY",
+    "TELEGRAM_BOT_TOKEN",
+    "SLACK_BOT_TOKEN"
+  ],
   "connectors": [
     {
-      "name": "fly-deploy-token",
-      "target": "api.machines.dev",
+      "name": "infinite-fly-deploy",
+      "displayName": "Fly.io Deploy",
+      "provider": "custom_api",
+      "baseApiUrl": "https://api.machines.dev",
+      "authMethod": "header",
+      "authHeaderPrefix": "FlyV1",
+      "envVar": "FLY_API_TOKEN",
+      "testPath": "/v1/apps",
+      "scope": "Production deploy (Approval Firewall gated)",
       "requiresApproval": true,
-      "autoSnapshotBeforeCall": true
+      "autoSnapshotBeforeCall": true,
+      "accessPolicy": {
+        "sprite_labels": ["infinite"],
+        "allowed_endpoints": ["/v1/apps", "/v1/apps/*"],
+        "blocked_endpoints": ["/v1/apps/*/destroy"]
+      }
     },
     {
-      "name": "box-proof-vault",
-      "target": "upload.box.com",
+      "name": "infinite-gemini-brain",
+      "displayName": "Google Gemini Brain",
+      "provider": "custom_api",
+      "baseApiUrl": "https://generativelanguage.googleapis.com",
+      "authMethod": "custom_header",
+      "authCustomHeaderName": "x-goog-api-key",
+      "envVar": "GEMINI_API_KEY",
+      "testPath": "/v1beta/models",
+      "scope": "PM Brain planner & Quality Gate",
       "requiresApproval": false,
-      "scope": "proof-receipts:write"
+      "autoSnapshotBeforeCall": false,
+      "accessPolicy": {
+        "sprite_labels": ["infinite"],
+        "allowed_endpoints": ["/v1beta/models", "/v1beta/models/*"]
+      }
     },
     {
-      "name": "pinecone-memory",
-      "target": "api.pinecone.io",
+      "name": "infinite-box-proof",
+      "displayName": "Box Proof Vault",
+      "provider": "custom_api",
+      "baseApiUrl": "https://api.box.com",
+      "authMethod": "header",
+      "authHeaderPrefix": "Bearer",
+      "envVar": "BOX_ACCESS_TOKEN",
+      "testPath": "/2.0/users/me",
+      "scope": "Archive receipts, screenshots & audit logs",
       "requiresApproval": false,
-      "scope": "memory:read-write"
+      "autoSnapshotBeforeCall": false,
+      "accessPolicy": {
+        "sprite_labels": ["infinite"],
+        "allowed_endpoints": ["/2.0/folders", "/2.0/folders/*", "/2.0/files", "/2.0/files/*"],
+        "blocked_endpoints": ["/2.0/users/*", "/2.0/enterprise/*"]
+      }
     },
     {
-      "name": "deepgram-voice",
-      "target": "api.deepgram.com",
+      "name": "infinite-pinecone-memory",
+      "displayName": "Pinecone Memory",
+      "provider": "custom_api",
+      "baseApiUrl": "https://api.pinecone.io",
+      "authMethod": "custom_header",
+      "authCustomHeaderName": "Api-Key",
+      "envVar": "PINECONE_API_KEY",
+      "testPath": "/indexes",
+      "scope": "48h task recall & bug-fix lessons",
       "requiresApproval": false,
-      "scope": "listen:transcribe"
+      "autoSnapshotBeforeCall": false,
+      "accessPolicy": {
+        "sprite_labels": ["infinite"],
+        "allowed_endpoints": ["/indexes", "/indexes/*", "/vectors/*"]
+      }
+    },
+    {
+      "name": "infinite-deepgram-voice",
+      "displayName": "Deepgram Voice",
+      "provider": "custom_api",
+      "baseApiUrl": "https://api.deepgram.com",
+      "authMethod": "header",
+      "authHeaderPrefix": "Token",
+      "envVar": "DEEPGRAM_API_KEY",
+      "testPath": "/v1/projects",
+      "scope": "Voice instructions & approval transcription",
+      "requiresApproval": false,
+      "autoSnapshotBeforeCall": false,
+      "accessPolicy": {
+        "sprite_labels": ["infinite"],
+        "allowed_endpoints": ["/v1/listen", "/v1/listen/*", "/v1/projects"]
+      }
     }
   ]
 }

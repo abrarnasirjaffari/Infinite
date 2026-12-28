@@ -1,19 +1,23 @@
 "use client";
 
-import type { AgentTask } from "@infinite/shared";
+import type { AgentTask, SpriteStatusInfo } from "@infinite/shared";
 import { CheckCircle2, Clock, Plus, Shield } from "lucide-react";
 
 interface GoalsViewProps {
   task: AgentTask;
+  spriteStatus: SpriteStatusInfo | null;
   onOpenChat: () => void;
   onNewGoal: () => void;
+  onSaveCheckpoint: () => Promise<void>;
   onRestoreCheckpoint: (checkpointId: string) => Promise<void>;
 }
 
 export function GoalsView({
   task,
+  spriteStatus,
   onOpenChat,
   onNewGoal,
+  onSaveCheckpoint,
   onRestoreCheckpoint,
 }: GoalsViewProps) {
   const doneCount = task.checklist.filter((c) => c.status === "done").length;
@@ -127,15 +131,39 @@ export function GoalsView({
         {/* Right 380px Undo Points + Active Team */}
         <div className="flex w-full shrink-0 flex-col gap-[24px] lg:w-[380px]">
           <div className="flex flex-col gap-[14px] rounded-[20px] bg-[var(--bg-subtle)] p-[22px]">
-            <h3 className="text-[15.5px] font-semibold text-[var(--ink-primary)]">
-              Undo points (48h resilient)
-            </h3>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <h3 className="text-[15.5px] font-semibold text-[var(--ink-primary)]">
+                  Undo points (48h resilient)
+                </h3>
+                {spriteStatus?.mode === "live" && (
+                  <span className="rounded-full bg-[var(--accent-green)]/15 px-2 py-0.5 text-[11px] font-semibold text-[var(--accent-green)]">
+                    Live Sprite
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={onSaveCheckpoint}
+                className="shrink-0 cursor-pointer rounded-full bg-[var(--bg-card)] px-[11px] py-[5px] text-[11.5px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)]"
+              >
+                + Checkpoint
+              </button>
+            </div>
             <p className="text-[13px] leading-[1.48] text-[var(--ink-secondary)]">
-              Every step saves a restore point on your Fly.io Sprite so crashes
-              auto-resume and mistakes undo in one click.
+              Every step saves a restore point on{" "}
+              <span className="font-medium text-[var(--ink-primary)]">
+                {spriteStatus?.spriteName || task.spriteName}
+              </span>{" "}
+              so crashes auto-resume and mistakes undo in one click.
             </p>
 
-            {task.checkpoints.slice(0, 3).map((ckpt) => (
+            {(spriteStatus?.mode === "live" && spriteStatus.checkpoints.length > 0
+              ? spriteStatus.checkpoints
+              : task.checkpoints
+            )
+              .slice(0, 4)
+              .map((ckpt) => (
               <div
                 key={ckpt.id}
                 className="flex items-center justify-between gap-3 rounded-[12px] bg-[var(--bg-card)] p-[12px]"

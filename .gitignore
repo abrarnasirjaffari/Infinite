@@ -4,9 +4,12 @@ dist/
 build/
 out/
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
+*.pem
+*.key
 *.log
+.infinite/
 .DS_Store
 Thumbs.db
 .turbo/

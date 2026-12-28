@@ -1,17 +1,165 @@
-import type { AgentProfile, AgentTask } from "@infinite/shared";
+import type {
+  AgentIdentityId,
+  AgentProfile,
+  AgentTask,
+  DedicatedAgentIdentity,
+  PermissionMode,
+  ScopedPermissionRule,
+  SpriteCheckpoint,
+  SpriteCheckpointTestResult,
+  SpriteStatusInfo,
+  WorkOSAuthSession,
+} from "@infinite/shared";
 
 export const API_URL =
   process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000";
 
+export async function fetchSpriteStatus(): Promise<SpriteStatusInfo> {
+  const res = await fetch(`${API_URL}/api/sprite/status`, {
+    cache: "no-store",
+    credentials: "include",
+  });
+  if (!res.ok) throw new Error("Failed to load Fly.io Sprite status");
+  return res.json();
+}
+
+export async function createSpriteCheckpoint(
+  comment: string,
+  taskId?: string
+): Promise<SpriteCheckpoint> {
+  const res = await fetch(`${API_URL}/api/sprite/checkpoints`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify({ comment, taskId }),
+  });
+  if (!res.ok) throw new Error("Failed to create Sprite checkpoint");
+  const data = await res.json();
+  return data.checkpoint;
+}
+
+export async function testSpriteCheckpointRestore(): Promise<SpriteCheckpointTestResult> {
+  const res = await fetch(`${API_URL}/api/sprite/test-checkpoint`, {
+    method: "POST",
+    credentials: "include",
+  });
+  return res.json();
+}
+
+export async function syncSpriteConnectors(): Promise<{
+  mode: "live" | "local_fallback";
+  synced: string[];
+  skippedMissingEnv: string[];
+}> {
+  const res = await fetch(`${API_URL}/api/sprite/connectors/sync`, {
+    method: "POST",
+    credentials: "include",
+  });
+  if (!res.ok) throw new Error("Failed to sync Sprites Connectors");
+  return res.json();
+}
+
+export async function fetchAuthSession(): Promise<WorkOSAuthSession> {
+  const res = await fetch(`${API_URL}/api/auth/session`, {
+    cache: "no-store",
+    credentials: "include",
+  });
+  if (!res.ok) throw new Error("Failed to load WorkOS session");
+  return res.json();
+}
+
+export async function getWorkOSLoginUrl(returnTo?: string): Promise<string> {
+  const qs = new URLSearchParams({ format: "json" });
+  if (returnTo) qs.set("returnTo", returnTo);
+  const res = await fetch(`${API_URL}/api/auth/login?${qs.toString()}`, {
+    cache: "no-store",
+    credentials: "include",
+  });
+  const data = await res.json();
+  if (!res.ok || !data.url) {
+    throw new Error(data.error || "WorkOS AuthKit is not configured yet.");
+  }
+  return data.url;
+}
+
+export async function logoutWorkOSSession(): Promise<void> {
+  await fetch(`${API_URL}/api/auth/logout`, {
+    method: "POST",
+    credentials: "include",
+  });
+}
+
+export async function updateScopedPermission(
+  permissionId: string,
+  mode: PermissionMode
+): Promise<ScopedPermissionRule[]> {
+  const res = await fetch(`${API_URL}/api/auth/permissions/${permissionId}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify({ mode }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Failed to update permission");
+  return data.permissions;
+}
+
+export async function fetchAgentIdentity(): Promise<DedicatedAgentIdentity> {
+  const res = await fetch(`${API_URL}/api/agent-identity`, {
+    cache: "no-store",
+    credentials: "include",
+  });
+  if (!res.ok) throw new Error("Failed to load Dedicated Agent Identity");
+  return res.json();
+}
+
+export async function updateAgentIdentity(
+  id: AgentIdentityId,
+  patch: {
+    handle?: string;
+    mode?: PermissionMode;
+    status?: "connected" | "paused" | "setup_required";
+    filterOtpEmails?: boolean;
+  }
+): Promise<DedicatedAgentIdentity> {
+  const res = await fetch(`${API_URL}/api/agent-identity/${id}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify(patch),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Failed to update agent identity");
+  return data.identity;
+}
+
+export async function revokeAgentIdentity(
+  id: AgentIdentityId
+): Promise<DedicatedAgentIdentity> {
+  const res = await fetch(`${API_URL}/api/agent-identity/${id}/revoke`, {
+    method: "POST",
+    credentials: "include",
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Failed to revoke agent identity");
+  return data.identity;
+}
+
 export async function fetchTasks(): Promise<AgentTask[]> {
-  const res = await fetch(`${API_URL}/api/tasks`, { cache: "no-store" });
+  const res = await fetch(`${API_URL}/api/tasks`, {
+    cache: "no-store",
+    credentials: "include",
+  });
   if (!res.ok) throw new Error("Failed to load tasks");
   const data = await res.json();
   return data.tasks;
 }
 
 export async function fetchProfile(): Promise<AgentProfile> {
-  const res = await fetch(`${API_URL}/api/profile`, { cache: "no-store" });
+  const res = await fetch(`${API_URL}/api/profile`, {
+    cache: "no-store",
+    credentials: "include",
+  });
   if (!res.ok) throw new Error("Failed to load profile");
   return res.json();
 }
@@ -23,6 +171,7 @@ export async function createTask(
   const res = await fetch(`${API_URL}/api/tasks`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
+    credentials: "include",
     body: JSON.stringify({ instruction, budgetCapUsd }),
   });
   if (!res.ok) throw new Error("Failed to start task");
@@ -38,6 +187,7 @@ export async function decideApproval(
   const res = await fetch(`${API_URL}/api/tasks/${taskId}/approval`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
+    credentials: "include",
     body: JSON.stringify({ decision, via }),
   });
   if (!res.ok) throw new Error("Failed to submit approval");
@@ -52,6 +202,7 @@ export async function restoreCheckpoint(
   const res = await fetch(`${API_URL}/api/tasks/${taskId}/restore`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
+    credentials: "include",
     body: JSON.stringify({ checkpointId }),
   });
   if (!res.ok) throw new Error("Failed to restore snapshot");
@@ -62,6 +213,7 @@ export async function restoreCheckpoint(
 export async function hardStopTask(taskId: string): Promise<AgentTask> {
   const res = await fetch(`${API_URL}/api/tasks/${taskId}/stop`, {
     method: "POST",
+    credentials: "include",
   });
   if (!res.ok) throw new Error("Failed to stop task");
   const data = await res.json();

@@ -7,6 +7,12 @@
     "dev:website": "pnpm --filter @infinite/website dev",
     "dev:webapp": "pnpm --filter @infinite/webapp dev",
     "dev:api": "pnpm --filter @infinite/api dev",
+    "sprite:provision": "pnpm --filter @infinite/api sprite:provision",
+    "sprite:status": "pnpm --filter @infinite/api sprite:status",
+    "sprite:test-checkpoint": "pnpm --filter @infinite/api sprite:test-checkpoint",
+    "sprite:sync-connectors": "pnpm --filter @infinite/api sprite:sync-connectors",
+    "sprite:verify-connectors": "pnpm --filter @infinite/api sprite:verify-connectors",
+    "auth:verify-workos": "pnpm --filter @infinite/api auth:verify-workos",
     "build": "pnpm --filter @infinite/shared build && pnpm --filter @infinite/api build && pnpm --filter @infinite/webapp build && pnpm --filter @infinite/website build"
   }
 }

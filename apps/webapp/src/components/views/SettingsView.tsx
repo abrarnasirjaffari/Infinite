@@ -1,26 +1,78 @@
 "use client";
 
 import { useState } from "react";
-import type { AgentProfile } from "@infinite/shared";
+import type {
+  AgentIdentityId,
+  AgentProfile,
+  DedicatedAgentIdentity,
+  PermissionMode,
+  SpriteCheckpointTestResult,
+  SpriteStatusInfo,
+  WorkOSAuthSession,
+} from "@infinite/shared";
 import { AppLogoOrb } from "../AppLogoOrb";
 
 interface SettingsViewProps {
   profile: AgentProfile;
+  spriteStatus: SpriteStatusInfo | null;
+  authSession: WorkOSAuthSession | null;
+  agentIdentity: DedicatedAgentIdentity | null;
   theme: "light" | "dark";
   onToggleTheme: () => void;
   onUpdateProfile: (next: AgentProfile) => void;
+  onSyncConnectors: () => Promise<void>;
+  onTestCheckpointRestore: () => Promise<SpriteCheckpointTestResult | null>;
+  onWorkOSLogin: () => Promise<void>;
+  onWorkOSLogout: () => Promise<void>;
+  onChangePermission: (
+    permissionId: string,
+    mode: PermissionMode
+  ) => Promise<void>;
+  onUpdateAgentIdentity: (
+    id: AgentIdentityId,
+    patch: {
+      handle?: string;
+      mode?: PermissionMode;
+      status?: "connected" | "paused" | "setup_required";
+      filterOtpEmails?: boolean;
+    }
+  ) => Promise<void>;
+  onRevokeAgentIdentity: (id: AgentIdentityId) => Promise<void>;
 }
+
+const MODE_LABELS: Array<{ value: PermissionMode; label: string }> = [
+  { value: "allowed", label: "Allowed" },
+  { value: "ask_first", label: "Ask first" },
+  { value: "off", label: "Off" },
+];
 
 export function SettingsView({
   profile,
+  spriteStatus,
+  authSession,
+  agentIdentity,
   theme,
   onToggleTheme,
   onUpdateProfile,
+  onSyncConnectors,
+  onTestCheckpointRestore,
+  onWorkOSLogin,
+  onWorkOSLogout,
+  onChangePermission,
+  onUpdateAgentIdentity,
+  onRevokeAgentIdentity,
 }: SettingsViewProps) {
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(profile.name);
   const [email, setEmail] = useState(profile.email);
   const [domain, setDomain] = useState(profile.domain);
+  const [syncing, setSyncing] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] =
+    useState<SpriteCheckpointTestResult | null>(null);
+  const [editingIdentityId, setEditingIdentityId] =
+    useState<AgentIdentityId | null>(null);
+  const [identityDraftHandle, setIdentityDraftHandle] = useState("");
 
   const [channels, setChannels] = useState([
     {
@@ -49,7 +101,7 @@ export function SettingsView({
     },
   ]);
 
-  const connectors = [
+  const fallbackConnectors = [
     {
       name: "Fly.io Deploy",
       status: "Requires approval",
@@ -89,6 +141,9 @@ export function SettingsView({
     setEditing(false);
   }
 
+  const signedInUser = authSession?.user;
+  const workosLive = authSession?.mode === "workos_live";
+
   return (
     <div className="flex h-full min-w-0 flex-1 flex-col gap-[28px] overflow-y-auto bg-[var(--bg-app)] px-6 py-8 lg:px-[120px] lg:py-[44px]">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -105,29 +160,65 @@ export function SettingsView({
         </button>
       </div>
 
-      {/* Profile Card */}
+      {/* WorkOS Identity & Profile Card */}
       <div className="flex flex-col gap-4 rounded-[22px] border border-[var(--border-card)] bg-[var(--bg-card)] p-[22px]">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-[16px]">
             <AppLogoOrb size={52} />
             <div className="flex flex-col gap-[3px]">
-              <span className="text-[18px] font-semibold text-[var(--ink-primary)]">
-                {profile.name}
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[18px] font-semibold text-[var(--ink-primary)]">
+                  {signedInUser
+                    ? `${signedInUser.firstName}${signedInUser.lastName ? " " + signedInUser.lastName : ""}`
+                    : profile.name}
+                </span>
+                <span
+                  className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                    workosLive && authSession?.authenticated
+                      ? "bg-[var(--accent-green)]/15 text-[var(--accent-green)]"
+                      : "bg-[var(--bg-subtle)] text-[var(--ink-secondary)]"
+                  }`}
+                >
+                  {workosLive && authSession?.authenticated
+                    ? `WorkOS · ${signedInUser?.role || "owner"}`
+                    : workosLive
+                      ? "WorkOS Sign-in Required"
+                      : "WorkOS AuthKit Ready"}
+                </span>
+              </div>
               <span className="text-[13.5px] text-[var(--ink-secondary)]">
-                {profile.email} · {profile.domain} · Signed in via{" "}
-                {profile.authProvider}
+                {signedInUser?.email || profile.email} · {profile.domain} ·
+                Scoped identity via WorkOS
               </span>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setEditing((v) => !v)}
-            className="cursor-pointer rounded-full bg-[var(--bg-subtle)] px-[16px] py-[9px] text-[13px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)]"
-          >
-            {editing ? "Cancel" : "Edit profile"}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {workosLive && authSession?.authenticated ? (
+              <button
+                type="button"
+                onClick={onWorkOSLogout}
+                className="cursor-pointer rounded-full bg-[var(--bg-subtle)] px-[16px] py-[9px] text-[13px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)]"
+              >
+                Sign out
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onWorkOSLogin}
+                className="cursor-pointer rounded-full bg-[var(--accent-blue)] px-[16px] py-[9px] text-[13px] font-semibold text-white transition-colors hover:bg-[var(--accent-blue-hover)]"
+              >
+                Sign in with WorkOS
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setEditing((v) => !v)}
+              className="cursor-pointer rounded-full bg-[var(--bg-subtle)] px-[16px] py-[9px] text-[13px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)]"
+            >
+              {editing ? "Cancel" : "Edit profile"}
+            </button>
+          </div>
         </div>
 
         {editing && (
@@ -167,6 +258,202 @@ export function SettingsView({
           </form>
         )}
       </div>
+
+      {/* Dedicated Agent Identity Card (Own Email, GitHub Bot & X) */}
+      <div className="flex flex-col gap-[16px] rounded-[22px] border border-[var(--border-card)] bg-[var(--bg-card)] p-[24px]">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-[16px] font-semibold text-[var(--ink-primary)]">
+              Dedicated Agent Identity
+            </h2>
+            <p className="mt-0.5 text-[13px] text-[var(--ink-secondary)]">
+              Infinite works as its own teammate — never using your personal
+              passwords or admin rights. Zero raw keys inside the Sprite.
+            </p>
+          </div>
+          <span className="rounded-full bg-[var(--accent-green)]/15 px-3 py-1 text-[11.5px] font-semibold text-[var(--accent-green)]">
+            0 personal passwords
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+          {(agentIdentity?.accounts ?? []).map((acct) => {
+            const isEditingAcct = editingIdentityId === acct.id;
+            return (
+              <div
+                key={acct.id}
+                className="flex flex-col justify-between gap-3 rounded-[16px] bg-[var(--bg-subtle)] p-[16px]"
+              >
+                <div className="flex flex-col gap-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[14px] font-semibold text-[var(--ink-primary)]">
+                      {acct.label}
+                    </span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                        acct.status === "connected"
+                          ? "bg-[var(--accent-green)]/15 text-[var(--accent-green)]"
+                          : acct.status === "paused"
+                            ? "bg-amber-500/15 text-amber-600 dark:text-amber-400"
+                            : "bg-[var(--bg-card)] text-[var(--ink-secondary)]"
+                      }`}
+                    >
+                      {acct.status === "connected"
+                        ? "Connected"
+                        : acct.status === "paused"
+                          ? "Revoked"
+                          : "Ready"}
+                    </span>
+                  </div>
+
+                  {isEditingAcct ? (
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        value={identityDraftHandle}
+                        onChange={(e) => setIdentityDraftHandle(e.target.value)}
+                        className="min-w-0 flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-1 text-[12.5px] text-[var(--ink-primary)] focus:border-[var(--accent-blue)] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await onUpdateAgentIdentity(acct.id, {
+                            handle: identityDraftHandle,
+                            status: "connected",
+                          });
+                          setEditingIdentityId(null);
+                        }}
+                        className="cursor-pointer rounded-lg bg-[var(--accent-blue)] px-2.5 py-1 text-[12px] font-semibold text-white"
+                      >
+                        Save
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="font-mono text-[12.5px] font-medium text-[var(--accent-blue)]">
+                      {acct.handle}
+                    </div>
+                  )}
+
+                  <p className="text-[12px] leading-[1.45] text-[var(--ink-secondary)]">
+                    {acct.scopeSummary}
+                  </p>
+                  <p className="text-[11.5px] leading-[1.4] text-[var(--ink-secondary)]">
+                    {acct.guardrailNote}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2.5">
+                  {acct.id === "agentmail" ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateAgentIdentity("agentmail", {
+                          filterOtpEmails: !acct.filterOtpEmails,
+                        })
+                      }
+                      className="cursor-pointer rounded-full bg-[var(--bg-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-primary)] hover:bg-[var(--bg-active-row)]"
+                    >
+                      OTP filter: {acct.filterOtpEmails ? "ON" : "OFF"}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingIdentityId(isEditingAcct ? null : acct.id);
+                        setIdentityDraftHandle(acct.handle);
+                      }}
+                      className="cursor-pointer rounded-full bg-[var(--bg-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-primary)] hover:bg-[var(--bg-active-row)]"
+                    >
+                      {isEditingAcct ? "Cancel" : "Configure"}
+                    </button>
+                  )}
+
+                  {acct.status === "paused" ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateAgentIdentity(acct.id, {
+                          status: "connected",
+                          mode: acct.id === "github_bot" ? "allowed" : "ask_first",
+                        })
+                      }
+                      className="cursor-pointer rounded-full bg-[var(--accent-blue)] px-3 py-1 text-[11px] font-semibold text-white"
+                    >
+                      Re-enable
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => onRevokeAgentIdentity(acct.id)}
+                      className="cursor-pointer rounded-full bg-[var(--bg-card)] px-3 py-1 text-[11px] font-medium text-rose-600 transition-colors hover:bg-rose-500/10 dark:text-rose-400"
+                    >
+                      1-click revoke
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Scoped Tool Permissions (3-way switches backed by WorkOS role) */}
+      {authSession && authSession.permissions.length > 0 && (
+        <div className="flex flex-col gap-[14px] rounded-[22px] border border-[var(--border-card)] bg-[var(--bg-card)] p-[24px]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-[16px] font-semibold text-[var(--ink-primary)]">
+                Scoped Permissions (WorkOS RBAC)
+              </h2>
+              <p className="mt-0.5 text-[13px] text-[var(--ink-secondary)]">
+                Control exactly what Infinite can run automatically, what pauses
+                at the Approval Firewall, and what is completely off.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-col">
+            {authSession.permissions.map((perm) => (
+              <div
+                key={perm.id}
+                className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] py-[12px] last:border-b-0"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="text-[14px] font-medium text-[var(--ink-primary)]">
+                    {perm.label}
+                  </div>
+                  <div className="text-[12.5px] text-[var(--ink-secondary)]">
+                    {perm.description}
+                  </div>
+                </div>
+                <div className="inline-flex shrink-0 rounded-full bg-[var(--bg-subtle)] p-[3px]">
+                  {MODE_LABELS.map((opt) => {
+                    const active = perm.mode === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => onChangePermission(perm.id, opt.value)}
+                        className={`cursor-pointer rounded-full px-[11px] py-[5px] text-[12px] font-medium transition-colors ${
+                          active
+                            ? opt.value === "off"
+                              ? "bg-rose-500 text-white"
+                              : opt.value === "ask_first"
+                                ? "bg-[var(--accent-blue)] text-white"
+                                : "bg-[var(--accent-green)] text-white"
+                            : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* 2-Column Channels & Connectors */}
       <div className="grid grid-cols-1 gap-[28px] lg:grid-cols-2">
@@ -218,35 +505,129 @@ export function SettingsView({
 
         {/* Sprites Connectors */}
         <div className="flex flex-col gap-[14px] rounded-[22px] border border-[var(--border-card)] bg-[var(--bg-card)] p-[24px]">
-          <h2 className="text-[16px] font-semibold text-[var(--ink-primary)]">
-            Sprites Connectors
-          </h2>
-          <p className="text-[13px] text-[var(--ink-secondary)]">
-            Credentials stay outside your Fly.io Sprite — zero raw keys inside
-            the computer.
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-[16px] font-semibold text-[var(--ink-primary)]">
+                Sprites Connectors
+              </h2>
+              <p className="mt-0.5 text-[12.5px] text-[var(--ink-secondary)]">
+                {spriteStatus?.mode === "live"
+                  ? `${spriteStatus.spriteName} · ${spriteStatus.backend} · ${spriteStatus.egressPolicyMode}`
+                  : "Credentials stay outside your Fly.io Sprite — zero raw keys inside the computer."}
+              </p>
+            </div>
+            <span
+              className={`rounded-full px-2.5 py-1 text-[11.5px] font-semibold ${
+                spriteStatus?.mode === "live"
+                  ? "bg-[var(--accent-green)]/15 text-[var(--accent-green)]"
+                  : "bg-[var(--bg-subtle)] text-[var(--ink-secondary)]"
+              }`}
+            >
+              {spriteStatus?.mode === "live"
+                ? "Fly.io Live"
+                : "Awaiting SPRITES_TOKEN"}
+            </span>
+          </div>
 
           <div className="flex flex-col">
-            {connectors.map((conn) => (
+            {(spriteStatus?.connectors?.length
+              ? spriteStatus.connectors
+              : fallbackConnectors.map((c) => ({
+                  name: c.name,
+                  scope: c.status,
+                  requiresApproval: c.tone === "blue",
+                  status: "configured_needs_secret" as const,
+                }))
+            ).map((conn) => (
               <div
                 key={conn.name}
                 className="flex items-center justify-between gap-3 border-b border-[var(--border-subtle)] py-[12px] last:border-b-0"
               >
-                <span className="text-[14px] font-medium text-[var(--ink-primary)]">
-                  {conn.name}
-                </span>
+                <div className="min-w-0">
+                  <div className="text-[14px] font-medium text-[var(--ink-primary)]">
+                    {conn.name}
+                  </div>
+                  <div className="truncate text-[12px] text-[var(--ink-secondary)]">
+                    {conn.scope}
+                  </div>
+                </div>
                 <span
-                  className={`text-[13px] font-medium ${
-                    conn.tone === "blue"
-                      ? "text-[var(--accent-blue)]"
-                      : "text-[var(--accent-green)]"
+                  className={`shrink-0 text-[12.5px] font-medium ${
+                    conn.status === "connected"
+                      ? "text-[var(--accent-green)]"
+                      : conn.requiresApproval
+                        ? "text-[var(--accent-blue)]"
+                        : "text-[var(--ink-secondary)]"
                   }`}
                 >
-                  {conn.status}
+                  {conn.status === "connected"
+                    ? "Connected (0 keys in VM)"
+                    : conn.requiresApproval
+                      ? "Approval gated"
+                      : "Ready for key"}
                 </span>
               </div>
             ))}
           </div>
+
+          <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border-subtle)] pt-3">
+            <button
+              type="button"
+              disabled={syncing}
+              onClick={async () => {
+                setSyncing(true);
+                try {
+                  await onSyncConnectors();
+                } finally {
+                  setSyncing(false);
+                }
+              }}
+              className="cursor-pointer rounded-full bg-[var(--bg-subtle)] px-[14px] py-[7px] text-[12.5px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)] disabled:opacity-60"
+            >
+              {syncing ? "Syncing..." : "Sync connectors"}
+            </button>
+            <button
+              type="button"
+              disabled={testing}
+              onClick={async () => {
+                setTesting(true);
+                try {
+                  const res = await onTestCheckpointRestore();
+                  if (res) setTestResult(res);
+                } finally {
+                  setTesting(false);
+                }
+              }}
+              className="cursor-pointer rounded-full bg-[var(--accent-blue)] px-[14px] py-[7px] text-[12.5px] font-semibold text-white transition-colors hover:bg-[var(--accent-blue-hover)] disabled:opacity-60"
+            >
+              {testing
+                ? "Testing Checkpoint & Restore..."
+                : "Test Checkpoint & Restore"}
+            </button>
+          </div>
+
+          {testResult && (
+            <div className="rounded-[14px] bg-[var(--bg-subtle)] p-3 text-[12px]">
+              <div
+                className={`font-semibold ${
+                  testResult.passed
+                    ? "text-[var(--accent-green)]"
+                    : "text-[var(--ink-primary)]"
+                }`}
+              >
+                {testResult.passed
+                  ? `Verified native Checkpoint & Restore (${testResult.checkpointId}) in ${testResult.durationMs}ms`
+                  : testResult.error || "Checkpoint test did not complete"}
+              </div>
+              <div className="mt-1.5 flex flex-col gap-1 text-[var(--ink-secondary)]">
+                {testResult.steps.map((s) => (
+                  <div key={s.name}>
+                    {s.passed ? "✓" : "•"} {s.name}: {s.detail}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </div>

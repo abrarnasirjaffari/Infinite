@@ -53,6 +53,62 @@ export interface SpriteCheckpoint {
   note: string;
   createdAt: string;
   canRestore: boolean;
+  source?: "fly_sprite" | "local";
+}
+
+export interface SpriteConnectorStatus {
+  id?: string;
+  name: string;
+  provider: string;
+  baseApiUrl: string;
+  gatewayUrl: string;
+  scope: string;
+  requiresApproval: boolean;
+  autoSnapshotBeforeCall: boolean;
+  keysOutsideSprite: true;
+  status: "connected" | "configured_needs_secret" | "unregistered";
+  allowedEndpoints?: string[];
+  blockedEndpoints?: string[];
+}
+
+export interface SpriteStatusInfo {
+  mode: "live" | "local_fallback";
+  spriteName: string;
+  spriteId?: string;
+  organization?: string;
+  backend: "sprites_2" | "sprites_1" | "local";
+  status: string;
+  url?: string;
+  labels: string[];
+  currentCheckpointId?: string;
+  gatewayBaseUrl: string;
+  egressPolicyMode: "deny-by-default" | "unrestricted";
+  networkPolicyRuleCount: number;
+  checkpoints: SpriteCheckpoint[];
+  connectors: SpriteConnectorStatus[];
+  zeroRawKeysVerified: boolean;
+  checkedAt: string;
+  error?: string;
+}
+
+export interface SpriteCheckpointTestStep {
+  name: string;
+  passed: boolean;
+  detail: string;
+  durationMs: number;
+}
+
+export interface SpriteCheckpointTestResult {
+  passed: boolean;
+  mode: "live" | "local_fallback";
+  spriteName: string;
+  backend: "sprites_2" | "sprites_1" | "local";
+  checkpointId?: string;
+  zeroRawKeysVerified: boolean;
+  leakedEnvVars: string[];
+  durationMs: number;
+  steps: SpriteCheckpointTestStep[];
+  error?: string;
 }
 
 export interface BoxProofReceipt {
@@ -97,6 +153,61 @@ export interface AgentTask {
   logs: SpriteLogEntry[];
   proofReceipt: BoxProofReceipt | null;
   createdAt: string;
+}
+
+export type PermissionMode = "allowed" | "ask_first" | "off";
+
+export type WorkOSRole = "owner" | "operator" | "viewer";
+
+export interface ScopedPermissionRule {
+  id: string;
+  tool: string;
+  label: string;
+  description: string;
+  risk: RiskLevel;
+  mode: PermissionMode;
+  requiresRole: WorkOSRole;
+}
+
+export interface WorkOSUser {
+  id: string;
+  email: string;
+  firstName: string;
+  lastName: string;
+  role: WorkOSRole;
+  organizationId?: string;
+  profilePictureUrl?: string;
+}
+
+export interface WorkOSAuthSession {
+  authenticated: boolean;
+  workosConfigured: boolean;
+  mode: "workos_live" | "local_dev";
+  user: WorkOSUser | null;
+  permissions: ScopedPermissionRule[];
+  redirectUri: string;
+}
+
+export type AgentIdentityId = "agentmail" | "github_bot" | "x_social";
+
+export interface AgentIdentityAccount {
+  id: AgentIdentityId;
+  label: string;
+  provider: string;
+  handle: string;
+  status: "connected" | "paused" | "setup_required";
+  mode: PermissionMode;
+  zeroKeysInSprite: true;
+  scopeSummary: string;
+  guardrailNote: string;
+  filterOtpEmails?: boolean;
+  tokenTtlMinutes?: number;
+  lastRevokedAt?: string;
+}
+
+export interface DedicatedAgentIdentity {
+  accounts: AgentIdentityAccount[];
+  lastUpdatedAt: string;
 }
 
 export interface AgentProfile {

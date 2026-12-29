@@ -296,9 +296,9 @@ export async function runInfiniteDoctor(): Promise<DoctorReport> {
   const vxStatus = getDeepgramVoiceStatus();
   const voiceCheck: DoctorCheckItem = {
     id: "deepgram_voice",
-    name: "Deepgram Voice (Partial Pre-Warm + Voice Approval)",
+    name: "Deepgram Voice Agent (Live Call Flux v2 + Voice Approval)",
     status: "pass",
-    detail: `${vxStatus.mode} (${vxStatus.model}) · live partial pre-warm + Web voice approval + Telegram voice notes · 0 keys in Sprite`,
+    detail: `${vxStatus.mode} (${vxStatus.voiceAgentSttModel} + ${vxStatus.voiceAgentThinkModel} + ${vxStatus.voiceAgentTtsModel}) · real-time Live Call + partial pre-warm + Telegram voice notes · 0 keys in Sprite`,
     durationMs: Math.max(1, Date.now() - vxT0),
   };
 

@@ -124,7 +124,10 @@ function buildRequestBody(
   return body;
 }
 
-function extractTextFromRaw(raw: GeminiRawResponse): {
+function extractTextFromRaw(
+  raw: GeminiRawResponse,
+  preserveWhitespace = false
+): {
   text: string;
   promptTokens: number;
   outputTokens: number;
@@ -136,11 +139,11 @@ function extractTextFromRaw(raw: GeminiRawResponse): {
   }
   const parts = raw.candidates?.[0]?.content?.parts || [];
   // Filter out Gemini 4 reasoning parts (`thought: true`) so structured JSON stays pristine
-  const text = parts
+  const joined = parts
     .filter((p) => !p.thought)
     .map((p) => p.text || "")
-    .join("")
-    .trim();
+    .join("");
+  const text = preserveWhitespace ? joined : joined.trim();
   return {
     text,
     promptTokens: raw.usageMetadata?.promptTokenCount ?? 0,
@@ -327,7 +330,7 @@ export class GeminiClient {
           if (!payload || payload === "[DONE]") continue;
           try {
             const parsed = JSON.parse(payload) as GeminiRawResponse;
-            const extracted = extractTextFromRaw(parsed);
+            const extracted = extractTextFromRaw(parsed, true);
             if (extracted.text) {
               fullText += extracted.text;
               opts.onChunk(extracted.text);

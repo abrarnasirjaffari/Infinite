@@ -772,6 +772,7 @@ export interface ChatMessage {
   role: "user" | "assistant";
   text: string;
   createdAt: string;
+  source?: "chat" | "live_call";
   reaction?: string;
   link?: {
     label: string;
@@ -780,6 +781,14 @@ export interface ChatMessage {
     suffix?: string;
   };
   options?: ChatMessageOption[];
+}
+
+export interface ChatStreamDeltaEvent {
+  taskId: string;
+  messageId: string;
+  delta?: string;
+  text: string;
+  done?: boolean;
 }
 
 export interface AgentTask {
@@ -935,10 +944,39 @@ export interface VoicePartialPrewarmResult {
   latencyMs: number;
 }
 
+export interface LiveCallTranscriptTurn {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  timestamp: string;
+}
+
+export interface LiveCallToolEvent {
+  id: string;
+  name: string;
+  ok: boolean;
+  summary: string;
+  timestamp: string;
+}
+
+export type LiveCallAgentPhase =
+  | "connecting"
+  | "listening"
+  | "thinking"
+  | "speaking"
+  | "fallback"
+  | "error";
+
 export interface DeepgramVoiceStatus {
   configured: boolean;
   mode: "deepgram_nova3_live" | "browser_speech_hybrid";
   model: "nova-3";
+  voiceAgentReady: boolean;
+  voiceAgentEndpoint: "wss://agent.deepgram.com/v1/agent/converse";
+  voiceAgentSttModel: "flux-general-en";
+  voiceAgentTtsModel: "flux-kit-en";
+  voiceAgentThinkModel: "gemini-3.8-flash";
+  activeLiveCallCount: number;
   streamingPartialReady: true;
   telegramVoiceNotesReady: true;
   keysOutsideSprite: true;

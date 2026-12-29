@@ -27,6 +27,7 @@
     "box:verify": "pnpm --filter @infinite/api box:verify",
     "identity:verify": "pnpm --filter @infinite/api identity:verify",
     "voice:verify": "pnpm --filter @infinite/api voice:verify",
+    "voice:live-verify": "pnpm --filter @infinite/api voice:live-verify",
     "telemetry:verify": "pnpm --filter @infinite/api telemetry:verify",
     "doctor": "pnpm --filter @infinite/api run doctor",
     "infinite:doctor": "pnpm --filter @infinite/api run doctor",

@@ -11,6 +11,13 @@ import { archiveTaskProofReceipt } from "../box/boxProofVault.js";
 import { firewallEngine } from "../firewall/firewallEngine.js";
 import { recallMemories } from "../memory/pineconeMemory.js";
 import { recordSpeedClock } from "../speed/speedClocks.js";
+import {
+  DEEPGRAM_VOICE_AGENT_STT_MODEL,
+  DEEPGRAM_VOICE_AGENT_THINK_MODEL,
+  DEEPGRAM_VOICE_AGENT_TTS_MODEL,
+  DEEPGRAM_VOICE_AGENT_URL,
+  getActiveLiveCallCount,
+} from "./liveCallAgent.js";
 import { executeInstantCommand } from "../workers/instantCommands.js";
 
 const DEEPGRAM_LISTEN_URL =
@@ -51,6 +58,12 @@ export function getDeepgramVoiceStatus(): DeepgramVoiceStatus {
     configured,
     mode: configured ? "deepgram_nova3_live" : "browser_speech_hybrid",
     model: "nova-3",
+    voiceAgentReady: configured,
+    voiceAgentEndpoint: DEEPGRAM_VOICE_AGENT_URL,
+    voiceAgentSttModel: DEEPGRAM_VOICE_AGENT_STT_MODEL,
+    voiceAgentTtsModel: DEEPGRAM_VOICE_AGENT_TTS_MODEL,
+    voiceAgentThinkModel: DEEPGRAM_VOICE_AGENT_THINK_MODEL,
+    activeLiveCallCount: getActiveLiveCallCount(),
     streamingPartialReady: true,
     telegramVoiceNotesReady: true,
     keysOutsideSprite: true,

@@ -7,6 +7,7 @@ import type {
   BrainStatusInfo,
   ChatMessage,
   ChatMessageOption,
+  ChatStreamDeltaEvent,
   InstantCommandAction,
   LocalProjectEntry,
   ProjectContext,
@@ -68,6 +69,7 @@ interface ChatViewProps {
   voiceListening: boolean;
   liveCallActive: boolean;
   submitting: boolean;
+  streamingMessage?: ChatStreamDeltaEvent | null;
 }
 
 const INVISIBLE_PROMPT_CHARS_RE =
@@ -137,6 +139,7 @@ export function ChatView({
   voiceListening,
   liveCallActive,
   submitting,
+  streamingMessage = null,
 }: ChatViewProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const [showInspector, setShowInspector] = useState(true);
@@ -216,7 +219,7 @@ export function ChatView({
 
   useEffect(() => {
     threadEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [threadMessages.length, selectedTask?.id]);
+  }, [threadMessages.length, streamingMessage?.text, selectedTask?.id]);
 
   async function handleInspectCurrentProject() {
     if (projectMode === "new" || inspecting) return;
@@ -606,7 +609,13 @@ export function ChatView({
                   return (
                     <div key={msg.id} className="flex justify-end">
                       <div className="max-w-[78%] break-words rounded-[20px] rounded-br-[6px] bg-[var(--bg-user-bubble)] px-[16px] py-[10px] text-[14.5px] leading-[1.45] text-[var(--ink-bubble-user)] sm:max-w-[520px]">
-                        {msg.text}
+                        {msg.source === "live_call" && (
+                          <span className="mb-1 inline-flex items-center gap-1 rounded-full bg-white/15 px-1.5 py-0.5 text-[10px] font-medium">
+                            <Phone className="size-2.5" />
+                            Live Call
+                          </span>
+                        )}
+                        <div>{msg.text}</div>
                       </div>
                     </div>
                   );
@@ -619,6 +628,12 @@ export function ChatView({
                   >
                     <div className="flex max-w-[88%] items-end gap-[8px] sm:max-w-[580px]">
                       <div className="w-full break-words rounded-[20px] rounded-bl-[6px] bg-[var(--bg-agent-bubble)] px-[16px] py-[12px] text-[14.5px] leading-[1.52] text-[var(--ink-bubble-agent)]">
+                        {msg.source === "live_call" && (
+                          <div className="mb-1 inline-flex items-center gap-1 rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent-green)]">
+                            <Phone className="size-2.5" />
+                            Live Call
+                          </div>
+                        )}
                         {renderMuseText(msg.text)}
 
                         {/* Muse-style stacked dashed-border choice rows inside the bubble */}
@@ -696,16 +711,32 @@ export function ChatView({
                 );
               })}
 
-              {/* Subtle typing indicator while Infinite is replying */}
-              {submitting && (
-                <div className="flex items-start">
-                  <div className="inline-flex items-center gap-[5px] rounded-[18px] rounded-bl-[6px] bg-[var(--bg-agent-bubble)] px-[16px] py-[12px]">
-                    <span className="size-[6px] animate-bounce rounded-full bg-[var(--ink-secondary)] [animation-delay:-0.2s]" />
-                    <span className="size-[6px] animate-bounce rounded-full bg-[var(--ink-secondary)] [animation-delay:-0.1s]" />
-                    <span className="size-[6px] animate-bounce rounded-full bg-[var(--ink-secondary)]" />
+              {/* Live Chat real-time streaming assistant bubble */}
+              {streamingMessage &&
+                streamingMessage.text.trim().length > 0 &&
+                !threadMessages.some((m) => m.id === streamingMessage.messageId) && (
+                  <div className="flex items-start">
+                    <div className="max-w-[88%] break-words rounded-[20px] rounded-bl-[6px] bg-[var(--bg-agent-bubble)] px-[16px] py-[12px] text-[14.5px] leading-[1.52] text-[var(--ink-bubble-agent)] sm:max-w-[580px]">
+                      {renderMuseText(streamingMessage.text)}
+                      <span
+                        className="ml-1 inline-block h-[14px] w-[2px] animate-pulse bg-[var(--accent-blue)] align-middle"
+                        aria-hidden="true"
+                      />
+                    </div>
                   </div>
-                </div>
-              )}
+                )}
+
+              {/* Subtle typing indicator while waiting for first streamed token */}
+              {submitting &&
+                !(streamingMessage && streamingMessage.text.trim().length > 0) && (
+                  <div className="flex items-start">
+                    <div className="inline-flex items-center gap-[5px] rounded-[18px] rounded-bl-[6px] bg-[var(--bg-agent-bubble)] px-[16px] py-[12px]">
+                      <span className="size-[6px] animate-bounce rounded-full bg-[var(--ink-secondary)] [animation-delay:-0.2s]" />
+                      <span className="size-[6px] animate-bounce rounded-full bg-[var(--ink-secondary)] [animation-delay:-0.1s]" />
+                      <span className="size-[6px] animate-bounce rounded-full bg-[var(--ink-secondary)]" />
+                    </div>
+                  </div>
+                )}
 
               {/* Compact collapsible technical run pill (keeps chat clean like Muse) */}
               {(roleCount > 0 ||

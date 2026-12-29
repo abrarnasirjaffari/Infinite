@@ -113,6 +113,7 @@ import {
   handleLivePartialTranscript,
   transcribeWithDeepgram,
 } from "./voice/deepgramVoice.js";
+import { attachLiveCallSession } from "./voice/liveCallAgent.js";
 import { posthogTelemetry } from "./telemetry/posthog.js";
 import type {
   AgentIdentityId,
@@ -158,7 +159,27 @@ app.use(
 );
 
 const server = http.createServer(app);
-const wss = new WebSocketServer({ server, path: "/ws" });
+const wss = new WebSocketServer({ noServer: true });
+const liveCallWss = new WebSocketServer({ noServer: true });
+
+server.on("upgrade", (req, socket, head) => {
+  try {
+    const pathname = new URL(req.url || "/", "http://localhost").pathname;
+    if (pathname === "/ws") {
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        wss.emit("connection", ws, req);
+      });
+    } else if (pathname === "/ws/live-call") {
+      liveCallWss.handleUpgrade(req, socket, head, (ws) => {
+        liveCallWss.emit("connection", ws, req);
+      });
+    } else {
+      socket.destroy();
+    }
+  } catch {
+    socket.destroy();
+  }
+});
 
 function broadcast(event: string, payload: unknown) {
   const data = JSON.stringify({ event, payload, ts: Date.now() });
@@ -179,13 +200,18 @@ const tsNow = () =>
 
 function appendChatMessage(
   task: AgentTask,
-  msg: Omit<NonNullable<AgentTask["chatMessages"]>[number], "id" | "createdAt">
+  msg: Omit<NonNullable<AgentTask["chatMessages"]>[number], "id" | "createdAt"> & {
+    id?: string;
+  }
 ) {
   if (!task.chatMessages) task.chatMessages = [];
+  const { id, ...rest } = msg;
   task.chatMessages.push({
-    id: `msg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    id:
+      id ||
+      `msg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
     createdAt: tsNow(),
-    ...msg,
+    ...rest,
   });
 }
 
@@ -2204,12 +2230,26 @@ app.post("/api/tasks/:id/message", async (req, res) => {
   appendChatMessage(task, {
     role: "user",
     text: cleanMessage,
+    source: "chat",
   });
   broadcast("task:update", task);
 
-  // Build crisp Muse-style reply using Gemini (strictly short & direct, never an essay)
+  // Build crisp Muse-style Live Chat reply streaming token-by-token over WebSocket
+  const streamMessageId = `msg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  broadcast("chat:stream_start", {
+    taskId: task.id,
+    messageId: streamMessageId,
+    text: "",
+  });
+
   let replyText = "";
   let replyOptions: NonNullable<AgentTask["chatMessages"]>[number]["options"];
+
+  const stripChoicesFromLiveText = (raw: string): string =>
+    raw
+      .replace(/(?:^|\n)\s*CHOICES:[\s\S]*$/i, "")
+      .trim()
+      .slice(0, 420);
 
   try {
     const recentHistory = (task.chatMessages || [])
@@ -2228,42 +2268,54 @@ app.post("/api/tasks/:id/message", async (req, res) => {
       "CONVERSATION:",
       recentHistory,
       "",
-      'Reply in JSON ONLY: {"text":"short 1-3 sentence Muse-style answer under 45 words using **bold** for key facts","choices":[]}',
-      "Only include 2-3 short string choices in `choices` if you are asking the user to pick between options; otherwise keep `choices` empty [].",
+      "Reply directly in plain Muse style: 1 to 3 short crisp sentences (under 45 words total), using **bold** for key facts. No JSON, no headings, no bullet lists.",
+      "Only if you are asking the user to pick between 2-3 clear options, add one final line in the exact format: CHOICES: Option A | Option B",
     ]
       .filter(Boolean)
       .join("\n");
 
+    let rawStreamed = "";
     const generated = await geminiClient.generate({
       prompt,
       systemInstruction:
-        "You are Infinite, a crisp, direct personal AI teammate. Reply like Muse: warm, direct, 1 to 3 short sentences max (under 45 words). Never write essays, headers, or bullet walls. Bold key facts with **...**.",
-      responseMimeType: "application/json",
-      maxOutputTokens: 220,
+        "You are Infinite, a crisp, direct personal AI teammate. Reply like Muse: warm, direct, 1 to 3 short sentences max (under 45 words). Never write essays, headers, JSON, or bullet walls. Bold key facts with **...**.",
+      responseMimeType: "text/plain",
+      maxOutputTokens: 200,
       temperature: 0.3,
       disableThinking: true,
+      onChunk: (chunk) => {
+        rawStreamed += chunk;
+        const visible = stripChoicesFromLiveText(rawStreamed);
+        if (visible) {
+          broadcast("chat:stream_delta", {
+            taskId: task.id,
+            messageId: streamMessageId,
+            delta: chunk,
+            text: visible,
+          });
+        }
+      },
     });
 
-    const parsed = parseJsonFromModelText<{
-      text?: unknown;
-      choices?: unknown;
-    }>(generated.text);
-    if (parsed && typeof parsed.text === "string" && parsed.text.trim()) {
-      replyText = parsed.text.trim().slice(0, 420);
-    }
-    if (parsed && Array.isArray(parsed.choices)) {
-      const cleanChoices = parsed.choices
-        .filter((c): c is string => typeof c === "string" && c.trim().length > 0)
+    const fullOutput = (generated.text || rawStreamed).trim();
+    const choicesMatch = fullOutput.match(/(?:^|\n)\s*CHOICES:\s*(.+)$/i);
+    if (choicesMatch?.[1]) {
+      const cleanChoices = choicesMatch[1]
+        .split("|")
+        .map((c) => c.trim().replace(/^["'`]+|["'`]+$/g, ""))
+        .filter((c) => c.length > 0)
         .slice(0, 3);
       if (cleanChoices.length > 0) {
         replyOptions = cleanChoices.map((label, idx) => ({
           id: `opt_r_${Date.now()}_${idx}`,
-          label: label.trim().slice(0, 80),
+          label: label.slice(0, 80),
           action: "reply" as const,
-          replyText: label.trim().slice(0, 80),
+          replyText: label.slice(0, 80),
         }));
       }
     }
+
+    replyText = stripChoicesFromLiveText(fullOutput);
   } catch {
     // Concise deterministic fallback if Gemini is unreachable
     replyText = task.pendingApproval
@@ -2276,11 +2328,19 @@ app.post("/api/tasks/:id/message", async (req, res) => {
   }
 
   appendChatMessage(task, {
+    id: streamMessageId,
     role: "assistant",
     text: replyText,
+    source: "chat",
     options: replyOptions,
   });
   await persistTaskState(task, { mirrorToSprite: false }).catch(() => undefined);
+  broadcast("chat:stream_done", {
+    taskId: task.id,
+    messageId: streamMessageId,
+    text: replyText,
+    done: true,
+  });
   broadcast("task:update", task);
   res.json({ task });
 });
@@ -2964,6 +3024,45 @@ app.post("/api/fly/agents/install", async (req, res) => {
           : "Failed to install selected agents on Fly.io Sprite.",
     });
   }
+});
+
+liveCallWss.on("connection", (ws, req) => {
+  const parsedUrl = new URL(req.url || "/ws/live-call", "http://localhost");
+  const initialTaskId = parsedUrl.searchParams.get("taskId");
+  const session = getAuthSessionFromRequest(req as unknown as express.Request);
+  const decidedBy = session.user
+    ? `${session.user.firstName}${session.user.lastName ? " " + session.user.lastName : ""}`
+    : "Workspace Owner";
+
+  attachLiveCallSession(ws, initialTaskId, {
+    getTasks: () => tasks,
+    getTaskById: (id) => (id ? tasks.find((t) => t.id === id) : undefined),
+    decidedBy,
+    onStartGoal: (instruction, budgetCapUsd) => {
+      const created = createNewTask(instruction, budgetCapUsd);
+      created.spriteName = spriteRuntime.spriteName;
+      broadcast("task:created", created);
+      void runGeminiPmBrainLoop(created);
+      return created;
+    },
+    onTaskMutated: async (task) => {
+      await persistTaskState(task, { mirrorToSprite: true }).catch(() => undefined);
+      broadcast("firewall:update", firewallEngine.getStatus(tasks));
+      broadcast("task:update", task);
+    },
+    onAppendCallTurn: async (task, role, content) => {
+      appendChatMessage(task, {
+        role,
+        text: content,
+        source: "live_call",
+      });
+      await persistTaskState(task, { mirrorToSprite: false }).catch(() => undefined);
+      broadcast("task:update", task);
+    },
+    onVoiceStatusChanged: () => {
+      broadcast("voice:update", getDeepgramVoiceStatus());
+    },
+  });
 });
 
 const port = Number(process.env.PORT || 4000);

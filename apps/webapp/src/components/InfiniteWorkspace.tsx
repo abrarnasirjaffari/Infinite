@@ -12,6 +12,7 @@ import type {
   BugFixLesson,
   ChannelPlatform,
   ChannelStatusSummary,
+  ChatStreamDeltaEvent,
   DedicatedAgentIdentity,
   DeepgramVoiceStatus,
   DoctorReport,
@@ -164,6 +165,8 @@ export function InfiniteWorkspace() {
   const [initialLoadDone, setInitialLoadDone] = useState(false);
   const [reconnecting, setReconnecting] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [streamingMessage, setStreamingMessage] =
+    useState<ChatStreamDeltaEvent | null>(null);
   const [voiceListening, setVoiceListening] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -402,6 +405,26 @@ export function InfiniteWorkspace() {
                   ? prev.map((t) => (t.id === incoming.id ? incoming : t))
                   : [incoming, ...prev];
               });
+              setStreamingMessage((cur) => {
+                if (!cur || cur.taskId !== incoming.id) return cur;
+                const finalized = incoming.chatMessages?.some(
+                  (m) => m.id === cur.messageId
+                );
+                return finalized ? null : cur;
+              });
+            } else if (
+              msg.event === "chat:stream_start" ||
+              msg.event === "chat:stream_delta"
+            ) {
+              const delta = msg.payload as ChatStreamDeltaEvent;
+              if (delta?.taskId && delta?.messageId) {
+                setStreamingMessage(delta);
+              }
+            } else if (msg.event === "chat:stream_done") {
+              const done = msg.payload as ChatStreamDeltaEvent;
+              setStreamingMessage((cur) =>
+                cur && cur.messageId === done?.messageId ? null : cur
+              );
             } else if (msg.event === "auth:permissions") {
               setAuthSession((prev) =>
                 prev ? { ...prev, permissions: msg.payload } : prev
@@ -1325,6 +1348,11 @@ export function InfiniteWorkspace() {
             voiceListening={voiceListening && voicePanelMode !== "live_call"}
             liveCallActive={voiceListening && voicePanelMode === "live_call"}
             submitting={submitting}
+            streamingMessage={
+              selectedTask && streamingMessage?.taskId === selectedTask.id
+                ? streamingMessage
+                : null
+            }
           />
         )}
 
@@ -1438,13 +1466,16 @@ export function InfiniteWorkspace() {
         onOpenLibrary={() => setActiveScreen("library")}
       />
 
-      {/* Interactive Deepgram Voice Panel (Live Partial Pre-Warm + Voice Approval) */}
+      {/* Interactive Deepgram Voice Agent Live Call & Voice Approval Panel */}
       <VoiceAssistantBar
         open={voiceListening}
         mode={voicePanelMode}
+        selectedTaskId={selectedTask?.id ?? null}
+        apiConnected={apiConnected}
         hasPendingApproval={Boolean(selectedTask?.pendingApproval)}
         voiceStatus={voiceStatus}
         onClose={() => setVoiceListening(false)}
+        onSelectTaskFromCall={(taskId) => setSelectedId(taskId)}
         onPartialTranscript={handleVoicePartial}
         onSubmitVoice={handleVoiceSubmit}
       />

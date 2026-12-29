@@ -45,14 +45,73 @@ function sha256Hex(buf: Buffer): string {
   return crypto.createHash("sha256").update(buf).digest("hex");
 }
 
+let cachedCcgToken: { token: string; expiresAt: number } | null = null;
+
 function getBoxConfig() {
   const token = (process.env.BOX_ACCESS_TOKEN || "").trim();
+  const clientId = (process.env.BOX_CLIENT_ID || "").trim();
+  const clientSecret = (process.env.BOX_CLIENT_SECRET || "").trim();
+  const enterpriseId = (process.env.BOX_ENTERPRISE_ID || "").trim();
+  const userId = (process.env.BOX_USER_ID || "").trim();
   const rootFolderId = (process.env.BOX_PROOF_FOLDER_ID || "0").trim() || "0";
+  const hasCcg = Boolean(clientId && clientSecret && (enterpriseId || userId));
   return {
     token,
+    clientId,
+    clientSecret,
+    enterpriseId,
+    userId,
     rootFolderId,
-    configured: token.length > 0,
+    hasCcg,
+    configured: token.length > 0 || hasCcg,
   };
+}
+
+/**
+ * Resolves a live Box Bearer token:
+ * 1. Tries Box OAuth2 Client Credentials Grant (auto-refreshing, never expires) when authorized.
+ * 2. Falls back cleanly to BOX_ACCESS_TOKEN (Developer / OAuth token).
+ */
+async function resolveBoxAccessToken(): Promise<string | null> {
+  const cfg = getBoxConfig();
+
+  if (cachedCcgToken && cachedCcgToken.expiresAt > Date.now() + 60_000) {
+    return cachedCcgToken.token;
+  }
+
+  if (cfg.hasCcg) {
+    try {
+      const params = new URLSearchParams({
+        grant_type: "client_credentials",
+        client_id: cfg.clientId,
+        client_secret: cfg.clientSecret,
+        box_subject_type: cfg.enterpriseId ? "enterprise" : "user",
+        box_subject_id: cfg.enterpriseId || cfg.userId,
+      });
+      const res = await fetch("https://api.box.com/oauth2/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: params.toString(),
+      });
+      if (res.ok) {
+        const json = (await res.json()) as {
+          access_token?: string;
+          expires_in?: number;
+        };
+        if (json.access_token) {
+          cachedCcgToken = {
+            token: json.access_token,
+            expiresAt: Date.now() + (json.expires_in || 3600) * 1000,
+          };
+          return json.access_token;
+        }
+      }
+    } catch {
+      // fall through to BOX_ACCESS_TOKEN
+    }
+  }
+
+  return cfg.token || null;
 }
 
 /**
@@ -84,11 +143,12 @@ export async function getBoxVaultStatus(): Promise<BoxVaultStatus> {
     checkedAt: new Date().toISOString(),
   };
 
-  if (!cfg.configured) return base;
+  const token = await resolveBoxAccessToken();
+  if (!token) return base;
 
   try {
     const res = await fetch(`${BOX_API_BASE}/users/me`, {
-      headers: { Authorization: `Bearer ${cfg.token}` },
+      headers: { Authorization: `Bearer ${token}` },
     });
     if (!res.ok) {
       return {
@@ -283,14 +343,15 @@ export async function archiveTaskProofReceipt(
   fs.mkdirSync(localTaskDir, { recursive: true });
 
   const cfg = getBoxConfig();
+  const resolvedToken = await resolveBoxAccessToken();
   let boxFolderId: string | undefined;
   let boxSharedUrl: string | undefined;
   let liveBoxMode = false;
 
-  if (cfg.configured) {
+  if (resolvedToken) {
     const folderName = `Infinite-${safeTaskId}-${Date.now().toString().slice(-4)}`;
     const createdId = await createOrReuseBoxFolder(
-      cfg.token,
+      resolvedToken,
       folderName,
       cfg.rootFolderId
     ).catch(() => null);
@@ -298,7 +359,7 @@ export async function archiveTaskProofReceipt(
       boxFolderId = createdId;
       liveBoxMode = true;
       boxSharedUrl =
-        (await createBoxSharedLink(cfg.token, createdId).catch(() => null)) ||
+        (await createBoxSharedLink(resolvedToken, createdId).catch(() => null)) ||
         `https://app.box.com/folder/${createdId}`;
     }
   }
@@ -447,10 +508,10 @@ export async function archiveTaskProofReceipt(
     fs.writeFileSync(filePath, item.buffer);
 
     let boxFileId: string | undefined;
-    if (liveBoxMode && boxFolderId) {
+    if (liveBoxMode && boxFolderId && resolvedToken) {
       boxFileId =
         (await uploadArtifactToBox(
-          cfg.token,
+          resolvedToken,
           boxFolderId,
           item.name,
           item.buffer,
@@ -540,9 +601,9 @@ export async function archiveTaskProofReceipt(
   // Write manifest file & upload to Box as well
   const manifestBuf = Buffer.from(JSON.stringify(receipt, null, 2), "utf8");
   fs.writeFileSync(path.join(localTaskDir, "proof-receipt.json"), manifestBuf);
-  if (liveBoxMode && boxFolderId) {
+  if (liveBoxMode && boxFolderId && resolvedToken) {
     const manifestFileId = await uploadArtifactToBox(
-      cfg.token,
+      resolvedToken,
       boxFolderId,
       "proof-receipt.json",
       manifestBuf,

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type {
   AgentTask,
   BoxVaultStatus,
@@ -85,6 +85,15 @@ export function LibraryView({
   const [editContent, setEditContent] = useState("");
   const [archiving, setArchiving] = useState(false);
   const [capInput, setCapInput] = useState(String(task?.budgetCapUsd || 15));
+  const [capError, setCapError] = useState<string | null>(null);
+
+  // Sync cap input whenever the selected task changes or updates live via WebSocket from another tab
+  useEffect(() => {
+    if (task && Number.isFinite(task.budgetCapUsd)) {
+      setCapInput(String(task.budgetCapUsd));
+      setCapError(null);
+    }
+  }, [task?.id, task?.budgetCapUsd]);
 
   const receipt = task?.proofReceipt ?? null;
   const ledger = task?.resilience?.budgetLedger;
@@ -347,34 +356,65 @@ export function LibraryView({
 
             {/* Interactive Pause-Proof Cap Control */}
             <form
+              noValidate
               onSubmit={(e) => {
                 e.preventDefault();
-                const parsed = Number(capInput);
-                if (Number.isFinite(parsed) && parsed >= 1) {
-                  void onUpdateBudgetCap(parsed);
+                const trimmed = capInput.trim();
+                const parsed = Number(trimmed);
+                if (
+                  !trimmed ||
+                  !Number.isFinite(parsed) ||
+                  parsed < 1 ||
+                  parsed > 500
+                ) {
+                  setCapError("Enter a budget cap between $1 and $500.");
+                  return;
                 }
+                setCapError(null);
+                void onUpdateBudgetCap(Math.round(parsed * 100) / 100);
               }}
-              className="flex items-center gap-2"
+              className="flex flex-col gap-1.5"
             >
-              <label className="text-[12px] text-[var(--ink-secondary)]">
-                Hard cap ($)
-              </label>
-              <input
-                type="number"
-                min={1}
-                max={500}
-                step={1}
-                value={capInput}
-                onChange={(e) => setCapInput(e.target.value)}
-                className="w-[82px] rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-1 text-[12.5px] font-medium text-[var(--ink-primary)] focus:border-[var(--accent-blue)] focus:outline-none"
-              />
-              <button
-                type="submit"
-                disabled={!task}
-                className="cursor-pointer rounded-full bg-[var(--bg-card)] px-3 py-1 text-[12px] font-medium text-[var(--ink-primary)] hover:bg-[var(--bg-active-row)] disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                Set cap
-              </button>
+              <div className="flex items-center gap-2">
+                <label
+                  htmlFor="library-budget-cap-input"
+                  className="text-[12px] text-[var(--ink-secondary)]"
+                >
+                  Hard cap ($)
+                </label>
+                <input
+                  id="library-budget-cap-input"
+                  type="number"
+                  min={1}
+                  max={500}
+                  step={1}
+                  value={capInput}
+                  onChange={(e) => {
+                    setCapInput(e.target.value);
+                    if (capError) setCapError(null);
+                  }}
+                  className={`w-[88px] rounded-full border bg-[var(--bg-card)] px-3 py-1 text-[12.5px] font-medium text-[var(--ink-primary)] focus:outline-none ${
+                    capError
+                      ? "border-[var(--accent-red)]"
+                      : "border-[var(--border-subtle)] focus:border-[var(--accent-blue)]"
+                  }`}
+                />
+                <button
+                  type="submit"
+                  disabled={!task}
+                  className="cursor-pointer rounded-full bg-[var(--bg-card)] px-3 py-1 text-[12px] font-medium text-[var(--ink-primary)] hover:bg-[var(--bg-active-row)] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  Set cap
+                </button>
+              </div>
+              {capError && (
+                <div
+                  role="alert"
+                  className="text-[11.5px] font-medium text-[var(--accent-red)]"
+                >
+                  {capError}
+                </div>
+              )}
             </form>
 
             <div className="flex flex-col gap-[10px]">

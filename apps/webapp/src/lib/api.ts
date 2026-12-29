@@ -260,8 +260,10 @@ export async function inspectProjectContext(
     credentials: "include",
     body: JSON.stringify(input),
   });
-  if (!res.ok) throw new Error("Failed to inspect project");
-  const data = await res.json();
+  const data = await res.json().catch(() => null);
+  if (!res.ok) {
+    throw new Error(data?.error || "Failed to inspect project");
+  }
   return data.projectContext;
 }
 

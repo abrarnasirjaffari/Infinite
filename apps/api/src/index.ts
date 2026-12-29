@@ -34,7 +34,9 @@ import {
 } from "./planner/fastDecision.js";
 import { generatePmBrainPlan } from "./planner/pmBrain.js";
 import {
+  ProjectValidationError,
   resolveProjectContext,
+  validateProjectContextInput,
   type ProjectContextInput,
 } from "./planner/projectInspector.js";
 import {
@@ -1282,6 +1284,10 @@ app.post("/api/brain/inspect-project", async (req, res) => {
     });
     res.json({ projectContext });
   } catch (err) {
+    if (err instanceof ProjectValidationError) {
+      res.status(err.statusCode).json({ error: err.message });
+      return;
+    }
     res.status(500).json({
       error:
         err instanceof Error ? err.message : "Failed to inspect project context",
@@ -2238,6 +2244,23 @@ function fingerprintSubmission(parts: string[]): string {
   return crypto.createHash("sha256").update(parts.join("\u001f")).digest("hex");
 }
 
+const MIN_BUDGET_CAP_USD = 1;
+const MAX_BUDGET_CAP_USD = 500;
+
+function parseStrictBudgetCapUsd(raw: unknown, defaultVal?: number): number | null {
+  if (raw === undefined || raw === null || raw === "") {
+    return defaultVal !== undefined ? defaultVal : null;
+  }
+  if (typeof raw === "boolean" || typeof raw === "object") {
+    return null;
+  }
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < MIN_BUDGET_CAP_USD || n > MAX_BUDGET_CAP_USD) {
+    return null;
+  }
+  return Math.round(n * 100) / 100;
+}
+
 app.post("/api/tasks", (req, res) => {
   if (typeof req.body?.instruction !== "string") {
     res.status(400).json({ error: "Instruction must be a non-empty string." });
@@ -2253,7 +2276,15 @@ app.post("/api/tasks", (req, res) => {
     return;
   }
   const instruction = sanitizeInstructionInput(rawInstruction);
-  const budgetCapUsd = Number(req.body?.budgetCapUsd ?? 15);
+  const budgetCapUsd = parseStrictBudgetCapUsd(req.body?.budgetCapUsd, 15);
+  if (budgetCapUsd === null) {
+    res.status(400).json({
+      error: `Budget cap must be a finite number between $${MIN_BUDGET_CAP_USD} and $${MAX_BUDGET_CAP_USD}.`,
+      min: MIN_BUDGET_CAP_USD,
+      max: MAX_BUDGET_CAP_USD,
+    });
+    return;
+  }
   if (!instruction) {
     res.status(400).json({ error: "Please enter an instruction." });
     return;
@@ -2268,6 +2299,18 @@ app.post("/api/tasks", (req, res) => {
   }
 
   const rawProj = req.body?.projectContext as ProjectContextInput | undefined;
+  try {
+    validateProjectContextInput(rawProj);
+  } catch (err) {
+    if (err instanceof ProjectValidationError) {
+      res.status(err.statusCode).json({ error: err.message });
+      return;
+    }
+    res.status(400).json({
+      error: err instanceof Error ? err.message : "Invalid project context.",
+    });
+    return;
+  }
   const initialProjectMode: ProjectMode =
     rawProj?.mode === "existing_github" || rawProj?.repoUrl
       ? "existing_github"
@@ -2951,9 +2994,13 @@ app.put("/api/budget/:taskId/cap", async (req, res) => {
     res.status(404).json({ error: "Task not found." });
     return;
   }
-  const nextCap = Number(req.body?.budgetCapUsd);
-  if (!Number.isFinite(nextCap) || nextCap < 1) {
-    res.status(400).json({ error: "budgetCapUsd must be a positive number." });
+  const nextCap = parseStrictBudgetCapUsd(req.body?.budgetCapUsd);
+  if (nextCap === null) {
+    res.status(400).json({
+      error: `Budget cap must be a finite number between $${MIN_BUDGET_CAP_USD} and $${MAX_BUDGET_CAP_USD}.`,
+      min: MIN_BUDGET_CAP_USD,
+      max: MAX_BUDGET_CAP_USD,
+    });
     return;
   }
   const budget = await updateTaskBudgetCap(task, nextCap);

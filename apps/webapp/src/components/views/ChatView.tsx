@@ -351,9 +351,14 @@ export function ChatView({
   const [budgetCap, setBudgetCap] = useState<number>(
     selectedTask?.budgetCapUsd || 15
   );
+  const [budgetDraft, setBudgetDraft] = useState<string>(
+    String(selectedTask?.budgetCapUsd || 15)
+  );
+  const [budgetError, setBudgetError] = useState<string | null>(null);
   const [editingBudget, setEditingBudget] = useState(false);
   const [projectMode, setProjectMode] = useState<ProjectMode>("new");
   const [repoOrPath, setRepoOrPath] = useState("");
+  const [projectError, setProjectError] = useState<string | null>(null);
   const [inspectedPreview, setInspectedPreview] =
     useState<ProjectContext | null>(null);
   const [inspecting, setInspecting] = useState(false);
@@ -425,9 +430,33 @@ export function ChatView({
     threadEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [threadMessages.length, streamingMessage?.text, selectedTask?.id]);
 
+  useEffect(() => {
+    if (selectedTask && Number.isFinite(selectedTask.budgetCapUsd)) {
+      setBudgetCap(selectedTask.budgetCapUsd);
+      setBudgetDraft(String(selectedTask.budgetCapUsd));
+      setBudgetError(null);
+    }
+  }, [selectedTask?.id, selectedTask?.budgetCapUsd]);
+
+  function commitBudgetDraft(): number | null {
+    const trimmed = budgetDraft.trim();
+    const parsed = Number(trimmed);
+    if (!trimmed || !Number.isFinite(parsed) || parsed < 1 || parsed > 500) {
+      setBudgetError("Budget cap must be a number between $1 and $500.");
+      return null;
+    }
+    const rounded = Math.round(parsed * 100) / 100;
+    setBudgetCap(rounded);
+    setBudgetDraft(String(rounded));
+    setBudgetError(null);
+    setEditingBudget(false);
+    return rounded;
+  }
+
   async function handleInspectCurrentProject() {
     if (projectMode === "new" || inspecting) return;
     setInspecting(true);
+    setProjectError(null);
     try {
       const target =
         projectMode === "existing_github"
@@ -443,7 +472,15 @@ export function ChatView({
                 repoOrPath.trim() || localProjects[0]?.path || "F:\\HackMas",
             };
       const ctx = await onInspectProject(target);
-      if (ctx) setInspectedPreview(ctx);
+      if (ctx) {
+        setInspectedPreview(ctx);
+        setProjectError(null);
+      }
+    } catch (err) {
+      setInspectedPreview(null);
+      setProjectError(
+        err instanceof Error ? err.message : "Invalid project repository or path."
+      );
     } finally {
       setInspecting(false);
     }
@@ -593,6 +630,20 @@ export function ChatView({
         return;
       }
 
+      let effectiveBudgetCap = budgetCap;
+      if (editingBudget) {
+        const validated = commitBudgetDraft();
+        if (validated === null) return;
+        effectiveBudgetCap = validated;
+      } else if (
+        !Number.isFinite(effectiveBudgetCap) ||
+        effectiveBudgetCap < 1 ||
+        effectiveBudgetCap > 500
+      ) {
+        setBudgetError("Budget cap must be a number between $1 and $500.");
+        return;
+      }
+
       const projectContext: TaskProjectInput =
         projectMode === "existing_github"
           ? {
@@ -610,7 +661,7 @@ export function ChatView({
 
       await onStartGoal(
         text,
-        budgetCap,
+        effectiveBudgetCap,
         projectContext,
         makeSubmitIdempotencyKey("goal")
       );
@@ -1466,6 +1517,7 @@ export function ChatView({
 
         {/* Bottom Pill Composer + New / Existing Project Switcher */}
         <form
+          noValidate
           onSubmit={handleSubmit}
           className="shrink-0 px-5 pb-[20px] pt-[8px] lg:px-[44px]"
         >
@@ -1492,7 +1544,11 @@ export function ChatView({
                     <button
                       key={id}
                       type="button"
-                      onClick={() => setProjectMode(id)}
+                      onClick={() => {
+                        setProjectMode(id);
+                        setProjectError(null);
+                        setInspectedPreview(null);
+                      }}
                       className={`inline-flex cursor-pointer items-center gap-[5px] rounded-full px-[11px] py-[4px] text-[12px] font-medium transition-colors ${
                         active
                           ? "bg-[var(--ink-primary)] text-[var(--bg-app)]"
@@ -1513,6 +1569,7 @@ export function ChatView({
                       onChange={(e) => {
                         setRepoOrPath(e.target.value);
                         setInspectedPreview(null);
+                        if (projectError) setProjectError(null);
                       }}
                       placeholder={
                         projectMode === "existing_github"
@@ -1560,6 +1617,16 @@ export function ChatView({
                 </div>
               )}
 
+              {projectMode !== "new" && projectError && (
+                <div
+                  role="alert"
+                  className="mb-[8px] flex items-center gap-2 rounded-[12px] border border-[var(--accent-red)]/35 bg-[var(--bg-danger-soft)] px-[12px] py-[7px] text-[12px] font-medium text-[var(--accent-red)]"
+                >
+                  <AlertTriangle className="size-[14px] shrink-0" />
+                  <span className="min-w-0 break-words">{projectError}</span>
+                </div>
+              )}
+
               {projectMode !== "new" && inspectedPreview && (
                 <div className="mb-[8px] flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-card)] px-[12px] py-[6px] text-[11.5px]">
                   <span className="truncate text-[var(--ink-primary)]">
@@ -1577,6 +1644,16 @@ export function ChatView({
                 </div>
               )}
             </>
+          )}
+
+          {budgetError && (
+            <div
+              role="alert"
+              className="mb-[6px] flex items-center gap-1.5 px-[12px] text-[11.5px] font-medium text-[var(--accent-red)]"
+            >
+              <AlertTriangle className="size-[13px] shrink-0" />
+              <span>{budgetError}</span>
+            </div>
           )}
 
           {(promptNotice || prompt.length >= 3200) && (
@@ -1659,23 +1736,46 @@ export function ChatView({
               {!selectedTask &&
                 (editingBudget ? (
                   <input
+                    id="chat-budget-cap-input"
                     type="number"
                     min={1}
                     max={500}
-                    value={budgetCap}
-                    onChange={(e) => setBudgetCap(Number(e.target.value) || 15)}
-                    onBlur={() => setEditingBudget(false)}
+                    step={1}
+                    aria-label="Hard budget cap in USD"
+                    value={budgetDraft}
+                    onChange={(e) => {
+                      setBudgetDraft(e.target.value);
+                      if (budgetError) setBudgetError(null);
+                    }}
+                    onBlur={() => {
+                      commitBudgetDraft();
+                    }}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter") setEditingBudget(false);
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        commitBudgetDraft();
+                      } else if (e.key === "Escape") {
+                        setBudgetDraft(String(budgetCap));
+                        setBudgetError(null);
+                        setEditingBudget(false);
+                      }
                     }}
                     autoFocus
-                    className="w-[62px] rounded-full border border-[var(--accent-blue)] bg-[var(--bg-card)] px-[10px] py-[5px] text-center text-[12px] font-medium text-[var(--ink-primary)] focus:outline-none"
+                    className={`w-[72px] rounded-full border bg-[var(--bg-card)] px-[10px] py-[5px] text-center text-[12px] font-medium text-[var(--ink-primary)] focus:outline-none ${
+                      budgetError
+                        ? "border-[var(--accent-red)]"
+                        : "border-[var(--accent-blue)]"
+                    }`}
                   />
                 ) : (
                   <button
                     type="button"
-                    onClick={() => setEditingBudget(true)}
-                    title="Edit hard budget cap"
+                    onClick={() => {
+                      setBudgetDraft(String(budgetCap));
+                      setBudgetError(null);
+                      setEditingBudget(true);
+                    }}
+                    title="Edit hard budget cap ($1–$500)"
                     className="cursor-pointer rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-[11px] py-[6px] text-[12px] font-medium text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
                   >
                     ${budgetCap}

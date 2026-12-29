@@ -163,6 +163,7 @@ export function InfiniteWorkspace() {
   const [agentIdentity, setAgentIdentity] =
     useState<DedicatedAgentIdentity | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const hydrateSeqRef = useRef(0);
   const [apiConnected, setApiConnected] = useState(false);
   const [initialLoadDone, setInitialLoadDone] = useState(false);
   const [reconnecting, setReconnecting] = useState(false);
@@ -211,6 +212,44 @@ export function InfiniteWorkspace() {
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
   }, [theme]);
+
+  // Restore last active screen across F5 refresh (without SSR hydration mismatch)
+  useEffect(() => {
+    try {
+      const savedScreen = window.sessionStorage.getItem("infinite:activeScreen");
+      if (
+        savedScreen === "chat" ||
+        savedScreen === "goals" ||
+        savedScreen === "approvals" ||
+        savedScreen === "library" ||
+        savedScreen === "settings"
+      ) {
+        setActiveScreen(savedScreen);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  useEffect(() => {
+    try {
+      window.sessionStorage.setItem("infinite:activeScreen", activeScreen);
+    } catch {
+      // ignore storage errors
+    }
+  }, [activeScreen]);
+
+  useEffect(() => {
+    try {
+      if (selectedId) {
+        window.sessionStorage.setItem("infinite:selectedTaskId", selectedId);
+      } else if (initialLoadDone) {
+        window.sessionStorage.removeItem("infinite:selectedTaskId");
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [selectedId, initialLoadDone]);
 
   // Detect Tauri v2 Desktop shell & subscribe to system tray menu events
   useEffect(() => {
@@ -291,6 +330,7 @@ export function InfiniteWorkspace() {
   }, [tasks, selectedTask, selectedBudgetPct, apiConnected]);
 
   async function hydrateFromApi(silent = false): Promise<boolean> {
+    const seq = ++hydrateSeqRef.current;
     try {
       const [
         loadedTasks,
@@ -329,10 +369,20 @@ export function InfiniteWorkspace() {
         fetchVoiceStatus().catch(() => null),
         fetchTelemetryStatus().catch(() => null),
       ]);
+      if (seq !== hydrateSeqRef.current) return false;
       setTasks(loadedTasks);
       setSelectedId((cur) => {
         if (cur && loadedTasks.some((t) => t.id === cur)) return cur;
-        return loadedTasks[0]?.id ?? null;
+        try {
+          const savedId = window.sessionStorage.getItem("infinite:selectedTaskId");
+          if (savedId && loadedTasks.some((t) => t.id === savedId)) {
+            return savedId;
+          }
+        } catch {
+          // ignore storage errors
+        }
+        const firstActive = loadedTasks.find((t) => !t.archived);
+        return firstActive?.id ?? loadedTasks[0]?.id ?? null;
       });
       setProfile(loadedProfile);
       setSpriteStatus(loadedSprite);
@@ -1035,16 +1085,20 @@ export function InfiniteWorkspace() {
   async function handleInspectProject(
     input: TaskProjectInput
   ): Promise<ProjectContext | null> {
-    if (!apiConnected) return null;
+    if (!apiConnected) {
+      throw new Error("Control Plane API is offline — start `pnpm dev:api` first.");
+    }
     try {
       const ctx = await inspectProjectContext(input);
       showToast(
         `Inspected ${ctx.repoUrl || ctx.localPath} (${(ctx.detectedStack || []).slice(0, 3).join(", ")})`
       );
       return ctx;
-    } catch {
-      showToast("Failed to inspect existing project.");
-      return null;
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : "Failed to inspect existing project.";
+      showToast(message);
+      throw new Error(message);
     }
   }
 

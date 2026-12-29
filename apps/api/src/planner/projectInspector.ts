@@ -9,35 +9,221 @@ export interface ProjectContextInput {
   localPath?: string;
 }
 
-const GITHUB_URL_RE =
-  /(?:https?:\/\/)?(?:www\.)?github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?(?:\/|$|\s)/i;
+export class ProjectValidationError extends Error {
+  statusCode: number;
+  constructor(message: string, statusCode = 400) {
+    super(message);
+    this.name = "ProjectValidationError";
+    this.statusCode = statusCode;
+  }
+}
+
+const GITHUB_SLUG_SEGMENT_RE = /^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,98}[A-Za-z0-9])?$/;
 
 export function parseGitHubOwnerRepo(
   input?: string
 ): { owner: string; repo: string; normalizedUrl: string } | null {
-  if (!input) return null;
+  if (!input || typeof input !== "string") return null;
   const trimmed = input.trim();
-  const urlMatch = trimmed.match(GITHUB_URL_RE);
-  if (urlMatch) {
-    const owner = urlMatch[1];
-    const repo = urlMatch[2].replace(/\.git$/i, "");
-    return {
-      owner,
-      repo,
-      normalizedUrl: `https://github.com/${owner}/${repo}`,
-    };
+  if (!trimmed || trimmed.length > 300 || /[\u0000-\u001F\s]/.test(trimmed)) {
+    return null;
   }
-  const slugMatch = trimmed.match(/^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/);
-  if (slugMatch) {
-    const owner = slugMatch[1];
-    const repo = slugMatch[2].replace(/\.git$/i, "");
-    return {
-      owner,
-      repo,
-      normalizedUrl: `https://github.com/${owner}/${repo}`,
-    };
+
+  // Explicitly reject dangerous or non-HTTP(S) URI schemes (e.g. file://, javascript:, data:, ssh:)
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+        return null;
+      }
+      const host = parsed.hostname.toLowerCase();
+      if (host !== "github.com" && host !== "www.github.com") {
+        return null;
+      }
+      const parts = parsed.pathname
+        .split("/")
+        .map((p) => p.trim())
+        .filter(Boolean);
+      if (parts.length < 2) return null;
+      const owner = parts[0];
+      const repo = parts[1].replace(/\.git$/i, "");
+      if (
+        owner === ".." ||
+        repo === ".." ||
+        !GITHUB_SLUG_SEGMENT_RE.test(owner) ||
+        !GITHUB_SLUG_SEGMENT_RE.test(repo)
+      ) {
+        return null;
+      }
+      return {
+        owner,
+        repo,
+        normalizedUrl: `https://github.com/${owner}/${repo}`,
+      };
+    } catch {
+      return null;
+    }
   }
-  return null;
+
+  // Allow bare github.com/owner/repo or owner/repo slug (no scheme, no colons)
+  if (trimmed.includes(":")) return null;
+  const withoutHost = trimmed.replace(/^(?:www\.)?github\.com\//i, "");
+  const parts = withoutHost.split("/").filter(Boolean);
+  if (parts.length !== 2) return null;
+  const owner = parts[0];
+  const repo = parts[1].replace(/\.git$/i, "");
+  if (
+    owner === ".." ||
+    repo === ".." ||
+    !GITHUB_SLUG_SEGMENT_RE.test(owner) ||
+    !GITHUB_SLUG_SEGMENT_RE.test(repo)
+  ) {
+    return null;
+  }
+  return {
+    owner,
+    repo,
+    normalizedUrl: `https://github.com/${owner}/${repo}`,
+  };
+}
+
+const BLOCKED_WIN_PREFIXES = [
+  "c:\\windows",
+  "c:\\program files",
+  "c:\\program files (x86)",
+  "c:\\programdata",
+  "c:\\system volume information",
+  "c:\\recovery",
+  "c:\\$recycle.bin",
+];
+
+const BLOCKED_POSIX_PREFIXES = [
+  "/etc",
+  "/usr",
+  "/bin",
+  "/sbin",
+  "/lib",
+  "/lib64",
+  "/var",
+  "/proc",
+  "/sys",
+  "/dev",
+  "/boot",
+  "/root",
+  "/system",
+  "/library",
+  "/applications",
+  "/private",
+];
+
+const BLOCKED_SENSITIVE_SEGMENTS = new Set([
+  ".ssh",
+  ".gnupg",
+  ".aws",
+  ".kube",
+  "appdata",
+  "system32",
+  "syswow64",
+]);
+
+export function validateLocalProjectPath(rawPath: string): string {
+  if (typeof rawPath !== "string" || !rawPath.trim()) {
+    throw new ProjectValidationError("Please enter a local project folder path.", 400);
+  }
+  const trimmed = rawPath.trim();
+  if (/[\u0000-\u001F]/.test(trimmed) || /^[a-zA-Z]{2,}:\/\//.test(trimmed)) {
+    throw new ProjectValidationError(
+      "Invalid local folder path — use a standard project directory path.",
+      400
+    );
+  }
+
+  const resolved = path.resolve(trimmed);
+  const parsedRoot = path.parse(resolved).root;
+  const normWin = resolved.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+  const normPosix = resolved.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+
+  // Block drive/filesystem roots (e.g. C:\, F:\, /)
+  if (
+    resolved === parsedRoot ||
+    /^[a-z]:$/i.test(normWin) ||
+    normPosix === "" ||
+    normPosix === "/"
+  ) {
+    throw new ProjectValidationError(
+      `Access denied: "${resolved}" is a filesystem root. Select a specific project folder.`,
+      400
+    );
+  }
+
+  // Block top-level home container directories (e.g. C:\Users, /Users, /home)
+  if (
+    normWin === "c:\\users" ||
+    normPosix === "/users" ||
+    normPosix === "/home"
+  ) {
+    throw new ProjectValidationError(
+      `Access denied: "${resolved}" is a top-level users directory. Select a specific project folder.`,
+      400
+    );
+  }
+
+  // Block OS system directories
+  for (const prefix of BLOCKED_WIN_PREFIXES) {
+    if (normWin === prefix || normWin.startsWith(`${prefix}\\`)) {
+      throw new ProjectValidationError(
+        `Access denied: "${resolved}" is a protected system directory.`,
+        400
+      );
+    }
+  }
+  for (const prefix of BLOCKED_POSIX_PREFIXES) {
+    if (normPosix === prefix || normPosix.startsWith(`${prefix}/`)) {
+      throw new ProjectValidationError(
+        `Access denied: "${resolved}" is a protected system directory.`,
+        400
+      );
+    }
+  }
+
+  // Block sensitive credential/system segments anywhere in the path
+  const segments = resolved
+    .split(/[\\/]+/)
+    .map((s) => s.toLowerCase())
+    .filter(Boolean);
+  for (const seg of segments) {
+    if (BLOCKED_SENSITIVE_SEGMENTS.has(seg)) {
+      throw new ProjectValidationError(
+        `Access denied: "${resolved}" contains protected directory "${seg}".`,
+        400
+      );
+    }
+  }
+
+  // Require the folder to actually exist and be a directory
+  if (!fs.existsSync(resolved)) {
+    throw new ProjectValidationError(
+      `Local folder not found: "${resolved}". Choose an existing project directory.`,
+      400
+    );
+  }
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(resolved);
+  } catch {
+    throw new ProjectValidationError(
+      `Cannot access local folder: "${resolved}".`,
+      400
+    );
+  }
+  if (!stat.isDirectory()) {
+    throw new ProjectValidationError(
+      `"${resolved}" is a file, not a folder. Select a project directory.`,
+      400
+    );
+  }
+
+  return resolved;
 }
 
 function detectStackFromPackageJson(pkg: Record<string, unknown>): {
@@ -85,18 +271,10 @@ async function inspectGitHubRepo(
 ): Promise<ProjectContext> {
   const parsed = parseGitHubOwnerRepo(rawUrl);
   if (!parsed) {
-    return {
-      mode: "existing_github",
-      repoUrl: rawUrl,
-      branch: requestedBranch || "main",
-      detectedStack: ["GitHub Repository"],
-      detectedSummary: `Existing GitHub repo "${rawUrl}" — will clone with infinite[bot] 1-hour scoped token after saving pre-edit Sprite checkpoint.`,
-      conventions: [
-        "Save Fly.io Sprite checkpoint before modifying existing files",
-        "Open clean Draft PR via infinite[bot] instead of pushing directly to main",
-      ],
-      autoSnapshotRequired: true,
-    };
+    throw new ProjectValidationError(
+      `Invalid GitHub repository URL "${rawUrl.slice(0, 80)}". Use https://github.com/owner/repo or owner/repo.`,
+      400
+    );
   }
 
   const { owner, repo, normalizedUrl } = parsed;
@@ -127,6 +305,28 @@ async function inspectGitHubRepo(
         signal: AbortSignal.timeout(6000),
       }),
     ]);
+
+    if (repoRes.status === 404 || repoRes.status === 410) {
+      throw new ProjectValidationError(
+        `GitHub repository "${owner}/${repo}" was not found (404). Check the URL or repository access.`,
+        404
+      );
+    }
+
+    if (!repoRes.ok) {
+      // If GitHub REST API returned 401/403 (rate limit or token mismatch), verify existence via HEAD
+      const headRes = await fetch(normalizedUrl, {
+        method: "HEAD",
+        redirect: "follow",
+        signal: AbortSignal.timeout(5000),
+      }).catch(() => null);
+      if (headRes && (headRes.status === 404 || headRes.status === 410)) {
+        throw new ProjectValidationError(
+          `GitHub repository "${owner}/${repo}" was not found (404). Check the URL or repository access.`,
+          404
+        );
+      }
+    }
 
     if (repoRes.ok) {
       const repoData = (await repoRes.json()) as {
@@ -173,8 +373,11 @@ async function inspectGitHubRepo(
         }
       }
     }
-  } catch {
-    // Graceful fallback if private repo or rate-limited
+  } catch (err) {
+    if (err instanceof ProjectValidationError) {
+      throw err;
+    }
+    // Graceful fallback if network timeout or GitHub API rate-limited
     stack.add("GitHub Repo");
   }
 
@@ -194,7 +397,7 @@ async function inspectGitHubRepo(
 }
 
 function inspectLocalFolder(rawPath: string): ProjectContext {
-  const resolved = path.resolve(rawPath.trim());
+  const resolved = validateLocalProjectPath(rawPath);
   const stack = new Set<string>();
   const conventions: string[] = [
     "Save Fly.io Sprite checkpoint before editing existing local project files",
@@ -275,29 +478,59 @@ function inspectLocalFolder(rawPath: string): ProjectContext {
   };
 }
 
+export function validateProjectContextInput(input?: ProjectContextInput): void {
+  if (!input) return;
+  if (input.mode === "existing_github" || input.repoUrl !== undefined) {
+    const raw = (input.repoUrl || "").trim();
+    if (input.mode === "existing_github" || raw.length > 0) {
+      const parsed = parseGitHubOwnerRepo(raw);
+      if (!parsed) {
+        throw new ProjectValidationError(
+          `Invalid GitHub repository URL "${raw.slice(0, 80)}". Use https://github.com/owner/repo or owner/repo.`,
+          400
+        );
+      }
+    }
+  }
+  if (input.mode === "existing_local" || input.localPath !== undefined) {
+    const raw = (input.localPath || "").trim();
+    if (input.mode === "existing_local" || raw.length > 0) {
+      validateLocalProjectPath(raw);
+    }
+  }
+}
+
 export async function resolveProjectContext(
   instruction: string,
   input?: ProjectContextInput
 ): Promise<ProjectContext> {
-  // 1. Explicit mode from UI/API
+  // 1. Explicit mode from UI/API (strictly validated — throws ProjectValidationError)
   if (input?.mode === "existing_github" || input?.repoUrl?.trim()) {
-    return inspectGitHubRepo(input.repoUrl || instruction, input.branch);
+    return inspectGitHubRepo(input.repoUrl || "", input.branch);
   }
   if (input?.mode === "existing_local" || input?.localPath?.trim()) {
-    return inspectLocalFolder(input.localPath || process.cwd());
+    return inspectLocalFolder(input.localPath || "");
   }
 
-  // 2. Smart auto-detection directly from the prompt text
+  // 2. Smart auto-detection directly from the prompt text (best-effort, falls back to "new")
   const embeddedRepo = parseGitHubOwnerRepo(instruction);
   if (embeddedRepo) {
-    return inspectGitHubRepo(embeddedRepo.normalizedUrl);
+    try {
+      return await inspectGitHubRepo(embeddedRepo.normalizedUrl);
+    } catch {
+      // Fall through to isolated new Sprite if auto-detected text isn't an accessible repo
+    }
   }
 
   const localPathMatch = instruction.match(
     /(?:[A-Za-z]:\\[^\s"']+|\/(?:Users|home|workspace|var|opt)\/[^\s"']+)/
   );
   if (localPathMatch) {
-    return inspectLocalFolder(localPathMatch[0]);
+    try {
+      return inspectLocalFolder(localPathMatch[0]);
+    } catch {
+      // Never auto-attach blocked/invalid local paths from free-form prompt text
+    }
   }
 
   // 3. Default: brand-new project on persistent Fly.io Sprite

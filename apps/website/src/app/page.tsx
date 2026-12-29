@@ -15,12 +15,6 @@ const PARTNERS = [
     h: 20,
   },
   {
-    name: "Google Gemini",
-    src: "/assets/20e04f3a7bb9afd5.svg",
-    w: 20,
-    h: 20,
-  },
-  {
     name: "Box",
     src: "/assets/c8476536fcf789b3.svg",
     w: 20,
@@ -180,7 +174,7 @@ export default function LandingPage() {
           <p className="text-center text-[14px] font-normal text-[#6b6960]">
             Powered by persistent Fly.io Sprites and open infrastructure
           </p>
-          <div className="grid w-full grid-cols-2 gap-[12px] sm:grid-cols-4 lg:grid-cols-7">
+          <div className="grid w-full grid-cols-2 gap-[12px] sm:grid-cols-3 lg:grid-cols-6">
             {PARTNERS.map((partner) => (
               <div
                 key={partner.name}

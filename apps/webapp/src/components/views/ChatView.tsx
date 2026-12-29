@@ -786,6 +786,63 @@ export function ChatView({
           ) : null}
         </div>
 
+        {/* Muse-Style Clickable Starter Ideas Strip */}
+        <div className="shrink-0 px-5 pt-[6px] lg:px-[44px]">
+          <div className="flex flex-wrap items-center gap-[6px]">
+            <span className="text-[11px] font-medium text-[var(--ink-secondary)]">
+              Ideas:
+            </span>
+            {[
+              {
+                label: "Startup site like Stripe ($15)",
+                mode: "new" as ProjectMode,
+                budget: 15,
+                prompt:
+                  "Create my startup website like Stripe — Home, Pricing with annual toggle, Docs, and Contact. Verify mobile & desktop with Blood Browser and ask before publishing.",
+              },
+              {
+                label: "Fix GitHub bug & Draft PR ($8)",
+                mode: "existing_github" as ProjectMode,
+                budget: 8,
+                repo: "https://github.com/abrarnasirjaffari/Infinite",
+                prompt:
+                  "Inspect my existing repo, fix mobile spacing issues, run Blood Browser QA checks, and open a Draft PR as infinite[bot].",
+              },
+              {
+                label: "Competitor pricing brief ($6)",
+                mode: "new" as ProjectMode,
+                budget: 6,
+                prompt:
+                  "Use Blood Browser to research top 3 cloud sandbox competitors, build a clean pricing comparison report, and archive Proof Receipt in Box.",
+              },
+              {
+                label: "Audit local app QA ($10)",
+                mode: "existing_local" as ProjectMode,
+                budget: 10,
+                prompt:
+                  "Audit my local project for responsive layout bugs, console errors, and leaked secrets, then fix and verify.",
+              },
+            ].map((idea) => (
+              <button
+                key={idea.label}
+                type="button"
+                onClick={() => {
+                  setProjectMode(idea.mode);
+                  setBudgetCap(idea.budget);
+                  if (idea.repo) setRepoOrPath(idea.repo);
+                  setPrompt(idea.prompt);
+                  setTimeout(() => {
+                    document.getElementById("infinite-composer-input")?.focus();
+                  }, 30);
+                }}
+                className="cursor-pointer rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-[10px] py-[4px] text-[11.5px] font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--accent-blue)] hover:text-[var(--ink-primary)]"
+              >
+                {idea.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
         {/* Bottom Pill Composer + New / Existing Project Switcher */}
         <form
           onSubmit={handleSubmit}

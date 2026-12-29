@@ -21,6 +21,7 @@ import type {
   MemoryEntry,
   PermissionMode,
   PineconeMemoryStatus,
+  PostHogTelemetrySummary,
   ProjectContext,
   ProjectMode,
   RiskyActionType,
@@ -780,4 +781,28 @@ export async function submitVoiceTranscript(input: {
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || "Voice transcription failed");
   return data;
+}
+
+export async function fetchTelemetryStatus(): Promise<PostHogTelemetrySummary> {
+  const res = await fetch(`${API_URL}/api/telemetry/status`, {
+    cache: "no-store",
+    credentials: "include",
+  });
+  if (!res.ok) throw new Error("Failed to load PostHog telemetry status");
+  return res.json();
+}
+
+export async function trackTelemetryEvent(
+  event: string,
+  properties?: Record<string, string | number | boolean>
+): Promise<PostHogTelemetrySummary | null> {
+  const res = await fetch(`${API_URL}/api/telemetry/track`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify({ event, properties }),
+  });
+  if (!res.ok) return null;
+  const data = await res.json();
+  return data.telemetry || null;
 }

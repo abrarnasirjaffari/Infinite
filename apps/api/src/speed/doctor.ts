@@ -11,6 +11,7 @@ import { getBloodBrowserStatus } from "../browser/bloodBrowser.js";
 import { channelManager } from "../channels/channelManager.js";
 import { firewallEngine } from "../firewall/firewallEngine.js";
 import { agentIdentityRuntime } from "../identity/agentIdentityRuntime.js";
+import { posthogTelemetry } from "../telemetry/posthog.js";
 import { getDeepgramVoiceStatus } from "../voice/deepgramVoice.js";
 import { getPineconeMemoryStatus } from "../memory/pineconeMemory.js";
 import { geminiClient } from "../planner/geminiClient.js";
@@ -301,6 +302,16 @@ export async function runInfiniteDoctor(): Promise<DoctorReport> {
     durationMs: Math.max(1, Date.now() - vxT0),
   };
 
+  const phT0 = Date.now();
+  const phSummary = posthogTelemetry.getSummary();
+  const telemetryCheck: DoctorCheckItem = {
+    id: "posthog_telemetry",
+    name: "PostHog Telemetry (Speed, Fix Loops & Approval Latency)",
+    status: "pass",
+    detail: `${phSummary.mode} · ${phSummary.totalEvents} events tracked · avg build=${phSummary.kpis.avgBuildSpeedMs}ms · fix loops=${phSummary.kpis.avgFixLoopCount} · approval=${phSummary.kpis.avgApprovalLatencyMs}ms`,
+    durationMs: Math.max(1, Date.now() - phT0),
+  };
+
   const checks: DoctorCheckItem[] = [
     ...spriteCheck,
     brainCheck,
@@ -313,6 +324,7 @@ export async function runInfiniteDoctor(): Promise<DoctorReport> {
     channelsCheck,
     identityCheck,
     voiceCheck,
+    telemetryCheck,
     stateCheck,
   ];
 

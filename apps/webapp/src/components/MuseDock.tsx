@@ -19,6 +19,7 @@ interface MuseDockProps {
   hasPendingApproval: boolean;
   theme: "light" | "dark";
   onToggleTheme: () => void;
+  onOpenAvatarDrawer: () => void;
   userInitials?: string;
   workosLive?: boolean;
 }
@@ -29,6 +30,7 @@ export function MuseDock({
   hasPendingApproval,
   theme,
   onToggleTheme,
+  onOpenAvatarDrawer,
   userInitials,
   workosLive,
 }: MuseDockProps) {
@@ -123,28 +125,32 @@ export function MuseDock({
         <button
           type="button"
           onClick={() => onSelectScreen("settings")}
-          title={
-            workosLive
-              ? "Settings · WorkOS Verified"
-              : "Settings & Permissions"
-          }
+          title="Settings & Channels"
           aria-label="Settings"
           aria-current={activeScreen === "settings" ? "page" : undefined}
           className={navBtnClass(activeScreen === "settings")}
         >
-          {userInitials ? (
-            <span className="text-[12px] font-semibold tracking-tight">
-              {userInitials}
-            </span>
-          ) : (
-            <Settings className="size-[19px]" strokeWidth={1.8} />
-          )}
-          {workosLive && (
-            <span
-              className="absolute right-[7px] top-[8px] size-[7px] rounded-full bg-[var(--accent-green)]"
-              aria-label="Signed in with WorkOS"
-            />
-          )}
+          <Settings className="size-[19px]" strokeWidth={1.8} />
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenAvatarDrawer}
+          title={
+            workosLive
+              ? "Activity, Permissions & PostHog Metrics (WorkOS Verified)"
+              : "Tap Avatar · Activity, Permissions & Metrics"
+          }
+          aria-label="Open Activity and Permissions Drawer"
+          className="relative flex size-[38px] cursor-pointer items-center justify-center rounded-full border border-[var(--border-card)] bg-[var(--bg-subtle)] text-[12px] font-semibold tracking-tight text-[var(--ink-primary)] transition-all hover:border-[var(--accent-blue)] hover:bg-[var(--bg-active-row)]"
+        >
+          {userInitials || "AJ"}
+          <span
+            className={`absolute -right-[1px] -top-[1px] size-[8px] rounded-full ring-2 ring-[var(--bg-app)] ${
+              workosLive ? "bg-[var(--accent-green)]" : "bg-[var(--accent-blue)]"
+            }`}
+            aria-label="Workspace active"
+          />
         </button>
       </div>
     </aside>

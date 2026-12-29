@@ -104,6 +104,7 @@ import {
   handleLivePartialTranscript,
   transcribeWithDeepgram,
 } from "./voice/deepgramVoice.js";
+import { posthogTelemetry } from "./telemetry/posthog.js";
 import type {
   AgentIdentityId,
   AgentTask,
@@ -409,6 +410,23 @@ async function runTaskMilestonesFromIndex(
           latencyMs: report.totalDurationMs,
           aiCostUsd: 0.05,
         });
+        void posthogTelemetry
+          .track({
+            event: "infinite_quality_gate_loop",
+            properties: {
+              taskId: task.id,
+              attempts: report.attempts.length,
+              fixLoops: Math.max(0, report.attempts.length - 1),
+              finalScore: report.finalScore,
+              passed: report.status === "passed",
+              browserEngine: "blood-browser",
+              durationMs: report.totalDurationMs,
+            },
+          })
+          .then(() =>
+            broadcast("telemetry:update", posthogTelemetry.getSummary())
+          )
+          .catch(() => undefined);
         step.detail = `Verified by NOCA Proof Checker (${report.finalScore}/100 across ${report.attempts.length} attempt${report.attempts.length > 1 ? "s" : ""}).`;
         broadcast("quality:report", { taskId: task.id, report });
       } catch (err) {
@@ -679,6 +697,20 @@ async function runGeminiPmBrainLoop(
       level: "success",
       message: `Planned ${planned.checklist.length} steps with ${planned.plan.activeRoles.map((r) => r.role).join("/")} via ${planned.plan.plannerModel} (${planned.plan.transport}, ${planned.plan.planningLatencyMs}ms)`,
     });
+    void posthogTelemetry
+      .track({
+        event: "infinite_goal_planned",
+        properties: {
+          taskId: task.id,
+          projectMode: planned.projectContext.mode,
+          planningLatencyMs: planned.plan.planningLatencyMs,
+          firstStepDispatchedMs: planned.plan.firstStepDispatchedMs,
+          model: planned.plan.plannerModel,
+          budgetCapUsd: task.budgetCapUsd,
+        },
+      })
+      .then(() => broadcast("telemetry:update", posthogTelemetry.getSummary()))
+      .catch(() => undefined);
 
     if (planned.projectContext.autoSnapshotRequired) {
       const preEditCkpt = await captureCheckpointForTask(
@@ -2265,6 +2297,21 @@ async function handleFirewallApprovalDecision(
     latencyMs,
     aiCostUsd: 0,
   });
+  void posthogTelemetry
+    .track({
+      event: "infinite_approval_firewall_decision",
+      distinctId: approverLabel,
+      properties: {
+        taskId: task.id,
+        decision: finalized.status,
+        scope: finalized.approvalScope || "once",
+        via,
+        approvalLatencyMs: latencyMs,
+        costSpikeTriggered: Boolean(finalized.costSpikeTriggered),
+      },
+    })
+    .then(() => broadcast("telemetry:update", posthogTelemetry.getSummary()))
+    .catch(() => undefined);
 
   if (finalized.status === "approved") {
     task.spentUsd = Number(
@@ -2579,6 +2626,33 @@ app.post("/api/voice/approval", async (req, res) => {
   broadcast("voice:update", voiceStatus);
   broadcast("task:update", task);
   res.json({ ...executed, task, voiceStatus });
+});
+
+// === PostHog Telemetry (Build Speed, Fix Loops & Approval Latency) ===
+
+app.get("/api/telemetry/status", (_req, res) => {
+  res.json(posthogTelemetry.getSummary());
+});
+
+app.post("/api/telemetry/track", async (req, res) => {
+  const event = String(req.body?.event || "").trim();
+  if (!event) {
+    res.status(400).json({ error: "event is required." });
+    return;
+  }
+  const session = getAuthSessionFromRequest(req);
+  const distinctId = session.user?.email || "infinite-workspace-owner";
+  const record = await posthogTelemetry.track({
+    event,
+    distinctId,
+    properties:
+      req.body?.properties && typeof req.body.properties === "object"
+        ? req.body.properties
+        : {},
+  });
+  const summary = posthogTelemetry.getSummary();
+  broadcast("telemetry:update", summary);
+  res.status(201).json({ record, telemetry: summary });
 });
 
 // Hydrate any persisted 48h tasks from disk on startup & run NOCA safe crash recovery

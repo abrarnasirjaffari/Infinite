@@ -22,6 +22,7 @@ import type {
   MemoryEntry,
   PermissionMode,
   PineconeMemoryStatus,
+  PostHogTelemetrySummary,
   ProjectContext,
   RiskyActionType,
   SpeedClockSummary,
@@ -58,6 +59,7 @@ import {
   fetchSpeedMetrics,
   fetchSpriteStatus,
   fetchTasks,
+  fetchTelemetryStatus,
   fetchVoiceStatus,
   fetchWorkerStatus,
   getWorkOSLoginUrl,
@@ -80,6 +82,7 @@ import {
   testDispatchChannelCards,
   testSpriteCheckpointRestore,
   toggleChannelAdapter,
+  trackTelemetryEvent,
   triggerTaskRecovery,
   unpairChannelTarget,
   updateAgentIdentity,
@@ -95,6 +98,7 @@ import {
   FALLBACK_TASKS,
   INITIAL_SIDE_CHATS,
 } from "@/lib/fallbackData";
+import { AvatarActivityDrawer } from "./AvatarActivityDrawer";
 import { LivePreviewCanvas } from "./LivePreviewCanvas";
 import { MuseDock, type AppScreen } from "./MuseDock";
 import { VoiceAssistantBar } from "./VoiceAssistantBar";
@@ -137,6 +141,10 @@ export function InfiniteWorkspace() {
   const [voicePanelMode, setVoicePanelMode] = useState<"goal" | "approval">(
     "goal"
   );
+  const [telemetry, setTelemetry] = useState<PostHogTelemetrySummary | null>(
+    null
+  );
+  const [avatarDrawerOpen, setAvatarDrawerOpen] = useState(false);
   const lastEscPressRef = useRef<number>(0);
   const [authSession, setAuthSession] = useState<WorkOSAuthSession | null>(
     null
@@ -191,6 +199,7 @@ export function InfiniteWorkspace() {
           loadedChannels,
           loadedBox,
           loadedVoice,
+          loadedTelemetry,
         ] = await Promise.all([
           fetchTasks(),
           fetchProfile(),
@@ -208,6 +217,7 @@ export function InfiniteWorkspace() {
           fetchChannelStatus().catch(() => null),
           fetchBoxVaultStatus().catch(() => null),
           fetchVoiceStatus().catch(() => null),
+          fetchTelemetryStatus().catch(() => null),
         ]);
         if (!active) return;
         if (loadedTasks.length > 0) {
@@ -230,6 +240,7 @@ export function InfiniteWorkspace() {
         if (loadedChannels) setChannelStatus(loadedChannels);
         if (loadedBox) setBoxStatus(loadedBox);
         if (loadedVoice) setVoiceStatus(loadedVoice);
+        if (loadedTelemetry) setTelemetry(loadedTelemetry);
         setApiConnected(true);
       } catch {
         // Stay cleanly on seeded Figma workspace state if API isn't running yet
@@ -275,6 +286,8 @@ export function InfiniteWorkspace() {
             setChannelStatus(msg.payload);
           } else if (msg.event === "voice:update") {
             setVoiceStatus(msg.payload);
+          } else if (msg.event === "telemetry:update") {
+            setTelemetry(msg.payload);
           } else if (msg.event === "worker:run") {
             setWorkerStatus((prev) =>
               prev
@@ -1191,6 +1204,16 @@ export function InfiniteWorkspace() {
         onToggleTheme={() =>
           setTheme((prev) => (prev === "light" ? "dark" : "light"))
         }
+        onOpenAvatarDrawer={() => {
+          setAvatarDrawerOpen(true);
+          if (apiConnected) {
+            void trackTelemetryEvent("infinite_avatar_drawer_opened", {
+              screen: activeScreen,
+            }).then((t) => {
+              if (t) setTelemetry(t);
+            });
+          }
+        }}
         userInitials={
           authSession?.user
             ? `${authSession.user.firstName?.[0] || ""}${authSession.user.lastName?.[0] || ""}`.toUpperCase() ||
@@ -1312,6 +1335,21 @@ export function InfiniteWorkspace() {
           />
         )}
       </main>
+
+      {/* Muse-Style Tap-Avatar Activity, Permissions & PostHog Metrics Drawer */}
+      <AvatarActivityDrawer
+        open={avatarDrawerOpen}
+        onClose={() => setAvatarDrawerOpen(false)}
+        authSession={authSession}
+        agentIdentity={agentIdentity}
+        telemetry={telemetry}
+        selectedTask={selectedTask}
+        onChangePermission={handleChangePermission}
+        onToggleOtpFilter={(enabled) =>
+          handleUpdateAgentIdentity("agentmail", { filterOtpEmails: enabled })
+        }
+        onOpenSettings={() => setActiveScreen("settings")}
+      />
 
       {/* Interactive Deepgram Voice Panel (Live Partial Pre-Warm + Voice Approval) */}
       <VoiceAssistantBar

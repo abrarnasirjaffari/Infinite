@@ -917,6 +917,33 @@ export interface DeepgramVoiceStatus {
   checkedAt: string;
 }
 
+export interface PostHogEventRecord {
+  id: string;
+  event: string;
+  distinctId: string;
+  properties: Record<string, string | number | boolean | undefined>;
+  deliveredLive: boolean;
+  recordedAt: string;
+}
+
+export interface PostHogTelemetrySummary {
+  configured: boolean;
+  mode: "posthog_live" | "local_telemetry";
+  host: string;
+  totalEvents: number;
+  liveDeliveredCount: number;
+  kpis: {
+    avgBuildSpeedMs: number;
+    avgFixLoopCount: number;
+    avgApprovalLatencyMs: number;
+    taskSuccessRatePct: number;
+    qualityPassCount: number;
+    approvalCount: number;
+  };
+  recentEvents: PostHogEventRecord[];
+  checkedAt: string;
+}
+
 export interface AgentProfile {
   name: string;
   email: string;

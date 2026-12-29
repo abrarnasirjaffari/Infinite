@@ -62,6 +62,8 @@ import {
   hardStopTask,
   inspectProjectContext,
   logoutWorkOSSession,
+  mintGithubBotToken,
+  queueApprovalGatedXPost,
   recallMemoryEntries,
   restoreCheckpoint,
   revokeAgentIdentity,
@@ -70,6 +72,7 @@ import {
   saveTeachPlaybook,
   sendInstantCommand,
   syncSpriteConnectors,
+  testAgentMailOtpFilter,
   testDispatchChannelCards,
   testSpriteCheckpointRestore,
   toggleChannelAdapter,
@@ -707,10 +710,52 @@ export function InfiniteWorkspace() {
     try {
       const identity = await revokeAgentIdentity(id);
       setAgentIdentity(identity);
-      showToast("Agent identity paused & revoked in 1 click.");
+      showToast("Agent identity paused & active tokens revoked in 1 click.");
     } catch (err) {
       showToast(
         err instanceof Error ? err.message : "Failed to revoke agent identity."
+      );
+    }
+  }
+
+  async function handleTestOtpFilter() {
+    if (!apiConnected) return;
+    try {
+      const identity = await testAgentMailOtpFilter();
+      setAgentIdentity(identity);
+      showToast("AgentMail auto-filtered OTP code & password-reset link.");
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Failed to test OTP filter."
+      );
+    }
+  }
+
+  async function handleMintGithubToken() {
+    if (!apiConnected) return;
+    try {
+      const identity = await mintGithubBotToken("abrarnasirjaffari/Infinite");
+      setAgentIdentity(identity);
+      showToast("Minted 1-hour repo-scoped infinite[bot] token (0 keys in Sprite).");
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Failed to mint GitHub bot token."
+      );
+    }
+  }
+
+  async function handleQueueXPost() {
+    if (!apiConnected) return;
+    try {
+      const res = await queueApprovalGatedXPost(selectedTask.id);
+      setAgentIdentity(res.identity);
+      setTasks((prev) =>
+        prev.map((t) => (t.id === res.task.id ? res.task : t))
+      );
+      showToast("X launch post paused at Approval Firewall for your preview.");
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Failed to queue X post."
       );
     }
   }
@@ -1198,6 +1243,9 @@ export function InfiniteWorkspace() {
             onChangePermission={handleChangePermission}
             onUpdateAgentIdentity={handleUpdateAgentIdentity}
             onRevokeAgentIdentity={handleRevokeAgentIdentity}
+            onTestOtpFilter={handleTestOtpFilter}
+            onMintGithubToken={handleMintGithubToken}
+            onQueueXPost={handleQueueXPost}
             onToggleChannel={handleToggleChannel}
             onCreatePairingCode={handleCreatePairingCode}
             onClaimPairingCode={handleClaimPairingCode}

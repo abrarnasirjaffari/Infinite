@@ -17,11 +17,6 @@ import {
   updatePermissionMode,
   verifyWorkOSCredentials,
 } from "./auth/workos.js";
-import {
-  getDedicatedAgentIdentity,
-  revokeAgentIdentityAccount,
-  updateAgentIdentityAccount,
-} from "./auth/agentIdentity.js";
 import { geminiClient } from "./planner/geminiClient.js";
 import {
   runFastIntakeCheck,
@@ -102,6 +97,7 @@ import {
   triggerVerifiedBudgetEmergencyStop,
   updateTaskBudgetCap,
 } from "./box/boxProofVault.js";
+import { agentIdentityRuntime } from "./identity/agentIdentityRuntime.js";
 import type {
   AgentIdentityId,
   AgentTask,
@@ -964,7 +960,7 @@ app.put("/api/auth/permissions/:id", (req, res) => {
 });
 
 app.get("/api/agent-identity", (_req, res) => {
-  res.json(getDedicatedAgentIdentity());
+  res.json(agentIdentityRuntime.getFullIdentity());
 });
 
 app.put("/api/agent-identity/:id", (req, res) => {
@@ -975,7 +971,7 @@ app.put("/api/agent-identity/:id", (req, res) => {
     });
     return;
   }
-  const updated = updateAgentIdentityAccount(
+  const updated = agentIdentityRuntime.updateAccount(
     req.params.id as AgentIdentityId,
     {
       handle: req.body?.handle,
@@ -988,12 +984,12 @@ app.put("/api/agent-identity/:id", (req, res) => {
     res.status(404).json({ error: "Agent identity account not found." });
     return;
   }
-  const identity = getDedicatedAgentIdentity();
+  const identity = agentIdentityRuntime.getFullIdentity();
   broadcast("agent:identity", identity);
   res.json({ account: updated, identity });
 });
 
-app.post("/api/agent-identity/:id/revoke", (req, res) => {
+app.post("/api/agent-identity/:id/revoke", async (req, res) => {
   const session = getAuthSessionFromRequest(req);
   if (session.user && !roleAllows(session.user.role, "owner")) {
     res.status(403).json({
@@ -1001,14 +997,124 @@ app.post("/api/agent-identity/:id/revoke", (req, res) => {
     });
     return;
   }
-  const revoked = revokeAgentIdentityAccount(req.params.id as AgentIdentityId);
-  if (!revoked) {
+  const revoked = await agentIdentityRuntime.revokeAccount(
+    req.params.id as AgentIdentityId
+  );
+  if (!revoked.account) {
     res.status(404).json({ error: "Agent identity account not found." });
     return;
   }
-  const identity = getDedicatedAgentIdentity();
+  const identity = agentIdentityRuntime.getFullIdentity();
   broadcast("agent:identity", identity);
-  res.json({ account: revoked, identity });
+  res.json({
+    account: revoked.account,
+    revokedTokenCount: revoked.revokedTokenCount,
+    identity,
+  });
+});
+
+app.get("/api/agent-identity/inbox", async (_req, res) => {
+  const messages = await agentIdentityRuntime.fetchInbox();
+  res.json({ messages });
+});
+
+app.post("/api/agent-identity/mail/ingest", (req, res) => {
+  const from = String(req.body?.from || "security@example.com");
+  const subject = String(req.body?.subject || "Verification code 491820");
+  const body = String(
+    req.body?.body ||
+      "Your OTP code is 491820 or reset at https://example.com/password_reset?token=abc12345"
+  );
+  const message = agentIdentityRuntime.ingestInboundEmail({
+    from,
+    subject,
+    body,
+  });
+  const identity = agentIdentityRuntime.getFullIdentity();
+  broadcast("agent:identity", identity);
+  res.status(201).json({ message, identity });
+});
+
+app.post("/api/agent-identity/mail/send-request", async (req, res) => {
+  const taskId = String(req.body?.taskId || tasks[0]?.id || "");
+  const task = tasks.find((t) => t.id === taskId) || tasks[0];
+  if (!task) {
+    res.status(404).json({ error: "No task available." });
+    return;
+  }
+  const result = await agentIdentityRuntime.queueOutboundEmail({
+    task,
+    to: String(req.body?.to || "team@acme-cloud.dev"),
+    subject: String(req.body?.subject || "Launch update from Infinite"),
+    body: String(req.body?.body || "All checks passed and ready to publish."),
+  });
+  if (!result.ok) {
+    res.status(403).json(result);
+    return;
+  }
+  broadcast("firewall:update", firewallEngine.getStatus(tasks));
+  broadcast("task:update", task);
+  res.json({ ...result, task });
+});
+
+app.post("/api/agent-identity/github/mint-token", async (req, res) => {
+  const repository = String(
+    req.body?.repository || "abrarnasirjaffari/Infinite"
+  );
+  const result = await agentIdentityRuntime.mintGithubBotScopedToken(
+    repository
+  );
+  if (!result.ok) {
+    res.status(403).json(result);
+    return;
+  }
+  const identity = agentIdentityRuntime.getFullIdentity();
+  broadcast("agent:identity", identity);
+  res.status(201).json({ lease: result.lease, identity });
+});
+
+app.post("/api/agent-identity/github/draft-pr", async (req, res) => {
+  const result = await agentIdentityRuntime.openDraftPrAsBot({
+    repository: String(req.body?.repository || "abrarnasirjaffari/Infinite"),
+    branch: String(req.body?.branch || "infinite/update"),
+    base: req.body?.base ? String(req.body.base) : "main",
+    title: String(req.body?.title || "Automated Draft PR via infinite[bot]"),
+    body: String(req.body?.body || "Opened by Dedicated Agent Identity."),
+    attemptSelfMerge: Boolean(req.body?.attemptSelfMerge),
+  });
+  if (!result.ok) {
+    res.status(403).json(result);
+    return;
+  }
+  const identity = agentIdentityRuntime.getFullIdentity();
+  broadcast("agent:identity", identity);
+  res.status(201).json({ ...result, identity });
+});
+
+app.post("/api/agent-identity/x/draft-post", async (req, res) => {
+  const taskId = String(req.body?.taskId || tasks[0]?.id || "");
+  const task = tasks.find((t) => t.id === taskId) || tasks[0];
+  if (!task) {
+    res.status(404).json({ error: "No task available." });
+    return;
+  }
+  const text = String(
+    req.body?.text ||
+      "Just shipped a new build with Infinite on Fly.io Sprites — verified by Blood Browser QA and gated by Approval Firewall."
+  );
+  const result = await agentIdentityRuntime.queueApprovalGatedXPost({
+    task,
+    text,
+  });
+  if (!result.ok) {
+    res.status(403).json(result);
+    return;
+  }
+  const identity = agentIdentityRuntime.getFullIdentity();
+  broadcast("agent:identity", identity);
+  broadcast("firewall:update", firewallEngine.getStatus(tasks));
+  broadcast("task:update", task);
+  res.status(201).json({ ...result, task, identity });
 });
 
 // === Gemini PM Brain Planner & Fast Flash-Lite Decision Endpoints ===

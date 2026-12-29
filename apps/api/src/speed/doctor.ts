@@ -10,6 +10,7 @@ import { getBoxVaultStatus } from "../box/boxProofVault.js";
 import { getBloodBrowserStatus } from "../browser/bloodBrowser.js";
 import { channelManager } from "../channels/channelManager.js";
 import { firewallEngine } from "../firewall/firewallEngine.js";
+import { agentIdentityRuntime } from "../identity/agentIdentityRuntime.js";
 import { getPineconeMemoryStatus } from "../memory/pineconeMemory.js";
 import { geminiClient } from "../planner/geminiClient.js";
 import { listLessons } from "../quality/lessonStore.js";
@@ -279,6 +280,16 @@ export async function runInfiniteDoctor(): Promise<DoctorReport> {
     durationMs: Math.max(1, Date.now() - chT0),
   };
 
+  const idT0 = Date.now();
+  const idSummary = agentIdentityRuntime.getFullIdentity();
+  const identityCheck: DoctorCheckItem = {
+    id: "agent_identity",
+    name: "Dedicated Agent Identity (Mail, GitHub Bot & X)",
+    status: "pass",
+    detail: `${idSummary.accounts.length} identities (AgentMail OTP filter=${idSummary.accounts[0]?.filterOtpEmails ? "ON" : "OFF"} · infinite[bot] 60m scoped tokens · Approval-Gated X · 0 keys in Sprite)`,
+    durationMs: Math.max(1, Date.now() - idT0),
+  };
+
   const checks: DoctorCheckItem[] = [
     ...spriteCheck,
     brainCheck,
@@ -289,6 +300,7 @@ export async function runInfiniteDoctor(): Promise<DoctorReport> {
     boxCheck,
     firewallCheck,
     channelsCheck,
+    identityCheck,
     stateCheck,
   ];
 

@@ -41,6 +41,9 @@ interface SettingsViewProps {
     }
   ) => Promise<void>;
   onRevokeAgentIdentity: (id: AgentIdentityId) => Promise<void>;
+  onTestOtpFilter: () => Promise<void>;
+  onMintGithubToken: () => Promise<void>;
+  onQueueXPost: () => Promise<void>;
   onToggleChannel: (
     channel: ChannelPlatform,
     enabled: boolean
@@ -78,6 +81,9 @@ export function SettingsView({
   onChangePermission,
   onUpdateAgentIdentity,
   onRevokeAgentIdentity,
+  onTestOtpFilter,
+  onMintGithubToken,
+  onQueueXPost,
   onToggleChannel,
   onCreatePairingCode,
   onClaimPairingCode,
@@ -365,30 +371,70 @@ export function SettingsView({
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2.5">
-                  {acct.id === "agentmail" ? (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onUpdateAgentIdentity("agentmail", {
-                          filterOtpEmails: !acct.filterOtpEmails,
-                        })
-                      }
-                      className="cursor-pointer rounded-full bg-[var(--bg-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-primary)] hover:bg-[var(--bg-active-row)]"
-                    >
-                      OTP filter: {acct.filterOtpEmails ? "ON" : "OFF"}
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditingIdentityId(isEditingAcct ? null : acct.id);
-                        setIdentityDraftHandle(acct.handle);
-                      }}
-                      className="cursor-pointer rounded-full bg-[var(--bg-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-primary)] hover:bg-[var(--bg-active-row)]"
-                    >
-                      {isEditingAcct ? "Cancel" : "Configure"}
-                    </button>
-                  )}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {acct.id === "agentmail" ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateAgentIdentity("agentmail", {
+                              filterOtpEmails: !acct.filterOtpEmails,
+                            })
+                          }
+                          className="cursor-pointer rounded-full bg-[var(--bg-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-primary)] hover:bg-[var(--bg-active-row)]"
+                        >
+                          OTP filter: {acct.filterOtpEmails ? "ON" : "OFF"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void onTestOtpFilter()}
+                          className="cursor-pointer rounded-full bg-[var(--bg-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent-blue)] hover:bg-[var(--bg-active-row)]"
+                        >
+                          Test OTP scrub
+                        </button>
+                      </>
+                    ) : acct.id === "github_bot" ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void onMintGithubToken()}
+                          className="cursor-pointer rounded-full bg-[var(--bg-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent-blue)] hover:bg-[var(--bg-active-row)]"
+                        >
+                          Mint 1h token ({agentIdentity?.activeGithubLeases?.length ?? 0})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingIdentityId(isEditingAcct ? null : acct.id);
+                            setIdentityDraftHandle(acct.handle);
+                          }}
+                          className="cursor-pointer rounded-full bg-[var(--bg-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-primary)] hover:bg-[var(--bg-active-row)]"
+                        >
+                          {isEditingAcct ? "Cancel" : "Edit"}
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void onQueueXPost()}
+                          className="cursor-pointer rounded-full bg-[var(--bg-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent-blue)] hover:bg-[var(--bg-active-row)]"
+                        >
+                          Queue post (Firewall)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingIdentityId(isEditingAcct ? null : acct.id);
+                            setIdentityDraftHandle(acct.handle);
+                          }}
+                          className="cursor-pointer rounded-full bg-[var(--bg-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-primary)] hover:bg-[var(--bg-active-row)]"
+                        >
+                          {isEditingAcct ? "Cancel" : "Edit"}
+                        </button>
+                      </>
+                    )}
+                  </div>
 
                   {acct.status === "paused" ? (
                     <button
@@ -417,6 +463,62 @@ export function SettingsView({
             );
           })}
         </div>
+
+        {/* Live Filtered Inbox & Active 1-Hour Token Strip */}
+        {(agentIdentity?.inbox?.length ||
+          agentIdentity?.activeGithubLeases?.length) ? (
+          <div className="grid grid-cols-1 gap-3 border-t border-[var(--border-subtle)] pt-3 lg:grid-cols-2">
+            {agentIdentity?.inbox && agentIdentity.inbox.length > 0 && (
+              <div className="flex flex-col gap-1.5 rounded-[14px] bg-[var(--bg-subtle)] p-3 text-[12px]">
+                <span className="font-semibold text-[var(--ink-primary)]">
+                  AgentMail Inbox (OTP &amp; Reset Links Scrubbed)
+                </span>
+                {agentIdentity.inbox.slice(0, 2).map((m) => (
+                  <div
+                    key={m.id}
+                    className="flex flex-col gap-0.5 border-t border-[var(--border-subtle)] pt-1.5 first:border-t-0 first:pt-0"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate font-medium text-[var(--ink-primary)]">
+                        {m.subject}
+                      </span>
+                      {m.otpRedacted && (
+                        <span className="shrink-0 rounded-full bg-[var(--accent-green)]/15 px-2 py-0.5 text-[10px] font-semibold text-[var(--accent-green)]">
+                          {m.redactedCount} redacted
+                        </span>
+                      )}
+                    </div>
+                    <span className="line-clamp-1 text-[11.5px] text-[var(--ink-secondary)]">
+                      {m.sanitizedBody}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {agentIdentity?.activeGithubLeases &&
+              agentIdentity.activeGithubLeases.length > 0 && (
+                <div className="flex flex-col gap-1.5 rounded-[14px] bg-[var(--bg-subtle)] p-3 text-[12px]">
+                  <span className="font-semibold text-[var(--ink-primary)]">
+                    Active infinite[bot] 1-Hour Repo Tokens (0 keys in Sprite)
+                  </span>
+                  {agentIdentity.activeGithubLeases.slice(0, 2).map((lease) => (
+                    <div
+                      key={lease.id}
+                      className="flex items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-1.5 first:border-t-0 first:pt-0"
+                    >
+                      <span className="truncate font-mono text-[11px] text-[var(--ink-primary)]">
+                        {lease.repository} · {lease.tokenPrefix}
+                      </span>
+                      <span className="shrink-0 text-[11px] text-[var(--accent-blue)]">
+                        {lease.ttlMinutes}m · no self-merge
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+          </div>
+        ) : null}
       </div>
 
       {/* Scoped Tool Permissions (3-way switches backed by WorkOS role) */}

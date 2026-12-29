@@ -175,6 +175,51 @@ export async function revokeAgentIdentity(
   return data.identity;
 }
 
+export async function testAgentMailOtpFilter(): Promise<DedicatedAgentIdentity> {
+  const res = await fetch(`${API_URL}/api/agent-identity/mail/ingest`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify({
+      from: "security@github.com",
+      subject: "Your login verification code 738291",
+      body: "Use OTP code 738291 or reset password at https://github.com/password_reset?token=demo999 before editing the repo.",
+    }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Failed to test OTP filter");
+  return data.identity;
+}
+
+export async function mintGithubBotToken(
+  repository = "abrarnasirjaffari/Infinite"
+): Promise<DedicatedAgentIdentity> {
+  const res = await fetch(`${API_URL}/api/agent-identity/github/mint-token`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify({ repository }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Failed to mint 1h GitHub token");
+  return data.identity;
+}
+
+export async function queueApprovalGatedXPost(
+  taskId: string,
+  text?: string
+): Promise<{ task: AgentTask; identity: DedicatedAgentIdentity }> {
+  const res = await fetch(`${API_URL}/api/agent-identity/x/draft-post`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify({ taskId, text }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Failed to queue X post");
+  return { task: data.task, identity: data.identity };
+}
+
 export async function fetchTasks(): Promise<AgentTask[]> {
   const res = await fetch(`${API_URL}/api/tasks`, {
     cache: "no-store",

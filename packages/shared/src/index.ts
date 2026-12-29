@@ -831,8 +831,48 @@ export interface AgentIdentityAccount {
   lastRevokedAt?: string;
 }
 
+export interface AgentMailMessage {
+  id: string;
+  from: string;
+  to: string;
+  subject: string;
+  sanitizedBody: string;
+  otpRedacted: boolean;
+  redactedCount: number;
+  receivedAt: string;
+  source: "agentmail_live" | "sandbox";
+}
+
+export interface GithubBotScopedLease {
+  id: string;
+  botHandle: string;
+  repository: string;
+  permissions: string[];
+  tokenPrefix: string;
+  ttlMinutes: number;
+  issuedAt: string;
+  expiresAt: string;
+  revoked: boolean;
+  selfMergeBlocked: true;
+  zeroKeysInSprite: true;
+  mode: "github_app_live" | "scoped_sandbox";
+}
+
+export interface XSocialDraftPost {
+  id: string;
+  handle: string;
+  text: string;
+  charCount: number;
+  approvalId?: string;
+  status: "held_for_approval" | "published" | "blocked_revoked";
+  createdAt: string;
+}
+
 export interface DedicatedAgentIdentity {
   accounts: AgentIdentityAccount[];
+  inbox?: AgentMailMessage[];
+  activeGithubLeases?: GithubBotScopedLease[];
+  recentXDrafts?: XSocialDraftPost[];
   lastUpdatedAt: string;
 }
 

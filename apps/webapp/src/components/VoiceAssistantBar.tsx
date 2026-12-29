@@ -5,11 +5,11 @@ import type {
   DeepgramVoiceStatus,
   VoicePartialPrewarmResult,
 } from "@infinite/shared";
-import { Mic, MicOff, Volume2, X, Zap } from "lucide-react";
+import { Mic, MicOff, Phone, PhoneOff, Volume2, X, Zap } from "lucide-react";
 
 interface VoiceAssistantBarProps {
   open: boolean;
-  mode: "goal" | "approval";
+  mode: "goal" | "approval" | "live_call";
   hasPendingApproval: boolean;
   voiceStatus: DeepgramVoiceStatus | null;
   onClose: () => void;
@@ -50,11 +50,25 @@ export function VoiceAssistantBar({
   );
   const [submitting, setSubmitting] = useState(false);
   const [micNote, setMicNote] = useState<string>("");
+  const [callSeconds, setCallSeconds] = useState(0);
+
+  const isLiveCall = mode === "live_call";
 
   const recognitionRef = useRef<SpeechRecLike | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const lastPrewarmAtRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (!open || !isLiveCall) {
+      setCallSeconds(0);
+      return;
+    }
+    const id = setInterval(() => {
+      setCallSeconds((s) => s + 1);
+    }, 1000);
+    return () => clearInterval(id);
+  }, [open, isLiveCall]);
 
   useEffect(() => {
     if (!open) {
@@ -179,7 +193,13 @@ export function VoiceAssistantBar({
         mimeType = blob.type || "audio/webm";
       }
       await onSubmitVoice({ transcript: text, audioBase64, mimeType });
-      onClose();
+      if (isLiveCall) {
+        setLiveTranscript("");
+        setPrewarm(null);
+        startCapture();
+      } else {
+        onClose();
+      }
     } finally {
       setSubmitting(false);
     }
@@ -187,17 +207,16 @@ export function VoiceAssistantBar({
 
   if (!open) return null;
 
-  const quickPhrases =
+  const formattedCallTime = `${String(Math.floor(callSeconds / 60)).padStart(2, "0")}:${String(callSeconds % 60).padStart(2, "0")}`;
+
+  const approvalPhrases =
     mode === "approval" || hasPendingApproval
       ? [
-          "Approve once and publish live",
+          "Approve once",
           "Approve for task",
-          "Reject and undo deploy",
+          "Reject and undo",
         ]
-      : [
-          "Create a SaaS pricing page with annual toggle, $15 budget",
-          "Audit mobile responsiveness on my existing repo, $10 budget",
-        ];
+      : [];
 
   return (
     <div className="fixed bottom-6 left-1/2 z-50 w-[min(640px,calc(100vw-32px))] -translate-x-1/2 rounded-[24px] border border-[var(--border-card)] bg-[var(--bg-card)] p-4 shadow-2xl">
@@ -207,38 +226,77 @@ export function VoiceAssistantBar({
             type="button"
             onClick={() => (recording ? stopCapture() : startCapture())}
             className={`flex size-9 cursor-pointer items-center justify-center rounded-full text-white transition-colors ${
-              recording
-                ? "bg-[var(--accent-red)] animate-pulse"
-                : "bg-[var(--accent-blue)]"
+              isLiveCall
+                ? recording
+                  ? "bg-[var(--accent-green)] animate-pulse"
+                  : "bg-[var(--accent-blue)]"
+                : recording
+                  ? "bg-[var(--accent-red)] animate-pulse"
+                  : "bg-[var(--accent-blue)]"
             }`}
-            aria-label={recording ? "Stop microphone" : "Start microphone"}
+            aria-label={recording ? "Mute microphone" : "Unmute microphone"}
           >
-            {recording ? <MicOff className="size-4" /> : <Mic className="size-4" />}
+            {isLiveCall ? (
+              <Phone className="size-4" />
+            ) : recording ? (
+              <MicOff className="size-4" />
+            ) : (
+              <Mic className="size-4" />
+            )}
           </button>
           <div>
             <div className="flex items-center gap-2">
               <span className="text-[13.5px] font-semibold text-[var(--ink-primary)]">
-                Deepgram Voice {mode === "approval" ? "Approval" : "Goal"}
+                {isLiveCall
+                  ? "Live Call with Infinite"
+                  : `Deepgram Voice ${mode === "approval" ? "Approval" : "Input"}`}
               </span>
-              <span className="rounded-full bg-[var(--bg-subtle)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--accent-blue)]">
-                {voiceStatus?.configured ? "Nova-3 Live" : "Live Partial Hybrid"}
+              <span
+                className={`rounded-full px-2 py-0.5 text-[10.5px] font-medium ${
+                  isLiveCall
+                    ? "bg-[var(--bg-success-soft)] text-[var(--accent-green)]"
+                    : "bg-[var(--bg-subtle)] text-[var(--accent-blue)]"
+                }`}
+              >
+                {isLiveCall
+                  ? `Connected · ${formattedCallTime}`
+                  : voiceStatus?.configured
+                    ? "Nova-3 Live"
+                    : "Live Hybrid"}
               </span>
             </div>
             <p className="text-[11.5px] text-[var(--ink-secondary)]">
               {recording
-                ? "Listening… preparing plan & recalling Pinecone memory while you speak"
-                : micNote || "Speak a goal or say \"Approve once\" / \"Reject & undo\""}
+                ? isLiveCall
+                  ? "Live voice call active — talk naturally with Infinite"
+                  : "Listening…"
+                : micNote ||
+                  (isLiveCall
+                    ? "Tap the phone icon to resume live audio or type below"
+                    : "Speak your message or approval")}
             </p>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Close voice panel"
-          className="cursor-pointer rounded-full p-1.5 text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)]"
-        >
-          <X className="size-4" />
-        </button>
+        {isLiveCall ? (
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="End live call"
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-[var(--bg-danger-soft)] px-3 py-1.5 text-[12px] font-semibold text-[var(--accent-red)] hover:opacity-85"
+          >
+            <PhoneOff className="size-3.5" />
+            End call
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close voice panel"
+            className="cursor-pointer rounded-full p-1.5 text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)]"
+          >
+            <X className="size-4" />
+          </button>
+        )}
       </div>
 
       {/* Live Editable Partial Transcript Box */}
@@ -260,7 +318,9 @@ export function VoiceAssistantBar({
           placeholder={
             mode === "approval"
               ? 'Say "Approve once", "Approve for task", or "Reject & undo"...'
-              : 'Say "Create my startup website like Stripe, $15 budget"...'
+              : isLiveCall
+                ? "Speak or type to chat live with Infinite..."
+                : "Speak or type your voice message..."
           }
           className="min-w-0 flex-1 bg-transparent text-[13.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)] focus:outline-none"
         />
@@ -270,7 +330,7 @@ export function VoiceAssistantBar({
           onClick={() => void handleFinishAndSend()}
           className="cursor-pointer rounded-full bg-[var(--accent-blue)] px-3.5 py-1.5 text-[12px] font-semibold text-white hover:bg-[var(--accent-blue-hover)] disabled:opacity-50"
         >
-          {submitting ? "Sending..." : "Run voice"}
+          {submitting ? "Sending..." : isLiveCall ? "Send" : "Run voice"}
         </button>
       </div>
 
@@ -295,23 +355,25 @@ export function VoiceAssistantBar({
         </div>
       )}
 
-      {/* Quick 1-Tap Voice Utterances (for mic-less testing/demo) */}
-      <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-        {quickPhrases.map((phrase) => (
-          <button
-            key={phrase}
-            type="button"
-            disabled={submitting}
-            onClick={() => {
-              setLiveTranscript(phrase);
-              void handleFinishAndSend(phrase);
-            }}
-            className="cursor-pointer rounded-full border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1 text-[11px] text-[var(--ink-secondary)] transition-colors hover:border-[var(--accent-blue)] hover:text-[var(--ink-primary)]"
-          >
-            &ldquo;{phrase}&rdquo;
-          </button>
-        ))}
-      </div>
+      {/* Quick Approval Utterances (only when an Approval Firewall item is waiting) */}
+      {approvalPhrases.length > 0 && (
+        <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+          {approvalPhrases.map((phrase) => (
+            <button
+              key={phrase}
+              type="button"
+              disabled={submitting}
+              onClick={() => {
+                setLiveTranscript(phrase);
+                void handleFinishAndSend(phrase);
+              }}
+              className="cursor-pointer rounded-full border border-[var(--border-subtle)] bg-[var(--bg-app)] px-2.5 py-1 text-[11px] text-[var(--ink-secondary)] transition-colors hover:border-[var(--accent-blue)] hover:text-[var(--ink-primary)]"
+            >
+              &ldquo;{phrase}&rdquo;
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

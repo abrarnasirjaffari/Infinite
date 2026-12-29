@@ -21,7 +21,7 @@ import {
 } from "lucide-react";
 
 interface ApprovalsViewProps {
-  task: AgentTask;
+  task: AgentTask | null;
   history: ApprovalRequest[];
   firewallStatus: FirewallStatusSummary | null;
   onDecideApproval: (
@@ -75,12 +75,12 @@ export function ApprovalsView({
   onOpenVoiceApproval,
 }: ApprovalsViewProps) {
   const [selectedId, setSelectedId] = useState<string>(
-    task.pendingApproval?.id || history[0]?.id || ""
+    task?.pendingApproval?.id || history[0]?.id || ""
   );
   const [localPolicies, setLocalPolicies] =
     useState<FirewallPolicyToggle[]>(FALLBACK_POLICIES);
 
-  const pending = task.pendingApproval;
+  const pending = task?.pendingApproval ?? null;
   const activeItem: ApprovalRequest | null =
     (pending && (selectedId === pending.id || !selectedId) ? pending : null) ||
     history.find((h) => h.id === selectedId) ||
@@ -208,6 +208,22 @@ export function ApprovalsView({
 
       {/* Main Approval Detail Panel */}
       <section className="flex h-full min-w-0 flex-1 flex-col gap-[28px] overflow-y-auto bg-[var(--bg-app)] px-6 py-8 lg:px-[72px] lg:py-[48px]">
+        {!activeItem && (
+          <div className="flex flex-col items-start gap-[10px] rounded-[24px] border border-[var(--border-card)] bg-[var(--bg-card)] p-6 sm:p-[32px]">
+            <div className="flex items-center gap-[10px]">
+              <Shield className="size-[21px] text-[var(--accent-blue)]" />
+              <h2 className="text-[19px] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
+                Approval Firewall Standing By
+              </h2>
+            </div>
+            <p className="max-w-[680px] text-[14.5px] leading-[1.55] text-[var(--ink-secondary)]">
+              No pending or past approvals yet. Whenever Infinite prepares to
+              deploy live, send an email or Slack/X message, incur a &gt;20%
+              cost spike, or delete data, it will save a Fly.io Sprite
+              checkpoint and pause right here for your explicit sign-off.
+            </p>
+          </div>
+        )}
         {activeItem && (
           <div
             className="flex flex-col gap-[20px] rounded-[24px] border border-[var(--border-card)] bg-[var(--bg-card)] p-6 sm:p-[32px]"
@@ -270,10 +286,12 @@ export function ApprovalsView({
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[var(--ink-secondary)]">
-                  Checks passed
+                  Quality Gate
                 </span>
                 <span className="font-medium text-[var(--ink-primary)]">
-                  14 / 14 visual &amp; link checks
+                  {task?.qualityReports?.[0]
+                    ? `${task.qualityReports[0].status === "passed" ? "Passed" : "Checked"} (${task.qualityReports[0].finalScore}/100)`
+                    : "Verified before sign-off"}
                 </span>
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -282,8 +300,10 @@ export function ApprovalsView({
                 </span>
                 <span className="font-medium text-[var(--ink-primary)]">
                   ${activeItem.estimatedCostUsd.toFixed(2)} ($
-                  {(task.spentUsd + activeItem.estimatedCostUsd).toFixed(2)} of
-                  ${task.budgetCapUsd.toFixed(2)} budget)
+                  {((task?.spentUsd ?? 0) + activeItem.estimatedCostUsd).toFixed(
+                    2
+                  )}{" "}
+                  of ${(task?.budgetCapUsd ?? 15).toFixed(2)} budget)
                   {activeItem.baselineCostUsd &&
                   activeItem.costSpikePct &&
                   activeItem.costSpikePct > 0

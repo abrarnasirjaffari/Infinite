@@ -6,6 +6,8 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  ExternalLink,
+  FileCode2,
   Monitor,
   RotateCcw,
   ShieldCheck,
@@ -18,22 +20,54 @@ interface Props {
   onRestore: (checkpointId: string) => void;
 }
 
+function isSafeHttpUrl(url: string | undefined): url is string {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 export function LivePreviewCanvas({ task, onRestore }: Props) {
   const [viewport, setViewport] = useState<"desktop" | "mobile">("desktop");
-  const [billing, setBilling] = useState<"annual" | "monthly">("annual");
   const [showTechDetails, setShowTechDetails] = useState(false);
 
-  const proPrice = billing === "annual" ? 39 : 49;
+  const safePreviewUrl = isSafeHttpUrl(task.previewUrl) ? task.previewUrl : null;
+  const latestQuality = task.qualityReports?.[0] ?? null;
+  const latestRun = task.workerRuns?.[0] ?? null;
 
   return (
     <div className="flex h-full flex-col">
-      {/* Minimal pen.dev-style floating canvas toolbar */}
-      <div className="flex items-center justify-between border-b border-[var(--border-hairline)] bg-white px-5 py-2.5">
-        <div className="flex items-center gap-2 text-xs text-[var(--ink-secondary)]">
-          <span className="inline-block h-2 w-2 rounded-full bg-emerald-600" aria-hidden="true" />
-          <span className="font-medium text-[var(--ink-primary)]">Live Preview</span>
+      {/* Canvas Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-white px-5 py-2.5">
+        <div className="flex min-w-0 items-center gap-2 text-xs text-[var(--ink-secondary)]">
+          <span
+            className={`inline-block h-2 w-2 shrink-0 rounded-full ${
+              safePreviewUrl ? "bg-emerald-600" : "bg-amber-500"
+            }`}
+            aria-hidden="true"
+          />
+          <span className="font-medium text-[var(--ink-primary)]">
+            Workspace Preview
+          </span>
           <span className="text-neutral-300">/</span>
-          <span className="font-mono text-[11px]">{task.previewUrl.replace("https://", "")}</span>
+          <span className="truncate font-mono text-[11px]">
+            {safePreviewUrl
+              ? safePreviewUrl.replace(/^https?:\/\//, "")
+              : `${task.spriteName} · ${task.id}`}
+          </span>
+          {safePreviewUrl && (
+            <a
+              href={safePreviewUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 text-[#0066ff] hover:underline"
+            >
+              <ExternalLink className="h-3 w-3" aria-hidden="true" />
+            </a>
+          )}
         </div>
 
         <div className="flex items-center gap-2">
@@ -45,7 +79,7 @@ export function LivePreviewCanvas({ task, onRestore }: Props) {
             <button
               type="button"
               onClick={() => setViewport("desktop")}
-              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0066ff] ${
+              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition-colors ${
                 viewport === "desktop"
                   ? "bg-white text-[var(--ink-primary)] shadow-xs"
                   : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
@@ -57,7 +91,7 @@ export function LivePreviewCanvas({ task, onRestore }: Props) {
             <button
               type="button"
               onClick={() => setViewport("mobile")}
-              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0066ff] ${
+              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition-colors ${
                 viewport === "mobile"
                   ? "bg-white text-[var(--ink-primary)] shadow-xs"
                   : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
@@ -71,7 +105,7 @@ export function LivePreviewCanvas({ task, onRestore }: Props) {
           <button
             type="button"
             onClick={() => setShowTechDetails((v) => !v)}
-            className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-white px-3 py-1.5 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0066ff]"
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-white px-3 py-1.5 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
           >
             <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
             Inspect Sprite
@@ -84,115 +118,79 @@ export function LivePreviewCanvas({ task, onRestore }: Props) {
         </div>
       </div>
 
-      {/* Visual Deliverable Canvas (pen.dev calm studio surface) */}
+      {/* Real Task Deliverable Surface */}
       <div className="canvas-dots relative flex flex-1 items-center justify-center overflow-auto p-6">
         <div
-          className={`w-full rounded-2xl border border-[var(--border-hairline)] bg-white shadow-sm transition-all duration-200 ${
-            viewport === "mobile" ? "max-w-[375px]" : "max-w-[780px]"
+          className={`w-full overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-white shadow-sm transition-all duration-200 ${
+            viewport === "mobile" ? "max-w-[390px]" : "max-w-[820px]"
           }`}
         >
-          {/* Preview App Bar */}
-          <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-6 py-4">
-            <span className="text-base font-semibold tracking-tight text-[var(--ink-primary)]">
-              Acme Cloud
-            </span>
-            <div className="flex items-center gap-3 text-xs text-[var(--ink-secondary)]">
-              <span className="hidden sm:inline">Features</span>
-              <span className="font-medium text-[var(--ink-primary)]">Pricing</span>
-              <span className="hidden sm:inline">Docs</span>
-              <span className="rounded-full bg-[var(--ink-primary)] px-3 py-1 text-white">
-                Get started
-              </span>
-            </div>
-          </div>
-
-          {/* Interactive Deliverable Content */}
-          <div className="p-6 sm:p-8">
-            <div className="flex flex-col items-start justify-between gap-4 sm:flex-row sm:items-end">
-              <div>
-                <div className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] font-medium text-emerald-700">
+          {safePreviewUrl ? (
+            <iframe
+              title={`Sandboxed preview for ${task.title}`}
+              src={safePreviewUrl}
+              sandbox="allow-scripts allow-forms"
+              referrerPolicy="no-referrer"
+              className="h-[460px] w-full border-0 bg-white"
+            />
+          ) : (
+            <div className="flex flex-col gap-5 p-6 sm:p-8">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="inline-flex items-center gap-1.5 rounded-full bg-blue-50 px-2.5 py-1 text-[11px] font-medium text-blue-700">
                   <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  Verified on desktop &amp; mobile (14/14 checks passed)
+                  {latestQuality
+                    ? `NOCA Quality Gate: ${latestQuality.status} (${latestQuality.finalScore}/100)`
+                    : task.statusHeadline || "Workspace active on Fly.io Sprite"}
                 </div>
-                <h2 className="mt-3 text-2xl font-semibold tracking-tight text-[var(--ink-primary)]">
-                  Simple pricing that grows with you
+                <span className="font-mono text-[11px] text-neutral-500">
+                  {task.spriteName}
+                </span>
+              </div>
+
+              <div>
+                <h2 className="text-xl font-semibold tracking-tight text-neutral-900">
+                  {task.title}
                 </h2>
-                <p className="mt-1 text-sm text-[var(--ink-secondary)]">
-                  Built and verified automatically for &ldquo;{task.title}&rdquo;.
+                <p className="mt-1 text-sm text-neutral-600">
+                  {task.instruction}
                 </p>
               </div>
 
-              {/* Real interactive toggle that Quality Gate caught & fixed */}
-              <div
-                className="inline-flex rounded-full bg-[var(--bg-subtle)] p-1 text-xs"
-                role="group"
-                aria-label="Billing period"
-              >
-                <button
-                  type="button"
-                  onClick={() => setBilling("monthly")}
-                  className={`rounded-full px-3 py-1 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0066ff] ${
-                    billing === "monthly"
-                      ? "bg-white text-[var(--ink-primary)] shadow-xs"
-                      : "text-[var(--ink-secondary)]"
-                  }`}
-                >
-                  Monthly
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setBilling("annual")}
-                  className={`rounded-full px-3 py-1 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0066ff] ${
-                    billing === "annual"
-                      ? "bg-white text-[var(--ink-primary)] shadow-xs"
-                      : "text-[var(--ink-secondary)]"
-                  }`}
-                >
-                  Annual <span className="text-emerald-700">-20%</span>
-                </button>
-              </div>
-            </div>
-
-            <div
-              className={`mt-6 grid gap-4 ${
-                viewport === "mobile" ? "grid-cols-1" : "grid-cols-1 sm:grid-cols-3"
-              }`}
-            >
-              {[
-                { name: "Starter", price: "$0", note: "Free forever for personal projects" },
-                { name: "Growth", price: `$${proPrice}`, note: "Unlimited builds & automated checks", featured: true },
-                { name: "Enterprise", price: "Custom", note: "SSO, audit logs & dedicated support" },
-              ].map((plan) => (
-                <div
-                  key={plan.name}
-                  className={`rounded-xl border p-4 ${
-                    plan.featured
-                      ? "border-[var(--ink-primary)] bg-[var(--bg-canvas)]"
-                      : "border-[var(--border-hairline)] bg-white"
-                  }`}
-                >
-                  <div className="text-xs font-medium text-[var(--ink-secondary)]">
-                    {plan.name}
+              {latestRun ? (
+                <div className="rounded-xl border border-neutral-200 bg-neutral-50 p-4">
+                  <div className="mb-2 flex items-center gap-2 text-xs font-semibold text-neutral-800">
+                    <FileCode2 className="h-4 w-4 text-blue-600" />
+                    Latest Sprite Worker Output ({latestRun.engine})
                   </div>
-                  <div className="mt-1.5 flex items-baseline gap-1">
-                    <span className="text-2xl font-semibold tracking-tight text-[var(--ink-primary)]">
-                      {plan.price}
-                    </span>
-                    {plan.price.startsWith("$") && (
-                      <span className="text-xs text-[var(--ink-secondary)]">/mo</span>
-                    )}
-                  </div>
-                  <p className="mt-2 text-xs leading-relaxed text-[var(--ink-secondary)]">
-                    {plan.note}
+                  <p className="whitespace-pre-wrap font-mono text-xs leading-relaxed text-neutral-700">
+                    {latestRun.stdoutPreview || "No stdout captured yet."}
                   </p>
+                  {latestRun.filesTouched.length > 0 && (
+                    <div className="mt-3 flex flex-wrap gap-1.5">
+                      {latestRun.filesTouched.map((file) => (
+                        <span
+                          key={file}
+                          className="rounded-md border border-neutral-200 bg-white px-2 py-0.5 font-mono text-[11px] text-neutral-800"
+                        >
+                          {file}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
-              ))}
+              ) : (
+                <div className="rounded-xl border border-dashed border-neutral-200 bg-neutral-50 p-5 text-sm text-neutral-600">
+                  No live preview URL has been published for this task yet. Once
+                  the Sprite worker writes files or exposes a preview URL, it
+                  will appear here inside a sandboxed viewport.
+                </div>
+              )}
             </div>
-          </div>
+          )}
         </div>
       </div>
 
-      {/* Collapsible Technical Drawer — Hidden by default so non-technical users stay calm */}
+      {/* Collapsible Technical Drawer */}
       {showTechDetails && (
         <div className="border-t border-[var(--border-hairline)] bg-[#141416] text-neutral-200">
           <div className="grid grid-cols-1 divide-y divide-neutral-800 lg:grid-cols-2 lg:divide-x lg:divide-y-0">
@@ -200,56 +198,71 @@ export function LivePreviewCanvas({ task, onRestore }: Props) {
               <div className="mb-2 flex items-center justify-between text-[11px] font-mono text-neutral-400">
                 <span>LIVE FLY.IO SPRITE ({task.spriteName})</span>
                 <span className="inline-flex items-center gap-1 text-emerald-400">
-                  <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />0 raw keys in VM
+                  <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />0 raw
+                  keys in VM
                 </span>
               </div>
               <div className="max-h-36 space-y-1.5 overflow-y-auto font-mono text-xs">
-                {task.logs.map((log) => (
-                  <div key={log.id} className="flex gap-2 leading-relaxed">
-                    <span className="shrink-0 text-neutral-500">{log.timestamp}</span>
-                    <span
-                      className={
-                        log.level === "warn"
-                          ? "text-amber-400"
-                          : log.level === "success"
-                            ? "text-emerald-400"
-                            : log.level === "firewall"
-                              ? "text-orange-400"
-                              : "text-neutral-300"
-                      }
-                    >
-                      [{log.actor}] {log.message}
-                    </span>
-                  </div>
-                ))}
+                {task.logs.length === 0 ? (
+                  <div className="text-neutral-500">No logs recorded yet.</div>
+                ) : (
+                  task.logs.map((log) => (
+                    <div key={log.id} className="flex gap-2 leading-relaxed">
+                      <span className="shrink-0 text-neutral-500">
+                        {log.timestamp}
+                      </span>
+                      <span
+                        className={
+                          log.level === "warn"
+                            ? "text-amber-400"
+                            : log.level === "success"
+                              ? "text-emerald-400"
+                              : log.level === "firewall"
+                                ? "text-orange-400"
+                                : "text-neutral-300"
+                        }
+                      >
+                        [{log.actor}] {log.message}
+                      </span>
+                    </div>
+                  ))
+                )}
               </div>
             </div>
 
             <div className="p-4">
               <div className="mb-2 flex items-center justify-between text-[11px] font-mono text-neutral-400">
                 <span>48H SPRITE SNAPSHOTS (1-CLICK OS UNDO)</span>
-                <span>Active: {task.activeCheckpointId}</span>
+                <span>Active: {task.activeCheckpointId || "None"}</span>
               </div>
               <div className="max-h-36 space-y-1.5 overflow-y-auto">
-                {task.checkpoints.map((ck) => (
-                  <div
-                    key={ck.id}
-                    className="flex items-center justify-between rounded-lg bg-neutral-900 px-3 py-2 text-xs"
-                  >
-                    <div className="min-w-0 pr-2">
-                      <span className="font-mono font-medium text-white">{ck.label}</span>
-                      <span className="ml-2 text-neutral-400">{ck.note}</span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => onRestore(ck.id)}
-                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-neutral-700 bg-neutral-800 px-2.5 py-1 text-[11px] font-medium text-neutral-200 hover:bg-neutral-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0066ff]"
-                    >
-                      <RotateCcw className="h-3 w-3" aria-hidden="true" />
-                      Restore
-                    </button>
+                {task.checkpoints.length === 0 ? (
+                  <div className="text-xs text-neutral-500">
+                    No snapshots saved yet.
                   </div>
-                ))}
+                ) : (
+                  task.checkpoints.map((ck) => (
+                    <div
+                      key={ck.id}
+                      className="flex items-center justify-between rounded-lg bg-neutral-900 px-3 py-2 text-xs"
+                    >
+                      <div className="min-w-0 pr-2">
+                        <span className="font-mono font-medium text-white">
+                          {ck.label}
+                        </span>
+                        <span className="ml-2 text-neutral-400">{ck.note}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onRestore(ck.id)}
+                        className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-neutral-700 bg-neutral-800 px-2.5 py-1 text-[11px] font-medium text-neutral-200 hover:bg-neutral-700"
+                      >
+                        <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                        Restore
+                      </button>
+                    </div>
+                  ))
+                )}
               </div>
             </div>
           </div>

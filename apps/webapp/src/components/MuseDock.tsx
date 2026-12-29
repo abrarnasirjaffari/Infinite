@@ -175,7 +175,7 @@ export function MuseDock({
           aria-label="Open Activity and Permissions Drawer"
           className="relative flex size-[38px] cursor-pointer items-center justify-center rounded-full border border-[var(--border-card)] bg-[var(--bg-subtle)] text-[12px] font-semibold tracking-tight text-[var(--ink-primary)] transition-all hover:border-[var(--accent-blue)] hover:bg-[var(--bg-active-row)]"
         >
-          {userInitials || "AJ"}
+          {userInitials || "IN"}
           <span
             className={`absolute -right-[1px] -top-[1px] size-[8px] rounded-full ring-2 ring-[var(--bg-app)] ${
               workosLive ? "bg-[var(--accent-green)]" : "bg-[var(--accent-blue)]"

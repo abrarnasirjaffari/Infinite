@@ -18,7 +18,7 @@ interface AvatarActivityDrawerProps {
   authSession: WorkOSAuthSession | null;
   agentIdentity: DedicatedAgentIdentity | null;
   telemetry: PostHogTelemetrySummary | null;
-  selectedTask: AgentTask;
+  selectedTask: AgentTask | null;
   onChangePermission: (
     permissionId: string,
     mode: PermissionMode
@@ -93,19 +93,25 @@ export function AvatarActivityDrawer({
     authSession && authSession.permissions.length > 0
       ? authSession.permissions
       : FALLBACK_PERMISSIONS;
-  const budgetCap = Math.max(0.01, selectedTask.budgetCapUsd || 15);
-  const spent = selectedTask.spentUsd || 0;
-  const budgetPct = Math.min(100, Math.round((spent / budgetCap) * 100));
-  const warning80 = budgetPct >= 80;
-  const hardStopped = budgetPct >= 100 || selectedTask.status === "stopped";
-  const activeRoles: ExecutiveRole[] = Array.from(
-    new Set(
-      (selectedTask.plan?.activeRoles.map((r) => r.role) ??
-        selectedTask.workers
-          .map((w) => w.executiveRole)
-          .filter((r): r is ExecutiveRole => Boolean(r)))
-    )
+  const budgetCap = Math.max(0.01, selectedTask?.budgetCapUsd || 15);
+  const spent = selectedTask?.spentUsd || 0;
+  const budgetPct = selectedTask
+    ? Math.min(100, Math.round((spent / budgetCap) * 100))
+    : 0;
+  const warning80 = Boolean(selectedTask && budgetPct >= 80);
+  const hardStopped = Boolean(
+    selectedTask && (budgetPct >= 100 || selectedTask.status === "stopped")
   );
+  const activeRoles: ExecutiveRole[] = selectedTask
+    ? Array.from(
+        new Set(
+          selectedTask.plan?.activeRoles.map((r) => r.role) ??
+            selectedTask.workers
+              .map((w) => w.executiveRole)
+              .filter((r): r is ExecutiveRole => Boolean(r))
+        )
+      )
+    : [];
   const displayRoles: ExecutiveRole[] =
     activeRoles.length > 0 ? activeRoles : ["CEO", "CTO", "CFO", "CMO"];
 
@@ -135,7 +141,7 @@ export function AvatarActivityDrawer({
               </span>
             </div>
             <p className="mt-0.5 text-[12.5px] text-[var(--ink-secondary)]">
-              {user?.email || "abrar@infinite.dev"} · WorkOS RBAC
+              {user?.email || "Not signed in"} · WorkOS RBAC
             </p>
           </div>
           <button
@@ -158,16 +164,16 @@ export function AvatarActivityDrawer({
             <span className="rounded-full bg-[var(--bg-card)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--accent-blue)]">
               {telemetry?.mode === "posthog_live"
                 ? "PostHog Live"
-                : "Telemetry Active"}
+                : "Telemetry Ready"}
             </span>
           </div>
 
           <div className="grid grid-cols-3 gap-2 text-center">
             <div className="rounded-[12px] bg-[var(--bg-card)] p-2.5">
               <div className="text-[15px] font-semibold text-[var(--ink-primary)]">
-                {telemetry
+                {telemetry && telemetry.kpis.avgBuildSpeedMs > 0
                   ? `${(telemetry.kpis.avgBuildSpeedMs / 1000).toFixed(1)}s`
-                  : "2.5s"}
+                  : "—"}
               </div>
               <div className="text-[10.5px] text-[var(--ink-secondary)]">
                 Build speed
@@ -175,7 +181,11 @@ export function AvatarActivityDrawer({
             </div>
             <div className="rounded-[12px] bg-[var(--bg-card)] p-2.5">
               <div className="text-[15px] font-semibold text-[var(--ink-primary)]">
-                {telemetry?.kpis.avgFixLoopCount ?? 1.0}
+                {telemetry &&
+                (telemetry.kpis.qualityPassCount > 0 ||
+                  telemetry.kpis.avgFixLoopCount > 0)
+                  ? telemetry.kpis.avgFixLoopCount
+                  : "—"}
               </div>
               <div className="text-[10.5px] text-[var(--ink-secondary)]">
                 Avg fix loops
@@ -183,7 +193,9 @@ export function AvatarActivityDrawer({
             </div>
             <div className="rounded-[12px] bg-[var(--bg-card)] p-2.5">
               <div className="text-[15px] font-semibold text-[var(--ink-primary)]">
-                {telemetry?.kpis.avgApprovalLatencyMs ?? 18}ms
+                {telemetry && telemetry.kpis.avgApprovalLatencyMs > 0
+                  ? `${telemetry.kpis.avgApprovalLatencyMs}ms`
+                  : "—"}
               </div>
               <div className="text-[10.5px] text-[var(--ink-secondary)]">
                 Approval lag
@@ -194,7 +206,10 @@ export function AvatarActivityDrawer({
           <div className="flex items-center justify-between text-[11.5px] text-[var(--ink-secondary)]">
             <span>{telemetry?.totalEvents ?? 0} tracked events</span>
             <span>
-              QA pass rate: {telemetry?.kpis.taskSuccessRatePct ?? 100}%
+              QA pass rate:{" "}
+              {telemetry && telemetry.kpis.taskSuccessRatePct > 0
+                ? `${telemetry.kpis.taskSuccessRatePct}%`
+                : "—"}
             </span>
           </div>
         </section>
@@ -337,25 +352,31 @@ export function AvatarActivityDrawer({
         <section className="flex flex-col gap-2">
           <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[var(--ink-primary)]">
             <Activity className="size-3.5 text-[var(--accent-blue)]" />
-            Recent Activity ({selectedTask.title})
+            Recent Activity{selectedTask ? ` (${selectedTask.title})` : ""}
           </div>
           <div className="flex flex-col gap-1.5">
-            {selectedTask.logs.slice(-5).reverse().map((log) => (
-              <div
-                key={log.id}
-                className="rounded-[12px] bg-[var(--bg-subtle)] px-3 py-2 text-[11.5px]"
-              >
-                <div className="flex items-center justify-between text-[10.5px] text-[var(--ink-secondary)]">
-                  <span className="font-semibold text-[var(--ink-primary)]">
-                    {log.actor}
-                  </span>
-                  <span>{log.timestamp}</span>
-                </div>
-                <p className="mt-0.5 text-[var(--ink-secondary)]">
-                  {log.message}
-                </p>
+            {!selectedTask || selectedTask.logs.length === 0 ? (
+              <div className="rounded-[12px] bg-[var(--bg-subtle)] px-3 py-3 text-[12px] text-[var(--ink-secondary)]">
+                No activity yet. Start a goal in Chat to see live logs here.
               </div>
-            ))}
+            ) : (
+              selectedTask.logs.slice(-5).reverse().map((log) => (
+                <div
+                  key={log.id}
+                  className="rounded-[12px] bg-[var(--bg-subtle)] px-3 py-2 text-[11.5px]"
+                >
+                  <div className="flex items-center justify-between text-[10.5px] text-[var(--ink-secondary)]">
+                    <span className="font-semibold text-[var(--ink-primary)]">
+                      {log.actor}
+                    </span>
+                    <span>{log.timestamp}</span>
+                  </div>
+                  <p className="mt-0.5 text-[var(--ink-secondary)]">
+                    {log.message}
+                  </p>
+                </div>
+              ))
+            )}
           </div>
         </section>
       </aside>

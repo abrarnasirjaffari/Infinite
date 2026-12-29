@@ -193,12 +193,12 @@ class PostHogTelemetryService {
               fixLoopCounts.reduce((s, x) => s + x, 0) / fixLoopCounts.length
             ).toFixed(1)
           )
-        : 1.0;
+        : 0;
 
     const taskSuccessRatePct =
       qgEvents.length > 0
         ? Math.round((qualityPassCount / qgEvents.length) * 100)
-        : 100;
+        : 0;
 
     return {
       configured: cfg.configured,
@@ -207,9 +207,9 @@ class PostHogTelemetryService {
       totalEvents: this.events.length,
       liveDeliveredCount: this.liveDeliveredCount,
       kpis: {
-        avgBuildSpeedMs: avg(buildSamples, 2468),
+        avgBuildSpeedMs: avg(buildSamples, 0),
         avgFixLoopCount: avgFix,
-        avgApprovalLatencyMs: avg(approvalLatencies, 18),
+        avgApprovalLatencyMs: avg(approvalLatencies, 0),
         taskSuccessRatePct,
         qualityPassCount,
         approvalCount: approvalEvents.length,

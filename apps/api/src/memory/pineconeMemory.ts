@@ -15,51 +15,8 @@ const SPRITE_MEMORY_FILE = "/home/sprite/workspace/.infinite/memory.json";
 let cachedHost: string | null = null;
 let seededToPinecone = false;
 
-const memoryStore = new Map<string, MemoryEntry>([
-  [
-    "mem_pref_design",
-    {
-      id: "mem_pref_design",
-      category: "preference",
-      title: "Clean, Stripe-grade responsive design with Light & Dark themes",
-      content:
-        "Prefer crisp monochrome + blue accent layouts, generous spacing, zero visual clutter, and verified 390px mobile + 1440px desktop responsiveness.",
-      tags: ["design", "stripe", "responsive", "mobile", "ui"],
-      storage: "sprite_local",
-      createdAt: "2026-12-28T10:00:00.000Z",
-      updatedAt: "2026-12-28T10:00:00.000Z",
-    },
-  ],
-  [
-    "mem_pref_safety",
-    {
-      id: "mem_pref_safety",
-      category: "preference",
-      title: "Always pause at Approval Firewall before deploy, PR push, or spend",
-      content:
-        "Never deploy live, merge PRs, send external messages, or delete data without saving a Fly.io Sprite checkpoint and asking explicit human approval first.",
-      tags: ["safety", "approval", "firewall", "deploy", "budget"],
-      storage: "sprite_local",
-      createdAt: "2026-12-28T10:05:00.000Z",
-      updatedAt: "2026-12-28T10:05:00.000Z",
-    },
-  ],
-  [
-    "mem_bugfix_pricing",
-    {
-      id: "mem_bugfix_pricing",
-      category: "bug_fix",
-      title: "Include interactive monthly/annual toggle and mobile stack on Pricing pages",
-      content:
-        "Caught by Quality Gate on Stripe-like startup site: always wire an interactive monthly/annual billing toggle and single-column 390px mobile pricing grid with zero horizontal overflow.",
-      tags: ["pricing", "toggle", "mobile", "bugfix", "quality-gate"],
-      taskId: "task_042",
-      storage: "sprite_local",
-      createdAt: "2026-12-28T14:25:00.000Z",
-      updatedAt: "2026-12-28T14:25:00.000Z",
-    },
-  ],
-]);
+// Starts empty — user & task memories are added live and synced to Pinecone.
+const memoryStore = new Map<string, MemoryEntry>();
 
 function getPineconeApiKey(): string {
   return (process.env.PINECONE_API_KEY || "").trim();

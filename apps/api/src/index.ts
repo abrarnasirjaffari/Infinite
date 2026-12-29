@@ -1086,9 +1086,14 @@ app.post("/api/agent-identity/mail/send-request", async (req, res) => {
     res.status(404).json({ error: "No task available." });
     return;
   }
+  const to = String(req.body?.to || "").trim();
+  if (!to || !to.includes("@")) {
+    res.status(400).json({ error: "A valid recipient email (`to`) is required." });
+    return;
+  }
   const result = await agentIdentityRuntime.queueOutboundEmail({
     task,
-    to: String(req.body?.to || "team@acme-cloud.dev"),
+    to,
     subject: String(req.body?.subject || "Launch update from Infinite"),
     body: String(req.body?.body || "All checks passed and ready to publish."),
   });
@@ -2260,7 +2265,7 @@ async function handleFirewallApprovalDecision(
     req.body?.scope === "for_task" ? "for_task" : "once";
   const approverLabel = session.user
     ? `${session.user.firstName}${session.user.lastName ? " " + session.user.lastName : ""} (${session.user.email})`
-    : "Abrar";
+    : "Workspace Owner";
 
   // Resolve one-time confirmToken (strictly verified; replay & tamper always blocked)
   const confirmToken =
@@ -2510,7 +2515,7 @@ app.post("/api/voice/transcribe", async (req, res) => {
   const session = getAuthSessionFromRequest(req);
   const decidedBy = session.user
     ? `${session.user.firstName}${session.user.lastName ? " " + session.user.lastName : ""}`
-    : "Abrar";
+    : "Workspace Owner";
   const taskId = typeof req.body?.taskId === "string" ? req.body.taskId : "";
   const task = tasks.find((t) => t.id === taskId) || tasks[0];
 
@@ -2588,7 +2593,7 @@ app.post("/api/voice/approval", async (req, res) => {
   }
   const decidedBy = session.user
     ? `${session.user.firstName}${session.user.lastName ? " " + session.user.lastName : ""}`
-    : "Abrar";
+    : "Workspace Owner";
   const task = tasks.find((t) => t.id === String(req.body?.taskId || ""));
   if (!task) {
     res.status(404).json({ error: "Task not found." });

@@ -32,7 +32,7 @@ import type {
   WorkerRuntimeStatus,
   WorkOSAuthSession,
 } from "@infinite/shared";
-import { X } from "lucide-react";
+import { AlertTriangle, RefreshCw, X } from "lucide-react";
 import {
   API_URL,
   archiveProofBundle,
@@ -92,12 +92,7 @@ import {
   updateScopedPermission,
   type TaskProjectInput,
 } from "@/lib/api";
-import {
-  FALLBACK_APPROVAL_HISTORY,
-  FALLBACK_PROFILE,
-  FALLBACK_TASKS,
-  INITIAL_SIDE_CHATS,
-} from "@/lib/fallbackData";
+import { EMPTY_PROFILE } from "@/lib/fallbackData";
 import {
   detectDesktopRuntime,
   notifyApprovalFirewall,
@@ -119,8 +114,8 @@ import { SettingsView } from "./views/SettingsView";
 export function InfiniteWorkspace() {
   const [activeScreen, setActiveScreen] = useState<AppScreen>("chat");
   const [theme, setTheme] = useState<"light" | "dark">("light");
-  const [tasks, setTasks] = useState<AgentTask[]>(FALLBACK_TASKS);
-  const [profile, setProfile] = useState<AgentProfile>(FALLBACK_PROFILE);
+  const [tasks, setTasks] = useState<AgentTask[]>([]);
+  const [profile, setProfile] = useState<AgentProfile>(EMPTY_PROFILE);
   const [spriteStatus, setSpriteStatus] = useState<SpriteStatusInfo | null>(
     null
   );
@@ -146,9 +141,9 @@ export function InfiniteWorkspace() {
   const [voiceStatus, setVoiceStatus] = useState<DeepgramVoiceStatus | null>(
     null
   );
-  const [voicePanelMode, setVoicePanelMode] = useState<"goal" | "approval">(
-    "goal"
-  );
+  const [voicePanelMode, setVoicePanelMode] = useState<
+    "goal" | "approval" | "live_call"
+  >("goal");
   const [telemetry, setTelemetry] = useState<PostHogTelemetrySummary | null>(
     null
   );
@@ -163,36 +158,44 @@ export function InfiniteWorkspace() {
   );
   const [agentIdentity, setAgentIdentity] =
     useState<DedicatedAgentIdentity | null>(null);
-  const [selectedId, setSelectedId] = useState<string>(FALLBACK_TASKS[0].id);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [apiConnected, setApiConnected] = useState(false);
+  const [initialLoadDone, setInitialLoadDone] = useState(false);
+  const [reconnecting, setReconnecting] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [voiceListening, setVoiceListening] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
-  const selectedTask =
-    tasks.find((t) => t.id === selectedId) ?? tasks[0] ?? FALLBACK_TASKS[0];
+  const selectedTask: AgentTask | null = selectedId
+    ? tasks.find((t) => t.id === selectedId) ?? null
+    : null;
 
-  const selectedBudgetPct = Math.min(
-    100,
-    Math.round(
-      (selectedTask.spentUsd / Math.max(0.01, selectedTask.budgetCapUsd)) * 100
-    )
+  const selectedBudgetPct = selectedTask
+    ? Math.min(
+        100,
+        Math.round(
+          (selectedTask.spentUsd / Math.max(0.01, selectedTask.budgetCapUsd)) *
+            100
+        )
+      )
+    : 0;
+  const selectedBudgetWarning80 = Boolean(
+    selectedTask &&
+      (selectedBudgetPct >= 80 ||
+        selectedTask.resilience?.budgetLedger?.warning80Emitted)
   );
-  const selectedBudgetWarning80 =
-    selectedBudgetPct >= 80 ||
-    Boolean(selectedTask.resilience?.budgetLedger?.warning80Emitted);
-  const selectedBudgetHardStopped =
-    selectedBudgetPct >= 100 ||
-    Boolean(selectedTask.resilience?.budgetLedger?.hardCapTripped) ||
-    selectedTask.status === "stopped";
+  const selectedBudgetHardStopped = Boolean(
+    selectedTask &&
+      (selectedBudgetPct >= 100 ||
+        selectedTask.resilience?.budgetLedger?.hardCapTripped ||
+        selectedTask.status === "stopped")
+  );
 
-  const mergedHistory: ApprovalRequest[] = [
-    ...selectedTask.approvalHistory,
-    ...FALLBACK_APPROVAL_HISTORY.filter(
-      (f) => !selectedTask.approvalHistory.some((h) => h.id === f.id)
-    ),
-  ];
+  // Aggregate real approval history across live tasks (zero fake history)
+  const mergedHistory: ApprovalRequest[] = selectedTask
+    ? selectedTask.approvalHistory
+    : tasks.flatMap((t) => t.approvalHistory);
 
   function showToast(msg: string) {
     setToast(msg);
@@ -235,17 +238,19 @@ export function InfiniteWorkspace() {
   useEffect(() => {
     const pendingCount = tasks.filter((t) => Boolean(t.pendingApproval)).length;
     void syncDesktopTray({
-      statusLabel: selectedTask.statusHeadline || selectedTask.title,
+      statusLabel:
+        selectedTask?.statusHeadline ||
+        selectedTask?.title ||
+        (apiConnected ? "Ready" : "Offline"),
       pendingApprovals: pendingCount,
       budgetPct: selectedBudgetPct,
     });
 
     if (
-      selectedTask.pendingApproval &&
+      selectedTask?.pendingApproval &&
       lastAlertedApprovalIdRef.current !== selectedTask.pendingApproval.id
     ) {
-      // Avoid firing a noisy alert on initial fallback mount; fire when API connected or user starts a new task
-      if (lastAlertedApprovalIdRef.current !== null || apiConnected) {
+      if (apiConnected) {
         void notifyApprovalFirewall({
           title: selectedTask.pendingApproval.title,
           body: `${selectedTask.pendingApproval.snapshotId} armed · ${selectedTask.pendingApproval.plainSummary}`,
@@ -256,14 +261,18 @@ export function InfiniteWorkspace() {
       lastAlertedApprovalIdRef.current = selectedTask.pendingApproval.id;
     }
 
-    if (selectedBudgetPct >= 100 && lastBudgetAlertPctRef.current < 100) {
+    if (selectedTask && selectedBudgetPct >= 100 && lastBudgetAlertPctRef.current < 100) {
       lastBudgetAlertPctRef.current = 100;
       void notifyBudgetWarning({
         spentUsd: selectedTask.spentUsd,
         budgetCapUsd: selectedTask.budgetCapUsd,
         pct: 100,
       });
-    } else if (selectedBudgetPct >= 80 && lastBudgetAlertPctRef.current < 80) {
+    } else if (
+      selectedTask &&
+      selectedBudgetPct >= 80 &&
+      lastBudgetAlertPctRef.current < 80
+    ) {
       lastBudgetAlertPctRef.current = 80;
       void notifyBudgetWarning({
         spentUsd: selectedTask.spentUsd,
@@ -273,228 +282,217 @@ export function InfiniteWorkspace() {
     } else if (selectedBudgetPct < 80) {
       lastBudgetAlertPctRef.current = 0;
     }
-  }, [
-    tasks,
-    selectedTask,
-    selectedBudgetPct,
-    apiConnected,
-  ]);
+  }, [tasks, selectedTask, selectedBudgetPct, apiConnected]);
+
+  async function hydrateFromApi(silent = false): Promise<boolean> {
+    try {
+      const [
+        loadedTasks,
+        loadedProfile,
+        loadedSprite,
+        loadedBrain,
+        loadedWorkers,
+        loadedLessons,
+        loadedMemories,
+        loadedMemoryStatus,
+        loadedLocalProjects,
+        loadedSpeed,
+        loadedAuth,
+        loadedIdentity,
+        loadedFirewall,
+        loadedChannels,
+        loadedBox,
+        loadedVoice,
+        loadedTelemetry,
+      ] = await Promise.all([
+        fetchTasks(),
+        fetchProfile(),
+        fetchSpriteStatus().catch(() => null),
+        fetchBrainStatus().catch(() => null),
+        fetchWorkerStatus().catch(() => null),
+        fetchBugFixLessons().catch(() => []),
+        fetchMemories().catch(() => []),
+        fetchMemoryStatus().catch(() => null),
+        browseLocalProjectFolders().catch(() => null),
+        fetchSpeedMetrics().catch(() => null),
+        fetchAuthSession().catch(() => null),
+        fetchAgentIdentity().catch(() => null),
+        fetchFirewallStatus().catch(() => null),
+        fetchChannelStatus().catch(() => null),
+        fetchBoxVaultStatus().catch(() => null),
+        fetchVoiceStatus().catch(() => null),
+        fetchTelemetryStatus().catch(() => null),
+      ]);
+      setTasks(loadedTasks);
+      setSelectedId((cur) => {
+        if (cur && loadedTasks.some((t) => t.id === cur)) return cur;
+        return loadedTasks[0]?.id ?? null;
+      });
+      setProfile(loadedProfile);
+      setSpriteStatus(loadedSprite);
+      setBrainStatus(loadedBrain);
+      setWorkerStatus(loadedWorkers);
+      setLessons(loadedLessons);
+      setMemories(loadedMemories);
+      setMemoryStatus(loadedMemoryStatus);
+      setLocalProjects(loadedLocalProjects?.projects ?? []);
+      setSpeedClocks(loadedSpeed);
+      setAuthSession(loadedAuth);
+      setAgentIdentity(loadedIdentity);
+      setFirewallStatus(loadedFirewall);
+      setChannelStatus(loadedChannels);
+      setBoxStatus(loadedBox);
+      setVoiceStatus(loadedVoice);
+      setTelemetry(loadedTelemetry);
+      setApiConnected(true);
+      setInitialLoadDone(true);
+      return true;
+    } catch {
+      setApiConnected(false);
+      setInitialLoadDone(true);
+      if (!silent) {
+        showToast("Control Plane API offline — start `pnpm dev:api` to connect.");
+      }
+      return false;
+    }
+  }
 
   useEffect(() => {
     let active = true;
+    let ws: WebSocket | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let attempt = 0;
 
-    async function loadFromApi() {
+    void hydrateFromApi(true);
+
+    const wsUrl = API_URL.replace(/^http/, "ws") + "/ws";
+
+    function connectWs() {
+      if (!active) return;
       try {
-        const [
-          loadedTasks,
-          loadedProfile,
-          loadedSprite,
-          loadedBrain,
-          loadedWorkers,
-          loadedLessons,
-          loadedMemories,
-          loadedMemoryStatus,
-          loadedLocalProjects,
-          loadedSpeed,
-          loadedAuth,
-          loadedIdentity,
-          loadedFirewall,
-          loadedChannels,
-          loadedBox,
-          loadedVoice,
-          loadedTelemetry,
-        ] = await Promise.all([
-          fetchTasks(),
-          fetchProfile(),
-          fetchSpriteStatus().catch(() => null),
-          fetchBrainStatus().catch(() => null),
-          fetchWorkerStatus().catch(() => null),
-          fetchBugFixLessons().catch(() => []),
-          fetchMemories().catch(() => []),
-          fetchMemoryStatus().catch(() => null),
-          browseLocalProjectFolders().catch(() => null),
-          fetchSpeedMetrics().catch(() => null),
-          fetchAuthSession().catch(() => null),
-          fetchAgentIdentity().catch(() => null),
-          fetchFirewallStatus().catch(() => null),
-          fetchChannelStatus().catch(() => null),
-          fetchBoxVaultStatus().catch(() => null),
-          fetchVoiceStatus().catch(() => null),
-          fetchTelemetryStatus().catch(() => null),
-        ]);
-        if (!active) return;
-        if (loadedTasks.length > 0) {
-          setTasks(loadedTasks);
-          setSelectedId(loadedTasks[0].id);
-        }
-        setProfile(loadedProfile);
-        if (loadedSprite) setSpriteStatus(loadedSprite);
-        if (loadedBrain) setBrainStatus(loadedBrain);
-        if (loadedWorkers) setWorkerStatus(loadedWorkers);
-        if (loadedLessons.length > 0) setLessons(loadedLessons);
-        if (loadedMemories.length > 0) setMemories(loadedMemories);
-        if (loadedMemoryStatus) setMemoryStatus(loadedMemoryStatus);
-        if (loadedLocalProjects?.projects)
-          setLocalProjects(loadedLocalProjects.projects);
-        if (loadedSpeed) setSpeedClocks(loadedSpeed);
-        if (loadedAuth) setAuthSession(loadedAuth);
-        if (loadedIdentity) setAgentIdentity(loadedIdentity);
-        if (loadedFirewall) setFirewallStatus(loadedFirewall);
-        if (loadedChannels) setChannelStatus(loadedChannels);
-        if (loadedBox) setBoxStatus(loadedBox);
-        if (loadedVoice) setVoiceStatus(loadedVoice);
-        if (loadedTelemetry) setTelemetry(loadedTelemetry);
-        setApiConnected(true);
+        ws = new WebSocket(wsUrl);
+        ws.onopen = () => {
+          if (!active) return;
+          const wasReconnect = attempt > 0;
+          attempt = 0;
+          setApiConnected(true);
+          if (wasReconnect) {
+            void hydrateFromApi(true);
+          }
+        };
+        ws.onclose = () => {
+          if (!active) return;
+          setApiConnected(false);
+          const delayMs = Math.min(15000, 1000 * Math.pow(2, attempt));
+          attempt = Math.min(attempt + 1, 5);
+          reconnectTimer = setTimeout(connectWs, delayMs);
+        };
+        ws.onerror = () => {
+          // onclose handles reconnect
+        };
+        ws.onmessage = (ev) => {
+          try {
+            const msg = JSON.parse(ev.data);
+            if (msg.event === "task:update" || msg.event === "task:created") {
+              const incoming: AgentTask = msg.payload;
+              setTasks((prev) => {
+                const exists = prev.some((t) => t.id === incoming.id);
+                return exists
+                  ? prev.map((t) => (t.id === incoming.id ? incoming : t))
+                  : [incoming, ...prev];
+              });
+            } else if (msg.event === "auth:permissions") {
+              setAuthSession((prev) =>
+                prev ? { ...prev, permissions: msg.payload } : prev
+              );
+            } else if (msg.event === "agent:identity") {
+              setAgentIdentity(msg.payload);
+            } else if (msg.event === "playbooks:update") {
+              setWorkerStatus((prev) =>
+                prev ? { ...prev, playbooks: msg.payload } : prev
+              );
+            } else if (msg.event === "lessons:update") {
+              setLessons(msg.payload);
+            } else if (msg.event === "memory:update") {
+              setMemories(msg.payload);
+            } else if (msg.event === "firewall:update") {
+              setFirewallStatus(msg.payload);
+            } else if (msg.event === "channels:update") {
+              setChannelStatus(msg.payload);
+            } else if (msg.event === "voice:update") {
+              setVoiceStatus(msg.payload);
+            } else if (msg.event === "telemetry:update") {
+              setTelemetry(msg.payload);
+            } else if (msg.event === "worker:run") {
+              setWorkerStatus((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      recentRuns: [msg.payload, ...prev.recentRuns].slice(0, 15),
+                    }
+                  : prev
+              );
+            }
+          } catch {
+            // ignore malformed messages
+          }
+        };
       } catch {
-        // Stay cleanly on seeded Figma workspace state if API isn't running yet
         setApiConnected(false);
       }
     }
 
-    loadFromApi();
-
-    const wsUrl = API_URL.replace(/^http/, "ws") + "/ws";
-    let ws: WebSocket | null = null;
-    try {
-      ws = new WebSocket(wsUrl);
-      ws.onopen = () => setApiConnected(true);
-      ws.onmessage = (ev) => {
-        try {
-          const msg = JSON.parse(ev.data);
-          if (msg.event === "task:update" || msg.event === "task:created") {
-            const incoming: AgentTask = msg.payload;
-            setTasks((prev) => {
-              const exists = prev.some((t) => t.id === incoming.id);
-              return exists
-                ? prev.map((t) => (t.id === incoming.id ? incoming : t))
-                : [incoming, ...prev];
-            });
-          } else if (msg.event === "auth:permissions") {
-            setAuthSession((prev) =>
-              prev ? { ...prev, permissions: msg.payload } : prev
-            );
-          } else if (msg.event === "agent:identity") {
-            setAgentIdentity(msg.payload);
-          } else if (msg.event === "playbooks:update") {
-            setWorkerStatus((prev) =>
-              prev ? { ...prev, playbooks: msg.payload } : prev
-            );
-          } else if (msg.event === "lessons:update") {
-            setLessons(msg.payload);
-          } else if (msg.event === "memory:update") {
-            setMemories(msg.payload);
-          } else if (msg.event === "firewall:update") {
-            setFirewallStatus(msg.payload);
-          } else if (msg.event === "channels:update") {
-            setChannelStatus(msg.payload);
-          } else if (msg.event === "voice:update") {
-            setVoiceStatus(msg.payload);
-          } else if (msg.event === "telemetry:update") {
-            setTelemetry(msg.payload);
-          } else if (msg.event === "worker:run") {
-            setWorkerStatus((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    recentRuns: [msg.payload, ...prev.recentRuns].slice(0, 15),
-                  }
-                : prev
-            );
-          }
-        } catch {
-          // ignore malformed messages
-        }
-      };
-    } catch {
-      // websocket optional fallback
-    }
+    connectWs();
 
     return () => {
       active = false;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
       ws?.close();
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  async function handleReconnectClick() {
+    setReconnecting(true);
+    try {
+      const ok = await hydrateFromApi(false);
+      if (ok) showToast("Reconnected to Control Plane API.");
+    } finally {
+      setReconnecting(false);
+    }
+  }
 
   async function handleStartGoal(
     instruction: string,
     budgetCap: number,
     projectContext?: TaskProjectInput
   ) {
+    if (!apiConnected) {
+      showToast("Control Plane API is offline — start `pnpm dev:api` first.");
+      return;
+    }
     setSubmitting(true);
     try {
-      if (apiConnected) {
-        const created = await createTask(
-          instruction,
-          budgetCap,
-          projectContext
-        );
-        setTasks((prev) => {
-          const exists = prev.some((t) => t.id === created.id);
-          return exists ? prev : [created, ...prev];
-        });
-        setSelectedId(created.id);
-        showToast(
-          projectContext?.mode && projectContext.mode !== "new"
-            ? "Gemini PM Brain inspecting existing project & streaming plan..."
-            : "Gemini PM Brain planning & streaming Step 1..."
-        );
-        return;
-      }
-    } catch {
-      // fallback to local interactive state
+      const created = await createTask(instruction, budgetCap, projectContext);
+      setTasks((prev) => {
+        const exists = prev.some((t) => t.id === created.id);
+        return exists ? prev : [created, ...prev];
+      });
+      setSelectedId(created.id);
+      showToast(
+        projectContext?.mode && projectContext.mode !== "new"
+          ? "Gemini PM Brain inspecting existing project & streaming plan..."
+          : "Gemini PM Brain planning & streaming Step 1..."
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error
+          ? err.message
+          : "Failed to start goal — check Control Plane API."
+      );
     } finally {
       setSubmitting(false);
     }
-
-    // Local interactive fallback when API server is offline
-    const id = `task_${Math.floor(100 + Math.random() * 900)}`;
-    const nowTime = new Date().toLocaleTimeString("en-US", {
-      hour12: false,
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-    const localTask: AgentTask = {
-      ...FALLBACK_TASKS[0],
-      id,
-      title:
-        instruction.length > 42
-          ? instruction.slice(0, 42) + "..."
-          : instruction,
-      instruction,
-      budgetCapUsd: budgetCap,
-      spentUsd: 0.42,
-      status: "awaiting_approval",
-      statusHeadline: "Waiting for your approval",
-      createdAt: "Just now",
-      pendingApproval: {
-        id: `apr_${Date.now()}`,
-        taskId: id,
-        type: "deploy",
-        risk: "high",
-        title: `Publish deliverable for "${instruction.slice(0, 28)}"`,
-        plainSummary:
-          "All automated quality checks passed. Ready to publish via Fly.io Sprites Connector.",
-        commandPreview: `fly deploy --app infinite-${id} --strategy rolling`,
-        targetUrl: `https://infinite-${id}.fly.dev`,
-        connectorName: "fly-deploy-token",
-        snapshotId: "Snapshot #1",
-        estimatedCostUsd: 0.18,
-        channelsNotified: ["web", "desktop", "telegram", "slack"],
-        status: "pending",
-      },
-      checkpoints: [
-        {
-          id: "ckpt_001",
-          label: "Snapshot #1",
-          note: "Saved before publish",
-          createdAt: nowTime,
-          canRestore: true,
-        },
-      ],
-    };
-    setTasks((prev) => [localTask, ...prev]);
-    setSelectedId(localTask.id);
-    showToast("Goal planned and ready at Approval Firewall.");
   }
 
   async function handleDecideApproval(
@@ -502,86 +500,45 @@ export function InfiniteWorkspace() {
     via: "web" | "voice" = "web",
     scope: ApprovalScope = "once"
   ) {
-    if (!selectedTask.pendingApproval) return;
+    if (!selectedTask?.pendingApproval) return;
+    if (!apiConnected) {
+      showToast("Control Plane API is offline — cannot submit approval.");
+      return;
+    }
     const pending = selectedTask.pendingApproval;
 
-    if (apiConnected) {
-      try {
-        const { task: updated, firewall } = await decideApproval(
-          selectedTask.id,
-          decision,
-          via,
-          {
-            scope,
-            confirmToken: pending.confirmToken,
-            commandHash: pending.commandHash,
-            commandPreview: pending.commandPreview,
-          }
-        );
-        setTasks((prev) =>
-          prev.map((t) => (t.id === updated.id ? updated : t))
-        );
-        if (firewall) setFirewallStatus(firewall);
-        showToast(
-          decision === "approve"
-            ? via === "voice"
-              ? `Voice approved (${scope === "for_task" ? "for task" : "once"}) — published live and saved Proof Receipt in Box.`
-              : scope === "for_task"
-                ? "Approved for task — one-time token consumed & grant saved."
-                : "Approved once — one-time token consumed & Proof Receipt saved in Box."
-            : `Rejected — Fly.io Sprite restored to ${pending.snapshotId}.`
-        );
-        return;
-      } catch (err) {
-        showToast(
-          err instanceof Error
-            ? err.message
-            : "Approval Firewall rejected request."
-        );
-        return;
-      }
+    try {
+      const { task: updated, firewall } = await decideApproval(
+        selectedTask.id,
+        decision,
+        via,
+        {
+          scope,
+          confirmToken: pending.confirmToken,
+          commandHash: pending.commandHash,
+          commandPreview: pending.commandPreview,
+        }
+      );
+      setTasks((prev) =>
+        prev.map((t) => (t.id === updated.id ? updated : t))
+      );
+      if (firewall) setFirewallStatus(firewall);
+      showToast(
+        decision === "approve"
+          ? via === "voice"
+            ? `Voice approved (${scope === "for_task" ? "for task" : "once"}) — published live and saved Proof Receipt in Box.`
+            : scope === "for_task"
+              ? "Approved for task — one-time token consumed & grant saved."
+              : "Approved once — one-time token consumed & Proof Receipt saved in Box."
+          : `Rejected — Fly.io Sprite restored to ${pending.snapshotId}.`
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error
+          ? err.message
+          : "Approval Firewall rejected request."
+      );
     }
-
-    const finalized: ApprovalRequest = {
-      ...pending,
-      status: decision === "approve" ? "approved" : "rejected",
-      approvalScope: decision === "approve" ? scope : undefined,
-      tokenConsumed: true,
-      decidedBy: "Abrar",
-      decidedVia: via,
-      decidedAt: "Just now",
-    };
-
-    const nextTask: AgentTask = {
-      ...selectedTask,
-      pendingApproval: null,
-      approvalHistory: [finalized, ...selectedTask.approvalHistory],
-      spentUsd:
-        decision === "approve"
-          ? Number((selectedTask.spentUsd + pending.estimatedCostUsd).toFixed(2))
-          : selectedTask.spentUsd,
-      status: decision === "approve" ? "completed" : "working",
-      statusHeadline:
-        decision === "approve"
-          ? "Published & verified — Proof Receipt saved in Box"
-          : `Rolled back cleanly to ${pending.snapshotId}`,
-      checklist:
-        decision === "approve"
-          ? selectedTask.checklist.map((item) => ({
-              ...item,
-              status: "done" as const,
-            }))
-          : selectedTask.checklist,
-    };
-
-    setTasks((prev) =>
-      prev.map((t) => (t.id === nextTask.id ? nextTask : t))
-    );
-    showToast(
-      decision === "approve"
-        ? `Approved (${scope === "for_task" ? "for task" : "once"}) — published live and archived Proof Receipt in Box.`
-        : `Undone — Fly.io Sprite restored cleanly to ${pending.snapshotId}.`
-    );
   }
 
   async function handleToggleFirewallPolicy(
@@ -589,17 +546,7 @@ export function InfiniteWorkspace() {
     enabled: boolean
   ) {
     if (!apiConnected) {
-      setFirewallStatus((prev) =>
-        prev
-          ? {
-              ...prev,
-              policies: prev.policies.map((p) =>
-                p.type === type ? { ...p, enabled } : p
-              ),
-            }
-          : prev
-      );
-      showToast(`Firewall guard "${type}" ${enabled ? "enabled" : "disabled"}.`);
+      showToast("Control Plane API is offline — cannot update Firewall policy.");
       return;
     }
     try {
@@ -685,6 +632,10 @@ export function InfiniteWorkspace() {
 
   async function handleTestChannelDispatch() {
     if (!apiConnected) return;
+    if (!selectedTask) {
+      showToast("Start a goal first to dispatch a live channel progress card.");
+      return;
+    }
     try {
       const updated = await testDispatchChannelCards(selectedTask.id);
       setChannelStatus(updated);
@@ -695,48 +646,30 @@ export function InfiniteWorkspace() {
   }
 
   async function handleSaveCheckpoint() {
-    if (apiConnected) {
-      try {
-        const { checkpoint, task: updatedTask } =
-          await saveMilestoneCheckpointState(
-            selectedTask.id,
-            `48h milestone checkpoint for "${selectedTask.title}"`
-          );
-        setTasks((prev) =>
-          prev.map((t) => (t.id === updatedTask.id ? updatedTask : t))
-        );
-        const refreshed = await fetchSpriteStatus().catch(() => null);
-        if (refreshed) setSpriteStatus(refreshed);
-        showToast(
-          `Saved 48h state + Fly.io Sprite checkpoint ${checkpoint.id}.`
-        );
-        return;
-      } catch {
-        // fallback locally
-      }
+    if (!selectedTask) return;
+    if (!apiConnected) {
+      showToast("Control Plane API is offline — cannot save checkpoint.");
+      return;
     }
-    const id = `ckpt_${Date.now().toString().slice(-4)}`;
-    setTasks((prev) =>
-      prev.map((t) =>
-        t.id === selectedTask.id
-          ? {
-              ...t,
-              activeCheckpointId: id,
-              checkpoints: [
-                {
-                  id,
-                  label: `Snapshot ${id}`,
-                  note: "Manual restore point",
-                  createdAt: "Just now",
-                  canRestore: true,
-                },
-                ...t.checkpoints,
-              ],
-            }
-          : t
-      )
-    );
-    showToast(`Saved restore point ${id}.`);
+    try {
+      const { checkpoint, task: updatedTask } =
+        await saveMilestoneCheckpointState(
+          selectedTask.id,
+          `48h milestone checkpoint for "${selectedTask.title}"`
+        );
+      setTasks((prev) =>
+        prev.map((t) => (t.id === updatedTask.id ? updatedTask : t))
+      );
+      const refreshed = await fetchSpriteStatus().catch(() => null);
+      if (refreshed) setSpriteStatus(refreshed);
+      showToast(
+        `Saved 48h state + Fly.io Sprite checkpoint ${checkpoint.id}.`
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Failed to save Sprite checkpoint."
+      );
+    }
   }
 
   async function handleSyncConnectors() {
@@ -878,6 +811,10 @@ export function InfiniteWorkspace() {
 
   async function handleQueueXPost() {
     if (!apiConnected) return;
+    if (!selectedTask) {
+      showToast("Start a goal first to queue an Approval-Gated X post.");
+      return;
+    }
     try {
       const res = await queueApprovalGatedXPost(selectedTask.id);
       setAgentIdentity(res.identity);
@@ -893,109 +830,55 @@ export function InfiniteWorkspace() {
   }
 
   async function handleRestoreCheckpoint(checkpointId: string) {
-    if (apiConnected) {
-      try {
-        const updated = await restoreCheckpoint(selectedTask.id, checkpointId);
-        setTasks((prev) =>
-          prev.map((t) => (t.id === updated.id ? updated : t))
-        );
-        showToast(`Fly.io Sprite restored to ${checkpointId}.`);
-        return;
-      } catch {
-        // fallback locally
-      }
+    if (!selectedTask) return;
+    if (!apiConnected) {
+      showToast("Control Plane API is offline — cannot restore Sprite snapshot.");
+      return;
     }
-
-    const label =
-      selectedTask.checkpoints.find((c) => c.id === checkpointId)?.label ||
-      checkpointId;
-    setTasks((prev) =>
-      prev.map((t) =>
-        t.id === selectedTask.id
-          ? {
-              ...t,
-              activeCheckpointId: checkpointId,
-              statusHeadline: `Restored cleanly to ${label}`,
-            }
-          : t
-      )
-    );
-    showToast(`Fly.io Sprite restored to ${label}.`);
+    try {
+      const updated = await restoreCheckpoint(selectedTask.id, checkpointId);
+      setTasks((prev) =>
+        prev.map((t) => (t.id === updated.id ? updated : t))
+      );
+      showToast(`Fly.io Sprite restored to ${checkpointId}.`);
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Failed to restore Sprite snapshot."
+      );
+    }
   }
 
   async function handleInstantCommand(
     action: InstantCommandAction,
     source = "web"
   ) {
+    if (!selectedTask) {
+      showToast("No active task to control.");
+      return;
+    }
     if (action === "approve") {
       await handleDecideApproval("approve", "web");
       return;
     }
-
-    if (apiConnected) {
-      try {
-        const { result, task } = await sendInstantCommand(
-          selectedTask.id,
-          action,
-          source
-        );
-        setTasks((prev) => prev.map((t) => (t.id === task.id ? task : t)));
-        showToast(
-          `[${action.toUpperCase()} · ${result.latencyMs}ms · $0] ${result.summary}`
-        );
-        return;
-      } catch {
-        // fallback locally below
-      }
-    }
-
-    const t0 = performance.now();
-    if (action === "stop") {
-      setTasks((prev) =>
-        prev.map((t) =>
-          t.id === selectedTask.id
-            ? {
-                ...t,
-                paused: false,
-                status: "stopped",
-                statusHeadline: "Instant stop — spend frozen & locks released",
-              }
-            : t
-        )
-      );
-    } else if (action === "pause") {
-      setTasks((prev) =>
-        prev.map((t) =>
-          t.id === selectedTask.id
-            ? {
-                ...t,
-                paused: true,
-                statusHeadline: "Paused — checkpoint preserved for 48h resume",
-              }
-            : t
-        )
-      );
-    } else if (action === "resume") {
-      setTasks((prev) =>
-        prev.map((t) =>
-          t.id === selectedTask.id
-            ? {
-                ...t,
-                paused: false,
-                status: t.status === "stopped" ? "working" : t.status,
-                statusHeadline: "Resumed from checkpoint",
-              }
-            : t
-        )
-      );
-    } else if (action === "undo") {
-      await handleRestoreCheckpoint(
-        selectedTask.checkpoints[0]?.id || selectedTask.activeCheckpointId
-      );
+    if (!apiConnected) {
+      showToast("Control Plane API is offline — start `pnpm dev:api` first.");
       return;
     }
-    const ms = Math.max(1, Math.round(performance.now() - t0));
-    showToast(`[${action.toUpperCase()} · ${ms}ms · $0] Executed instantly.`);
+    try {
+      const { result, task } = await sendInstantCommand(
+        selectedTask.id,
+        action,
+        source
+      );
+      setTasks((prev) => prev.map((t) => (t.id === task.id ? task : t)));
+      showToast(
+        `[${action.toUpperCase()} · ${result.latencyMs}ms · $0] ${result.summary}`
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : `Failed to run ${action} command.`
+      );
+    }
   }
 
   async function handleSavePlaybook(input: {
@@ -1073,6 +956,7 @@ export function InfiniteWorkspace() {
   }
 
   async function handleRecoverTask() {
+    if (!selectedTask) return;
     if (!apiConnected) {
       showToast("Start Control Plane API (pnpm dev:api) to run 48h crash recovery.");
       return;
@@ -1189,24 +1073,28 @@ export function InfiniteWorkspace() {
   });
 
   async function handleHardStop() {
-    if (apiConnected) {
-      try {
-        const updated = await hardStopTask(selectedTask.id);
-        setTasks((prev) =>
-          prev.map((t) => (t.id === updated.id ? updated : t))
-        );
-        showToast(
-          "100% Emergency Stop — spend frozen & verified 0 active workers."
-        );
-        return;
-      } catch {
-        // fallback to instant stop
-      }
+    if (!selectedTask) return;
+    if (!apiConnected) {
+      showToast("Control Plane API is offline — cannot run emergency stop.");
+      return;
     }
-    await handleInstantCommand("stop", "hard-stop");
+    try {
+      const updated = await hardStopTask(selectedTask.id);
+      setTasks((prev) =>
+        prev.map((t) => (t.id === updated.id ? updated : t))
+      );
+      showToast(
+        "100% Emergency Stop — spend frozen & verified 0 active workers."
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Emergency stop request failed."
+      );
+    }
   }
 
   async function handleArchiveProofBundle() {
+    if (!selectedTask) return;
     if (!apiConnected) {
       showToast("Start Control Plane API (pnpm dev:api) to archive Proof Bundles.");
       return;
@@ -1228,7 +1116,7 @@ export function InfiniteWorkspace() {
   }
 
   async function handleUpdateBudgetCap(nextCapUsd: number) {
-    if (!apiConnected) return;
+    if (!selectedTask || !apiConnected) return;
     try {
       const res = await updateBudgetCap(selectedTask.id, nextCapUsd);
       setTasks((prev) =>
@@ -1249,8 +1137,21 @@ export function InfiniteWorkspace() {
   }
 
   function handleVoicePrompt() {
-    setVoicePanelMode(selectedTask.pendingApproval ? "approval" : "goal");
-    setVoiceListening((v) => !v);
+    if (voiceListening && voicePanelMode !== "live_call") {
+      setVoiceListening(false);
+      return;
+    }
+    setVoicePanelMode(selectedTask?.pendingApproval ? "approval" : "goal");
+    setVoiceListening(true);
+  }
+
+  function handleLiveCall() {
+    if (voiceListening && voicePanelMode === "live_call") {
+      setVoiceListening(false);
+      return;
+    }
+    setVoicePanelMode("live_call");
+    setVoiceListening(true);
   }
 
   async function handleVoicePartial(partialText: string) {
@@ -1268,16 +1169,16 @@ export function InfiniteWorkspace() {
     mimeType?: string;
   }) {
     if (!apiConnected) {
-      await handleStartGoal(input.transcript, 15);
+      showToast("Control Plane API is offline — start `pnpm dev:api` to use Deepgram Voice.");
       return;
     }
     try {
       const res = await submitVoiceTranscript({
-        taskId: selectedTask.id,
+        taskId: selectedTask?.id,
         transcript: input.transcript,
         audioBase64: input.audioBase64,
         mimeType: input.mimeType,
-        confirmToken: selectedTask.pendingApproval?.confirmToken,
+        confirmToken: selectedTask?.pendingApproval?.confirmToken,
       });
       if (res.voiceStatus) setVoiceStatus(res.voiceStatus);
       if (res.task) {
@@ -1298,14 +1199,14 @@ export function InfiniteWorkspace() {
   }
 
   async function handleTestDesktopAlert() {
-    const pending = selectedTask.pendingApproval;
+    const pending = selectedTask?.pendingApproval;
     const channel = await notifyApprovalFirewall({
-      title: pending?.title || "Publish to acme-cloud.fly.dev?",
+      title: pending?.title || "Test Approval Firewall Alert",
       body: pending
         ? `${pending.snapshotId} armed · ${pending.plainSummary}`
-        : "Snapshot #14 saved · 0 raw keys inside Fly.io Sprite · Tap Approve Once or Undo.",
-      taskId: selectedTask.id,
-      estimatedCostUsd: pending?.estimatedCostUsd ?? 0.18,
+        : "0 raw keys inside Fly.io Sprite · Native OS Approval Firewall alerts verified.",
+      taskId: selectedTask?.id,
+      estimatedCostUsd: pending?.estimatedCostUsd,
     });
     showToast(
       channel === "tauri"
@@ -1321,7 +1222,7 @@ export function InfiniteWorkspace() {
       <MuseDock
         activeScreen={activeScreen}
         onSelectScreen={setActiveScreen}
-        hasPendingApproval={Boolean(selectedTask.pendingApproval)}
+        hasPendingApproval={tasks.some((t) => Boolean(t.pendingApproval))}
         budgetWarning80={selectedBudgetWarning80}
         budgetHardStopped={selectedBudgetHardStopped}
         desktopRuntime={desktopRuntime}
@@ -1350,11 +1251,41 @@ export function InfiniteWorkspace() {
         )}
       />
 
-      <main className="flex h-full min-w-0 flex-1 overflow-hidden">
+      <main className="flex h-full min-w-0 flex-1 flex-col overflow-hidden">
+        {/* Honest Control Plane Disconnected Banner (zero silent fallback fakes) */}
+        {initialLoadDone && !apiConnected && (
+          <div
+            role="alert"
+            className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/12 px-5 py-2 text-[12.5px] text-amber-800 dark:text-amber-200"
+          >
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              <span>
+                <strong>Control Plane API disconnected</strong> ({API_URL}). Start{" "}
+                <code className="rounded bg-black/10 px-1.5 py-0.5 font-mono text-[11.5px]">
+                  pnpm dev:api
+                </code>{" "}
+                to run real goals, Approval Firewall, and Fly.io Sprites.
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={reconnecting}
+              onClick={() => void handleReconnectClick()}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-amber-600 px-3 py-1 text-[11.5px] font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`size-3 ${reconnecting ? "animate-spin" : ""}`}
+              />
+              {reconnecting ? "Reconnecting..." : "Reconnect"}
+            </button>
+          </div>
+        )}
+
+        <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
         {activeScreen === "chat" && (
           <ChatView
             tasks={tasks}
-            sideChats={INITIAL_SIDE_CHATS}
             selectedTask={selectedTask}
             brainStatus={brainStatus}
             localProjects={localProjects}
@@ -1363,10 +1294,14 @@ export function InfiniteWorkspace() {
             onInspectProject={handleInspectProject}
             onDecideApproval={handleDecideApproval}
             onInstantCommand={handleInstantCommand}
-            onOpenPreview={() => setPreviewOpen(true)}
+            onOpenPreview={() => {
+              if (selectedTask) setPreviewOpen(true);
+            }}
             onOpenBudget={() => setActiveScreen("library")}
             onVoicePrompt={handleVoicePrompt}
-            voiceListening={voiceListening}
+            onLiveCall={handleLiveCall}
+            voiceListening={voiceListening && voicePanelMode !== "live_call"}
+            liveCallActive={voiceListening && voicePanelMode === "live_call"}
             submitting={submitting}
           />
         )}
@@ -1462,6 +1397,7 @@ export function InfiniteWorkspace() {
             onTestDesktopAlert={handleTestDesktopAlert}
           />
         )}
+        </div>
       </main>
 
       {/* Muse-Style Tap-Avatar Activity, Permissions & PostHog Metrics Drawer */}
@@ -1484,19 +1420,19 @@ export function InfiniteWorkspace() {
       <VoiceAssistantBar
         open={voiceListening}
         mode={voicePanelMode}
-        hasPendingApproval={Boolean(selectedTask.pendingApproval)}
+        hasPendingApproval={Boolean(selectedTask?.pendingApproval)}
         voiceStatus={voiceStatus}
         onClose={() => setVoiceListening(false)}
         onPartialTranscript={handleVoicePartial}
         onSubmitVoice={handleVoiceSubmit}
       />
 
-      {/* Interactive Acme Cloud Preview Modal */}
-      {previewOpen && (
+      {/* Interactive Workspace Deliverable Preview Modal */}
+      {previewOpen && selectedTask && (
         <div
           role="dialog"
           aria-modal="true"
-          aria-label="Acme Cloud Live Preview"
+          aria-label={`${selectedTask.title} Live Preview`}
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
           onClick={() => setPreviewOpen(false)}
         >
@@ -1507,10 +1443,12 @@ export function InfiniteWorkspace() {
             <div className="mb-4 flex items-center justify-between">
               <div>
                 <h2 className="text-[17px] font-semibold">
-                  Acme Cloud — Live Sprite Preview
+                  {selectedTask.title} — Live Sprite Preview
                 </h2>
                 <p className="text-[12.5px] text-[#65686d]">
-                  14 / 14 Playwright visual &amp; responsive checks passed
+                  {selectedTask.qualityReports?.[0]
+                    ? `NOCA Quality Gate: ${selectedTask.qualityReports[0].status} (${selectedTask.qualityReports[0].finalScore}/100)`
+                    : `${selectedTask.spriteName} · ${selectedTask.checkpoints.length} snapshots`}
                 </p>
               </div>
               <button

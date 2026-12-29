@@ -21,6 +21,8 @@ import {
   Layers,
   Mic,
   PanelRight,
+  Phone,
+  PhoneOff,
   Plus,
   RotateCcw,
   Search,
@@ -36,11 +38,10 @@ import type { SideChatSummary } from "@/lib/fallbackData";
 
 interface ChatViewProps {
   tasks: AgentTask[];
-  sideChats: SideChatSummary[];
-  selectedTask: AgentTask;
+  selectedTask: AgentTask | null;
   brainStatus: BrainStatusInfo | null;
   localProjects: LocalProjectEntry[];
-  onSelectTask: (taskId: string) => void;
+  onSelectTask: (taskId: string | null) => void;
   onStartGoal: (
     instruction: string,
     budgetCap: number,
@@ -59,13 +60,14 @@ interface ChatViewProps {
   onOpenPreview: () => void;
   onOpenBudget: () => void;
   onVoicePrompt: () => void;
+  onLiveCall: () => void;
   voiceListening: boolean;
+  liveCallActive: boolean;
   submitting: boolean;
 }
 
 export function ChatView({
   tasks,
-  sideChats,
   selectedTask,
   brainStatus,
   localProjects,
@@ -77,13 +79,17 @@ export function ChatView({
   onOpenPreview,
   onOpenBudget,
   onVoicePrompt,
+  onLiveCall,
   voiceListening,
+  liveCallActive,
   submitting,
 }: ChatViewProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const [showInspector, setShowInspector] = useState(true);
   const [prompt, setPrompt] = useState("");
-  const [budgetCap, setBudgetCap] = useState<number>(selectedTask.budgetCapUsd || 15);
+  const [budgetCap, setBudgetCap] = useState<number>(
+    selectedTask?.budgetCapUsd || 15
+  );
   const [editingBudget, setEditingBudget] = useState(false);
   const [projectMode, setProjectMode] = useState<ProjectMode>("new");
   const [repoOrPath, setRepoOrPath] = useState("");
@@ -118,30 +124,27 @@ export function ChatView({
   const combinedSideChats = useMemo(() => {
     const dynamicChats: SideChatSummary[] = tasks.map((t) => ({
       id: t.id,
-      title: t.title === "Startup website like Stripe" ? "Startup website" : t.title,
+      title: t.title,
       subtitle:
         t.status === "completed"
           ? `Published · $${t.spentUsd.toFixed(2)}`
           : t.status === "awaiting_approval"
-            ? `Ready to publish · $${t.spentUsd.toFixed(2)}`
+            ? `Waiting approval · $${t.spentUsd.toFixed(2)}`
             : t.status === "stopped"
-              ? `Paused · $${t.spentUsd.toFixed(2)}`
+              ? `Stopped · $${t.spentUsd.toFixed(2)}`
               : `Working · $${t.spentUsd.toFixed(2)}`,
-      time: t.createdAt === "Today, 14:21" ? "2m" : t.createdAt,
+      time: t.createdAt,
       taskId: t.id,
     }));
 
-    const existingIds = new Set(dynamicChats.map((c) => c.taskId));
-    const extras = sideChats.filter((s) => !s.taskId || !existingIds.has(s.taskId));
-    const merged = [...dynamicChats, ...extras];
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return merged;
-    return merged.filter(
+    if (!q) return dynamicChats;
+    return dynamicChats.filter(
       (c) =>
         c.title.toLowerCase().includes(q) ||
         c.subtitle.toLowerCase().includes(q)
     );
-  }, [tasks, sideChats, searchQuery]);
+  }, [tasks, searchQuery]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -187,66 +190,48 @@ export function ChatView({
     await onStartGoal(text, budgetCap, projectContext);
   }
 
-  const budgetPct = Math.min(
-    100,
-    Math.round((selectedTask.spentUsd / Math.max(0.01, selectedTask.budgetCapUsd)) * 100)
+  const budgetPct = selectedTask
+    ? Math.min(
+        100,
+        Math.round(
+          (selectedTask.spentUsd / Math.max(0.01, selectedTask.budgetCapUsd)) *
+            100
+        )
+      )
+    : 0;
+  const budgetWarning80 = Boolean(
+    selectedTask &&
+      (budgetPct >= 80 || selectedTask.resilience?.budgetLedger?.warning80Emitted)
   );
-  const budgetWarning80 =
-    budgetPct >= 80 || Boolean(selectedTask.resilience?.budgetLedger?.warning80Emitted);
-  const budgetHardStopped =
-    budgetPct >= 100 ||
-    Boolean(selectedTask.resilience?.budgetLedger?.hardCapTripped) ||
-    selectedTask.status === "stopped";
+  const budgetHardStopped = Boolean(
+    selectedTask &&
+      (budgetPct >= 100 ||
+        selectedTask.resilience?.budgetLedger?.hardCapTripped ||
+        selectedTask.status === "stopped")
+  );
 
-  const activeSnapshot =
-    selectedTask.checkpoints[0]?.label || "Snapshot #14";
+  const activeSnapshot = selectedTask?.checkpoints[0]?.label || "None yet";
 
   // Condensed right inspector list with executive role badges
-  const inspectorSteps =
-    selectedTask.id === "task_042"
-      ? [
-          {
-            label: "Plan 4 pages",
-            role: "CEO" as const,
-            state: "done" as const,
-          },
-          {
-            label: "Build Home, Docs & Contact",
-            role: "CMO" as const,
-            state: "done" as const,
-          },
-          {
-            label: "Fix Pricing mobile layout",
-            role: "CTO" as const,
-            state: "done" as const,
-          },
-          {
-            label: "Approve live publish",
-            role: "CFO" as const,
-            state:
-              selectedTask.status === "completed"
-                ? ("done" as const)
-                : ("shield" as const),
-          },
-          {
-            label: "Save receipt in Box",
-            role: "CEO" as const,
-            state:
-              selectedTask.status === "completed"
-                ? ("done" as const)
-                : ("clock" as const),
-          },
-        ]
-      : selectedTask.checklist.slice(0, 6).map((item) => ({
-          label: item.title,
-          role: item.executiveRole,
-          state:
-            item.status === "done"
-              ? ("done" as const)
-              : item.status === "waiting_approval"
-                ? ("shield" as const)
-                : ("clock" as const),
-        }));
+  const inspectorSteps = selectedTask
+    ? selectedTask.checklist.slice(0, 6).map((item) => ({
+        label: item.title,
+        role: item.executiveRole,
+        state:
+          item.status === "done"
+            ? ("done" as const)
+            : item.status === "waiting_approval"
+              ? ("shield" as const)
+              : ("clock" as const),
+      }))
+    : [];
+
+  const hasDeliverablePreview = Boolean(
+    selectedTask &&
+      (selectedTask.previewUrl ||
+        (selectedTask.workerRuns && selectedTask.workerRuns.length > 0) ||
+        (selectedTask.qualityReports && selectedTask.qualityReports.length > 0))
+  );
 
   return (
     <div className="flex h-full min-w-0 flex-1 overflow-hidden">
@@ -262,6 +247,7 @@ export function ChatView({
           <button
             type="button"
             onClick={() => {
+              onSelectTask(null);
               const input = document.getElementById("infinite-composer-input");
               input?.focus();
             }}
@@ -287,7 +273,7 @@ export function ChatView({
         {/* Pinned Infinite Agent Card */}
         <button
           type="button"
-          onClick={() => onSelectTask(tasks[0]?.id || "task_042")}
+          onClick={() => onSelectTask(tasks[0]?.id ?? null)}
           className="flex w-full cursor-pointer items-center gap-[11px] rounded-[14px] border border-[var(--border-subtle)] bg-[var(--bg-card)] p-[10px] text-left transition-colors hover:border-[var(--accent-blue)]/40"
         >
           <AppLogoOrb size={38} />
@@ -302,53 +288,63 @@ export function ChatView({
               />
             </div>
             <div className="truncate text-[12px] font-medium text-[var(--accent-blue)]">
-              {selectedTask.status === "completed"
-                ? "Published · Proof saved"
-                : selectedTask.status === "stopped"
-                  ? "Paused on Fly.io Sprite"
-                  : "Ready to publish your site"}
+              {!selectedTask
+                ? "Ready for your first goal"
+                : selectedTask.status === "completed"
+                  ? "Published · Proof saved"
+                  : selectedTask.status === "stopped"
+                    ? "Stopped on Fly.io Sprite"
+                    : selectedTask.status === "awaiting_approval"
+                      ? "Waiting at Approval Firewall"
+                      : "Working on Fly.io Sprite"}
             </div>
           </div>
         </button>
 
         <div className="px-[6px] pt-[6px] text-[12px] font-medium text-[var(--ink-secondary)]">
-          Side chats
+          Conversations ({combinedSideChats.length})
         </div>
 
         <div className="flex flex-1 flex-col gap-[6px] overflow-y-auto">
-          {combinedSideChats.map((chat) => {
-            const isSelected = chat.taskId === selectedTask.id;
-            return (
-              <button
-                key={chat.id}
-                type="button"
-                onClick={() => {
-                  if (chat.taskId) onSelectTask(chat.taskId);
-                }}
-                className={`flex w-full cursor-pointer flex-col gap-[3px] rounded-[12px] px-[12px] py-[10px] text-left transition-colors ${
-                  isSelected
-                    ? "bg-[var(--bg-active-row)]"
-                    : "hover:bg-[var(--bg-active-row)]/50"
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span
-                    className={`truncate text-[13.5px] text-[var(--ink-primary)] ${
-                      isSelected ? "font-semibold" : "font-medium"
-                    }`}
-                  >
-                    {chat.title}
+          {combinedSideChats.length === 0 ? (
+            <div className="rounded-[12px] border border-dashed border-[var(--border-subtle)] px-[12px] py-[14px] text-[12px] leading-[1.45] text-[var(--ink-secondary)]">
+              {searchQuery.trim()
+                ? "No matching conversations."
+                : "Fresh workspace — start a goal below to begin your first conversation."}
+            </div>
+          ) : (
+            combinedSideChats.map((chat) => {
+              const isSelected = chat.taskId === selectedTask?.id;
+              return (
+                <button
+                  key={chat.id}
+                  type="button"
+                  onClick={() => onSelectTask(chat.taskId)}
+                  className={`flex w-full cursor-pointer flex-col gap-[3px] rounded-[12px] px-[12px] py-[10px] text-left transition-colors ${
+                    isSelected
+                      ? "bg-[var(--bg-active-row)]"
+                      : "hover:bg-[var(--bg-active-row)]/50"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span
+                      className={`truncate text-[13.5px] text-[var(--ink-primary)] ${
+                        isSelected ? "font-semibold" : "font-medium"
+                      }`}
+                    >
+                      {chat.title}
+                    </span>
+                    <span className="shrink-0 text-[11px] text-[var(--ink-secondary)]">
+                      {chat.time}
+                    </span>
+                  </div>
+                  <span className="truncate text-[12px] text-[var(--ink-secondary)]">
+                    {chat.subtitle}
                   </span>
-                  <span className="shrink-0 text-[11px] text-[var(--ink-secondary)]">
-                    {chat.time}
-                  </span>
-                </div>
-                <span className="truncate text-[12px] text-[var(--ink-secondary)]">
-                  {chat.subtitle}
-                </span>
-              </button>
-            );
-          })}
+                </button>
+              );
+            })
+          )}
         </div>
       </section>
 
@@ -368,7 +364,8 @@ export function ChatView({
                   aria-hidden="true"
                 />
                 <span className="text-[12px] text-[var(--ink-secondary)]">
-                  {selectedTask.statusHeadline || "Waiting for your approval"}
+                  {selectedTask?.statusHeadline ||
+                    "Fresh workspace · Ready for your goal"}
                 </span>
               </div>
             </div>
@@ -394,16 +391,28 @@ export function ChatView({
             )}
             <button
               type="button"
-              onClick={onVoicePrompt}
-              title="Voice input (Deepgram)"
-              aria-label="Voice input"
+              onClick={onLiveCall}
+              title={
+                liveCallActive
+                  ? "End live voice call with Infinite"
+                  : "Live voice call with Infinite"
+              }
+              aria-label={
+                liveCallActive
+                  ? "End live voice call"
+                  : "Start live voice call"
+              }
               className={`flex size-[34px] cursor-pointer items-center justify-center rounded-full transition-colors ${
-                voiceListening
-                  ? "bg-[var(--accent-blue)] text-white"
+                liveCallActive
+                  ? "bg-[var(--accent-green)] text-white"
                   : "bg-[var(--bg-subtle)] text-[var(--ink-primary)] hover:bg-[var(--bg-active-row)]"
               }`}
             >
-              <Mic className="size-[16px]" />
+              {liveCallActive ? (
+                <PhoneOff className="size-[16px]" />
+              ) : (
+                <Phone className="size-[16px]" />
+              )}
             </button>
             <button
               type="button"
@@ -419,26 +428,34 @@ export function ChatView({
 
         {/* Scrollable Chat Thread */}
         <div className="flex flex-1 flex-col gap-[16px] overflow-y-auto px-5 py-[26px] lg:px-[44px]">
-          {/* User Instruction Bubble */}
-          <div className="flex justify-end">
-            <div className="max-w-[456px] rounded-[22px] rounded-br-[6px] bg-[var(--bg-user-bubble)] px-[18px] py-[12px] text-[14.5px] leading-[1.48] text-[var(--ink-bubble-user)]">
-              {selectedTask.instruction}
+          {!selectedTask ? (
+            <div className="mx-auto my-auto flex max-w-[440px] flex-col items-center gap-[14px] py-10 text-center">
+              <AppLogoOrb size={52} />
+              <h2 className="text-[22px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)]">
+                What should Infinite build or fix?
+              </h2>
             </div>
-          </div>
+          ) : (
+            <>
+              {/* User Instruction Bubble */}
+              <div className="flex justify-end">
+                <div className="max-w-[456px] break-words rounded-[22px] rounded-br-[6px] bg-[var(--bg-user-bubble)] px-[18px] py-[12px] text-[14.5px] leading-[1.48] text-[var(--ink-bubble-user)]">
+                  {selectedTask.instruction}
+                </div>
+              </div>
 
-          {/* Agent Updates */}
-          <div className="max-w-[484px] rounded-[22px] rounded-bl-[6px] bg-[var(--bg-agent-bubble)] px-[18px] py-[12px] text-[14.5px] leading-[1.48] text-[var(--ink-bubble-agent)]">
-            {selectedTask.id === "task_042"
-              ? "On it. I'll plan all four pages, build them on your workspace computer, and test both phone and desktop layouts before asking to publish."
-              : `Started on ${selectedTask.spriteName} with a hard $${selectedTask.budgetCapUsd.toFixed(2)} budget cap. Saving restore checkpoints after every milestone.`}
-          </div>
+              {/* Agent Updates */}
+              <div className="max-w-[484px] rounded-[22px] rounded-bl-[6px] bg-[var(--bg-agent-bubble)] px-[18px] py-[12px] text-[14.5px] leading-[1.48] text-[var(--ink-bubble-agent)]">
+                Started on {selectedTask.spriteName} with a hard $
+                {selectedTask.budgetCapUsd.toFixed(2)} budget cap. Saving
+                restore checkpoints after every milestone.
+              </div>
 
-          <div className="max-w-[484px] rounded-[22px] rounded-bl-[6px] bg-[var(--bg-agent-bubble)] px-[18px] py-[12px] text-[14.5px] leading-[1.48] text-[var(--ink-bubble-agent)]">
-            {selectedTask.id === "task_042"
-              ? "The first Pricing draft missed the annual toggle and looked cramped on phones, so I rebuilt it. Everything passes cleanly now."
-              : selectedTask.logs[selectedTask.logs.length - 1]?.message ||
-                "Running automated checks and preparing preview."}
-          </div>
+              {selectedTask.logs.length > 0 && (
+                <div className="max-w-[484px] rounded-[22px] rounded-bl-[6px] bg-[var(--bg-agent-bubble)] px-[18px] py-[12px] text-[14.5px] leading-[1.48] text-[var(--ink-bubble-agent)]">
+                  {selectedTask.logs[selectedTask.logs.length - 1]?.message}
+                </div>
+              )}
 
           {/* Gemini PM Brain Plan Card (Executive Team + Flash-Lite Fast Check + Streaming Speed) */}
           {selectedTask.plan && (
@@ -640,52 +657,32 @@ export function ChatView({
               );
             })()}
 
-          {/* Acme Cloud Preview Artifact Card */}
-          <div
-            className="flex items-center justify-between gap-4 rounded-[20px] border border-[var(--border-card)] bg-[var(--bg-card)] py-[14px] pl-[14px] pr-[18px]"
-            style={{ boxShadow: "var(--shadow-soft)" }}
-          >
-            <div className="flex min-w-0 items-center gap-[14px]">
-              <div className="flex h-[64px] w-[98px] shrink-0 flex-col gap-[6px] rounded-[12px] border border-[#e2e4e8] bg-white p-[10px]">
-                <div className="flex items-center justify-between">
-                  <span className="text-[9px] font-semibold text-[#111112]">
-                    Acme
-                  </span>
-                  <span className="text-[7.5px] font-medium text-[#0064d4]">
-                    Annual
-                  </span>
-                </div>
-                <div className="flex gap-[4px]">
-                  {["$0", "$39", "Pro"].map((tier) => (
-                    <span
-                      key={tier}
-                      className="flex-1 rounded-[4px] bg-[#f3f4f5] py-[4px] text-center text-[8px] font-semibold text-[#111112]"
-                    >
-                      {tier}
-                    </span>
-                  ))}
-                </div>
-              </div>
+              {/* Real Workspace Deliverable Preview Card */}
+              {hasDeliverablePreview && (
+                <div
+                  className="flex items-center justify-between gap-4 rounded-[20px] border border-[var(--border-card)] bg-[var(--bg-card)] py-[14px] pl-[18px] pr-[18px]"
+                  style={{ boxShadow: "var(--shadow-soft)" }}
+                >
+                  <div className="min-w-0">
+                    <div className="truncate text-[14.5px] font-semibold text-[var(--ink-primary)]">
+                      {selectedTask.title}
+                    </div>
+                    <div className="truncate text-[12.5px] text-[var(--ink-secondary)]">
+                      {selectedTask.previewUrl
+                        ? selectedTask.previewUrl.replace(/^https?:\/\//, "")
+                        : `${selectedTask.spriteName} · ${selectedTask.workerRuns?.length || 0} worker runs · ${selectedTask.checkpoints.length} checkpoints`}
+                    </div>
+                  </div>
 
-              <div className="min-w-0">
-                <div className="text-[14.5px] font-semibold text-[var(--ink-primary)]">
-                  Acme Cloud
+                  <button
+                    type="button"
+                    onClick={onOpenPreview}
+                    className="shrink-0 cursor-pointer rounded-full bg-[var(--bg-subtle)] px-[16px] py-[9px] text-[13px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)]"
+                  >
+                    Preview
+                  </button>
                 </div>
-                <div className="truncate text-[12.5px] text-[var(--ink-secondary)]">
-                  Home, Pricing, Docs &amp; Contact · Verified on mobile &amp;
-                  desktop
-                </div>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={onOpenPreview}
-              className="shrink-0 cursor-pointer rounded-full bg-[var(--bg-subtle)] px-[16px] py-[9px] text-[13px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)]"
-            >
-              Preview
-            </button>
-          </div>
+              )}
 
           {/* Approval Firewall Card (or Completed Receipt Banner) */}
           {selectedTask.pendingApproval ? (
@@ -797,82 +794,26 @@ export function ChatView({
                   </div>
                 </div>
               </div>
-              <a
-                href={
-                  selectedTask.proofReceipt?.boxUrl ||
-                  "https://app.box.com/s/infinite-task_042-proof"
-                }
-                target="_blank"
-                rel="noreferrer"
-                className="rounded-full bg-[var(--accent-blue)] px-[16px] py-[8px] text-[13px] font-semibold text-white hover:bg-[var(--accent-blue-hover)]"
-              >
-                Open Box Vault
-              </a>
+              {selectedTask.proofReceipt?.boxUrl && (
+                <a
+                  href={selectedTask.proofReceipt.boxUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="rounded-full bg-[var(--accent-blue)] px-[16px] py-[8px] text-[13px] font-semibold text-white hover:bg-[var(--accent-blue-hover)]"
+                >
+                  Open Box Vault
+                </a>
+              )}
             </div>
           ) : null}
-        </div>
-
-        {/* Muse-Style Clickable Starter Ideas Strip */}
-        <div className="shrink-0 px-5 pt-[6px] lg:px-[44px]">
-          <div className="flex flex-wrap items-center gap-[6px]">
-            <span className="text-[11px] font-medium text-[var(--ink-secondary)]">
-              Ideas:
-            </span>
-            {[
-              {
-                label: "Startup site like Stripe ($15)",
-                mode: "new" as ProjectMode,
-                budget: 15,
-                prompt:
-                  "Create my startup website like Stripe — Home, Pricing with annual toggle, Docs, and Contact. Verify mobile & desktop with Blood Browser and ask before publishing.",
-              },
-              {
-                label: "Fix GitHub bug & Draft PR ($8)",
-                mode: "existing_github" as ProjectMode,
-                budget: 8,
-                repo: "https://github.com/abrarnasirjaffari/Infinite",
-                prompt:
-                  "Inspect my existing repo, fix mobile spacing issues, run Blood Browser QA checks, and open a Draft PR as infinite[bot].",
-              },
-              {
-                label: "Competitor pricing brief ($6)",
-                mode: "new" as ProjectMode,
-                budget: 6,
-                prompt:
-                  "Use Blood Browser to research top 3 cloud sandbox competitors, build a clean pricing comparison report, and archive Proof Receipt in Box.",
-              },
-              {
-                label: "Audit local app QA ($10)",
-                mode: "existing_local" as ProjectMode,
-                budget: 10,
-                prompt:
-                  "Audit my local project for responsive layout bugs, console errors, and leaked secrets, then fix and verify.",
-              },
-            ].map((idea) => (
-              <button
-                key={idea.label}
-                type="button"
-                onClick={() => {
-                  setProjectMode(idea.mode);
-                  setBudgetCap(idea.budget);
-                  if (idea.repo) setRepoOrPath(idea.repo);
-                  setPrompt(idea.prompt);
-                  setTimeout(() => {
-                    document.getElementById("infinite-composer-input")?.focus();
-                  }, 30);
-                }}
-                className="cursor-pointer rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-[10px] py-[4px] text-[11.5px] font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--accent-blue)] hover:text-[var(--ink-primary)]"
-              >
-                {idea.label}
-              </button>
-            ))}
-          </div>
+            </>
+          )}
         </div>
 
         {/* Bottom Pill Composer + New / Existing Project Switcher */}
         <form
           onSubmit={handleSubmit}
-          className="shrink-0 px-5 pb-[20px] pt-[6px] lg:px-[44px]"
+          className="shrink-0 px-5 pb-[20px] pt-[8px] lg:px-[44px]"
         >
           <div className="mb-[8px] flex flex-wrap items-center gap-[6px] px-[4px]">
             {(
@@ -975,12 +916,13 @@ export function ChatView({
             <div className="flex min-w-0 flex-1 items-center gap-[12px]">
               <button
                 type="button"
-                onClick={() =>
-                  setPrompt(
-                    "Compare pricing across our top 12 competitors, write a 1-page summary PDF, and ask me before posting to #launches."
-                  )
-                }
-                title="Insert example goal"
+                onClick={() => {
+                  onSelectTask(null);
+                  setPrompt("");
+                  document.getElementById("infinite-composer-input")?.focus();
+                }}
+                title="New conversation"
+                aria-label="New conversation"
                 className="flex size-[36px] shrink-0 cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)]"
               >
                 <Plus className="size-[16px]" />
@@ -1074,8 +1016,8 @@ export function ChatView({
                 ) : null}
               </div>
               <span className="text-[13px] font-medium text-[var(--ink-secondary)]">
-                ${selectedTask.spentUsd.toFixed(2)} / $
-                {selectedTask.budgetCapUsd}
+                ${(selectedTask?.spentUsd ?? 0).toFixed(2)} / $
+                {selectedTask?.budgetCapUsd ?? budgetCap}
               </span>
             </div>
             <div className="h-[6px] w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
@@ -1087,10 +1029,10 @@ export function ChatView({
                       ? "bg-amber-500"
                       : "bg-[var(--accent-blue)]"
                 }`}
-                style={{ width: `${Math.max(8, budgetPct)}%` }}
+                style={{ width: `${selectedTask ? Math.max(8, budgetPct) : 0}%` }}
               />
             </div>
-            {budgetWarning80 && (
+            {selectedTask && budgetWarning80 && (
               <div
                 className={`flex items-center justify-between gap-2 rounded-[10px] px-[10px] py-[6px] text-[11px] ${
                   budgetHardStopped
@@ -1119,31 +1061,40 @@ export function ChatView({
             <span className="text-[14px] font-semibold text-[var(--ink-primary)]">
               Progress
             </span>
-            {inspectorSteps.map((step) => (
-              <div key={step.label} className="flex items-center justify-between gap-[8px]">
-                <div className="flex min-w-0 items-center gap-[10px]">
-                  {step.state === "done" ? (
-                    <CheckCircle2 className="size-[16px] shrink-0 text-[var(--accent-green)]" />
-                  ) : step.state === "shield" ? (
-                    <Shield className="size-[16px] shrink-0 text-[var(--accent-blue)]" />
-                  ) : (
-                    <Clock className="size-[16px] shrink-0 text-[var(--ink-secondary)]" />
-                  )}
-                  <span
-                    className={`truncate text-[13.5px] ${
-                      step.state === "shield"
-                        ? "font-semibold text-[var(--ink-primary)]"
-                        : step.state === "clock"
-                          ? "text-[var(--ink-secondary)]"
-                          : "text-[var(--ink-primary)]"
-                    }`}
-                  >
-                    {step.label}
-                  </span>
+            {inspectorSteps.length === 0 ? (
+              <span className="text-[12.5px] text-[var(--ink-secondary)]">
+                Start a goal to track live steps and role assignments.
+              </span>
+            ) : (
+              inspectorSteps.map((step) => (
+                <div
+                  key={step.label}
+                  className="flex items-center justify-between gap-[8px]"
+                >
+                  <div className="flex min-w-0 items-center gap-[10px]">
+                    {step.state === "done" ? (
+                      <CheckCircle2 className="size-[16px] shrink-0 text-[var(--accent-green)]" />
+                    ) : step.state === "shield" ? (
+                      <Shield className="size-[16px] shrink-0 text-[var(--accent-blue)]" />
+                    ) : (
+                      <Clock className="size-[16px] shrink-0 text-[var(--ink-secondary)]" />
+                    )}
+                    <span
+                      className={`truncate text-[13.5px] ${
+                        step.state === "shield"
+                          ? "font-semibold text-[var(--ink-primary)]"
+                          : step.state === "clock"
+                            ? "text-[var(--ink-secondary)]"
+                            : "text-[var(--ink-primary)]"
+                      }`}
+                    >
+                      {step.label}
+                    </span>
+                  </div>
+                  {step.role && <RoleBadge role={step.role} size="xs" />}
                 </div>
-                {step.role && <RoleBadge role={step.role} size="xs" />}
-              </div>
-            ))}
+              ))
+            )}
           </div>
 
           {/* Workspace */}
@@ -1154,7 +1105,7 @@ export function ChatView({
             {[
               [
                 "PM Brain",
-                selectedTask.plan?.plannerModel ||
+                selectedTask?.plan?.plannerModel ||
                   brainStatus?.primaryModel ||
                   "gemini-helium",
               ],
@@ -1162,7 +1113,7 @@ export function ChatView({
                 "Advanced / Fallback",
                 `${brainStatus?.advancedModel || "gemini-4-neon"} / ${brainStatus?.fallbackModel || "gemini-4-hydrogen"}`,
               ],
-              ["Computer", selectedTask.spriteName || "Fly.io Sprite"],
+              ["Computer", selectedTask?.spriteName || "Fly.io Sprite"],
               ["Restore point", activeSnapshot],
               ["Proof vault", "Box"],
             ].map(([label, val]) => (
@@ -1187,28 +1138,31 @@ export function ChatView({
             <div className="grid grid-cols-3 gap-[6px]">
               <button
                 type="button"
+                disabled={!selectedTask}
                 onClick={() =>
                   onInstantCommand(
-                    selectedTask.paused ? "resume" : "pause",
+                    selectedTask?.paused ? "resume" : "pause",
                     "inspector"
                   )
                 }
-                className="cursor-pointer rounded-full bg-[var(--bg-subtle)] py-[8px] text-[12.5px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)]"
+                className="cursor-pointer rounded-full bg-[var(--bg-subtle)] py-[8px] text-[12.5px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)] disabled:cursor-not-allowed disabled:opacity-45"
               >
-                {selectedTask.paused ? "Resume" : "Pause"}
+                {selectedTask?.paused ? "Resume" : "Pause"}
               </button>
               <button
                 type="button"
+                disabled={!selectedTask}
                 onClick={() => onInstantCommand("undo", "inspector")}
-                className="inline-flex cursor-pointer items-center justify-center gap-[4px] rounded-full bg-[var(--bg-subtle)] py-[8px] text-[12.5px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)]"
+                className="inline-flex cursor-pointer items-center justify-center gap-[4px] rounded-full bg-[var(--bg-subtle)] py-[8px] text-[12.5px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)] disabled:cursor-not-allowed disabled:opacity-45"
               >
                 <RotateCcw className="size-[12px]" />
                 Undo
               </button>
               <button
                 type="button"
+                disabled={!selectedTask}
                 onClick={() => onInstantCommand("stop", "inspector")}
-                className="inline-flex cursor-pointer items-center justify-center gap-[4px] rounded-full bg-[var(--bg-subtle)] py-[8px] text-[12.5px] font-medium text-[var(--accent-red)] transition-colors hover:bg-[var(--bg-active-row)]"
+                className="inline-flex cursor-pointer items-center justify-center gap-[4px] rounded-full bg-[var(--bg-subtle)] py-[8px] text-[12.5px] font-medium text-[var(--accent-red)] transition-colors hover:bg-[var(--bg-active-row)] disabled:cursor-not-allowed disabled:opacity-45"
               >
                 <Square className="size-[11px]" />
                 Stop

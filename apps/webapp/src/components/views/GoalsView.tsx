@@ -28,7 +28,7 @@ import {
 import { RoleBadge } from "../RoleBadge";
 
 interface GoalsViewProps {
-  task: AgentTask;
+  task: AgentTask | null;
   spriteStatus: SpriteStatusInfo | null;
   brainStatus: BrainStatusInfo | null;
   workerStatus: WorkerRuntimeStatus | null;
@@ -108,12 +108,19 @@ export function GoalsView({
       setSavingPb(false);
     }
   }
-  const doneCount = task.checklist.filter((c) => c.status === "done").length;
-  const budgetPct = Math.min(
-    100,
-    Math.round((task.spentUsd / Math.max(0.01, task.budgetCapUsd)) * 100)
+  const doneCount = task
+    ? task.checklist.filter((c) => c.status === "done").length
+    : 0;
+  const budgetPct = task
+    ? Math.min(
+        100,
+        Math.round((task.spentUsd / Math.max(0.01, task.budgetCapUsd)) * 100)
+      )
+    : 0;
+  const warning80 = Boolean(
+    task &&
+      (budgetPct >= 80 || task.resilience?.budgetLedger?.warning80Emitted)
   );
-  const warning80 = budgetPct >= 80 || Boolean(task.resilience?.budgetLedger?.warning80Emitted);
 
   return (
     <div className="flex h-full min-w-0 flex-1 flex-col gap-[32px] overflow-y-auto bg-[var(--bg-app)] px-6 py-8 lg:px-[72px] lg:py-[44px]">
@@ -142,138 +149,164 @@ export function GoalsView({
       <div className="flex flex-col gap-[40px] lg:flex-row lg:items-start">
         {/* Left Checklist */}
         <div className="flex min-w-0 flex-1 flex-col gap-[14px]">
-          <div className="flex items-center justify-between gap-4 border-b border-[var(--border-subtle)] pb-[14px]">
-            <div className="flex flex-col gap-[4px]">
-              <div className="flex flex-wrap items-center gap-[8px]">
-                <h2 className="text-[18px] font-semibold text-[var(--ink-primary)]">
-                  {task.title}
-                </h2>
-                <span className="rounded-full bg-[var(--bg-subtle)] px-[9px] py-[2px] text-[11px] font-medium text-[var(--ink-secondary)]">
-                  {task.projectContext?.mode === "existing_github"
-                    ? `GitHub · ${task.projectContext.repoUrl?.replace(/^https?:\/\/github\.com\//i, "") || "Existing Repo"}`
-                    : task.projectContext?.mode === "existing_local"
-                      ? `Local · ${task.projectContext.localPath || "Folder"}`
-                      : "New Project"}
-                </span>
-              </div>
-              <p className="flex flex-wrap items-center gap-[6px] text-[13px] text-[var(--ink-secondary)]">
-                <span>
-                  {doneCount} of {task.checklist.length} steps done · $
-                  {task.spentUsd.toFixed(2)} of ${task.budgetCapUsd.toFixed(2)}{" "}
-                  budget
-                </span>
-                {warning80 ? (
-                  <span className="inline-flex items-center gap-[4px] rounded-full bg-amber-500/15 px-[8px] py-[1px] text-[11px] font-semibold text-amber-600 dark:text-amber-400">
-                    <AlertTriangle className="size-[11px]" />
-                    {budgetPct >= 100
-                      ? "100% Hard Stop"
-                      : `80% Warning (${budgetPct}%)`}
-                  </span>
-                ) : (
-                  task.plan && (
-                    <span>
-                      · 80% guard at $
-                      {task.plan.budgetAllocation.warningThresholdUsd.toFixed(2)}
-                    </span>
-                  )
-                )}
+          {!task ? (
+            <div className="flex flex-col items-start gap-[12px] rounded-[22px] border border-[var(--border-card)] bg-[var(--bg-card)] p-[28px]">
+              <h2 className="text-[18px] font-semibold text-[var(--ink-primary)]">
+                No active goals yet
+              </h2>
+              <p className="max-w-[520px] text-[14px] leading-[1.55] text-[var(--ink-secondary)]">
+                Start your first goal in Chat — Gemini PM Brain will plan the
+                steps, assign CEO/CTO/CFO/CMO workers on your Fly.io Sprite, and
+                save 48-hour undo checkpoints automatically.
               </p>
-              {task.plan && (
-                <div className="mt-[2px] flex flex-wrap items-center gap-[8px] text-[11.5px] text-[var(--ink-secondary)]">
-                  <span className="inline-flex items-center gap-[4px] rounded-full bg-[var(--accent-blue)]/10 px-[8px] py-[2px] font-medium text-[var(--accent-blue)]">
-                    <Cpu className="size-[11px]" />
-                    {task.plan.plannerModel}
-                  </span>
-                  <span className="inline-flex items-center gap-[4px] rounded-full bg-[var(--bg-subtle)] px-[8px] py-[2px] font-medium text-[var(--ink-primary)]">
-                    <Zap className="size-[11px] text-[var(--accent-green)]" />
-                    Step 1 in {task.plan.firstStepDispatchedMs}ms
-                  </span>
-                  <span>
-                    {task.plan.transport === "sprite_connector"
-                      ? "Zero-Key Sprite Connector"
-                      : brainStatus?.ready
-                        ? "Live Gemini Brain"
-                        : task.plan.transport}
-                  </span>
-                </div>
-              )}
+              <button
+                type="button"
+                onClick={onNewGoal}
+                className="inline-flex cursor-pointer items-center gap-[7px] rounded-full bg-[var(--accent-blue)] px-[18px] py-[10px] text-[13.5px] font-semibold text-white transition-colors hover:bg-[var(--accent-blue-hover)]"
+              >
+                <Plus className="size-[16px]" />
+                Start your first goal
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={onOpenChat}
-              className="shrink-0 cursor-pointer rounded-full bg-[var(--bg-subtle)] px-[14px] py-[8px] text-[13px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)]"
-            >
-              Open chat
-            </button>
-          </div>
-
-          <div className="flex flex-col">
-            {task.checklist.map((step) => {
-              const isDone = step.status === "done";
-              const isWaiting = step.status === "waiting_approval";
-              const isRemaining =
-                step.status === "remaining" || step.status === "in_progress";
-
-              return (
-                <div
-                  key={step.id}
-                  className="flex items-start justify-between gap-4 border-b border-[var(--border-subtle)] py-[12px]"
-                >
-                  <div className="flex items-start gap-[12px]">
-                    <div className="pt-[2px]">
-                      {isDone ? (
-                        <CheckCircle2 className="size-[17px] text-[var(--accent-green)]" />
-                      ) : isWaiting ? (
-                        <Shield className="size-[17px] text-[var(--accent-blue)]" />
-                      ) : (
-                        <Clock className="size-[17px] text-[var(--ink-secondary)]" />
-                      )}
-                    </div>
-                    <div className="flex flex-col gap-[3px]">
-                      <div className="flex flex-wrap items-center gap-[7px]">
-                        <span
-                          className={`text-[14.5px] ${
-                            isWaiting
-                              ? "font-semibold text-[var(--ink-primary)]"
-                              : isRemaining
-                                ? "font-medium text-[var(--ink-secondary)]"
-                                : "font-medium text-[var(--ink-primary)]"
-                          }`}
-                        >
-                          {step.title}
+          ) : (
+            <>
+              <div className="flex items-center justify-between gap-4 border-b border-[var(--border-subtle)] pb-[14px]">
+                <div className="flex flex-col gap-[4px]">
+                  <div className="flex flex-wrap items-center gap-[8px]">
+                    <h2 className="text-[18px] font-semibold text-[var(--ink-primary)]">
+                      {task.title}
+                    </h2>
+                    <span className="rounded-full bg-[var(--bg-subtle)] px-[9px] py-[2px] text-[11px] font-medium text-[var(--ink-secondary)]">
+                      {task.projectContext?.mode === "existing_github"
+                        ? `GitHub · ${task.projectContext.repoUrl?.replace(/^https?:\/\/github\.com\//i, "") || "Existing Repo"}`
+                        : task.projectContext?.mode === "existing_local"
+                          ? `Local · ${task.projectContext.localPath || "Folder"}`
+                          : "New Project"}
+                    </span>
+                  </div>
+                  <p className="flex flex-wrap items-center gap-[6px] text-[13px] text-[var(--ink-secondary)]">
+                    <span>
+                      {doneCount} of {task.checklist.length} steps done · $
+                      {task.spentUsd.toFixed(2)} of $
+                      {task.budgetCapUsd.toFixed(2)} budget
+                    </span>
+                    {warning80 ? (
+                      <span className="inline-flex items-center gap-[4px] rounded-full bg-amber-500/15 px-[8px] py-[1px] text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+                        <AlertTriangle className="size-[11px]" />
+                        {budgetPct >= 100
+                          ? "100% Hard Stop"
+                          : `80% Warning (${budgetPct}%)`}
+                      </span>
+                    ) : (
+                      task.plan && (
+                        <span>
+                          · 80% guard at $
+                          {task.plan.budgetAllocation.warningThresholdUsd.toFixed(
+                            2
+                          )}
                         </span>
-                        {step.executiveRole && (
-                          <RoleBadge role={step.executiveRole} size="xs" />
-                        )}
-                        {typeof step.estimatedCostUsd === "number" && (
-                          <span className="text-[11px] text-[var(--ink-secondary)]">
-                            ~${step.estimatedCostUsd.toFixed(2)}
-                          </span>
-                        )}
-                      </div>
-                      <span className="text-[13px] text-[var(--ink-secondary)]">
-                        {step.detail}
+                      )
+                    )}
+                  </p>
+                  {task.plan && (
+                    <div className="mt-[2px] flex flex-wrap items-center gap-[8px] text-[11.5px] text-[var(--ink-secondary)]">
+                      <span className="inline-flex items-center gap-[4px] rounded-full bg-[var(--accent-blue)]/10 px-[8px] py-[2px] font-medium text-[var(--accent-blue)]">
+                        <Cpu className="size-[11px]" />
+                        {task.plan.plannerModel}
+                      </span>
+                      <span className="inline-flex items-center gap-[4px] rounded-full bg-[var(--bg-subtle)] px-[8px] py-[2px] font-medium text-[var(--ink-primary)]">
+                        <Zap className="size-[11px] text-[var(--accent-green)]" />
+                        Step 1 in {task.plan.firstStepDispatchedMs}ms
+                      </span>
+                      <span>
+                        {task.plan.transport === "sprite_connector"
+                          ? "Zero-Key Sprite Connector"
+                          : brainStatus?.ready
+                            ? "Live Gemini Brain"
+                            : task.plan.transport}
                       </span>
                     </div>
-                  </div>
-
-                  <span
-                    className={`shrink-0 text-[12px] font-medium ${
-                      isWaiting
-                        ? "text-[var(--accent-blue)]"
-                        : "text-[var(--ink-secondary)]"
-                    }`}
-                  >
-                    {isWaiting
-                      ? "Waiting"
-                      : step.updatedAt === "Queued"
-                        ? "Next"
-                        : step.updatedAt}
-                  </span>
+                  )}
                 </div>
-              );
-            })}
-          </div>
+                <button
+                  type="button"
+                  onClick={onOpenChat}
+                  className="shrink-0 cursor-pointer rounded-full bg-[var(--bg-subtle)] px-[14px] py-[8px] text-[13px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)]"
+                >
+                  Open chat
+                </button>
+              </div>
+
+              <div className="flex flex-col">
+                {task.checklist.map((step) => {
+                  const isDone = step.status === "done";
+                  const isWaiting = step.status === "waiting_approval";
+                  const isRemaining =
+                    step.status === "remaining" ||
+                    step.status === "in_progress";
+
+                  return (
+                    <div
+                      key={step.id}
+                      className="flex items-start justify-between gap-4 border-b border-[var(--border-subtle)] py-[12px]"
+                    >
+                      <div className="flex items-start gap-[12px]">
+                        <div className="pt-[2px]">
+                          {isDone ? (
+                            <CheckCircle2 className="size-[17px] text-[var(--accent-green)]" />
+                          ) : isWaiting ? (
+                            <Shield className="size-[17px] text-[var(--accent-blue)]" />
+                          ) : (
+                            <Clock className="size-[17px] text-[var(--ink-secondary)]" />
+                          )}
+                        </div>
+                        <div className="flex flex-col gap-[3px]">
+                          <div className="flex flex-wrap items-center gap-[7px]">
+                            <span
+                              className={`text-[14.5px] ${
+                                isWaiting
+                                  ? "font-semibold text-[var(--ink-primary)]"
+                                  : isRemaining
+                                    ? "font-medium text-[var(--ink-secondary)]"
+                                    : "font-medium text-[var(--ink-primary)]"
+                              }`}
+                            >
+                              {step.title}
+                            </span>
+                            {step.executiveRole && (
+                              <RoleBadge role={step.executiveRole} size="xs" />
+                            )}
+                            {typeof step.estimatedCostUsd === "number" && (
+                              <span className="text-[11px] text-[var(--ink-secondary)]">
+                                ~${step.estimatedCostUsd.toFixed(2)}
+                              </span>
+                            )}
+                          </div>
+                          <span className="text-[13px] text-[var(--ink-secondary)]">
+                            {step.detail}
+                          </span>
+                        </div>
+                      </div>
+
+                      <span
+                        className={`shrink-0 text-[12px] font-medium ${
+                          isWaiting
+                            ? "text-[var(--accent-blue)]"
+                            : "text-[var(--ink-secondary)]"
+                        }`}
+                      >
+                        {isWaiting
+                          ? "Waiting"
+                          : step.updatedAt === "Queued"
+                            ? "Next"
+                            : step.updatedAt}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          )}
         </div>
 
         {/* Right 380px Undo Points + Active Team */}
@@ -293,16 +326,18 @@ export function GoalsView({
               <div className="flex items-center gap-[6px]">
                 <button
                   type="button"
+                  disabled={!task}
                   onClick={onRecoverTask}
                   title="Run NOCA safe crash recovery / auto-resume"
-                  className="shrink-0 cursor-pointer rounded-full bg-[var(--bg-card)] px-[10px] py-[5px] text-[11.5px] font-medium text-[var(--accent-blue)] transition-colors hover:bg-[var(--bg-active-row)]"
+                  className="shrink-0 cursor-pointer rounded-full bg-[var(--bg-card)] px-[10px] py-[5px] text-[11.5px] font-medium text-[var(--accent-blue)] transition-colors hover:bg-[var(--bg-active-row)] disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   Auto-Resume
                 </button>
                 <button
                   type="button"
+                  disabled={!task}
                   onClick={onSaveCheckpoint}
-                  className="shrink-0 cursor-pointer rounded-full bg-[var(--bg-card)] px-[11px] py-[5px] text-[11.5px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)]"
+                  className="shrink-0 cursor-pointer rounded-full bg-[var(--bg-card)] px-[11px] py-[5px] text-[11.5px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)] disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   + Checkpoint
                 </button>
@@ -311,11 +346,11 @@ export function GoalsView({
             <p className="text-[13px] leading-[1.48] text-[var(--ink-secondary)]">
               Every step saves a restore point + pause-proof budget ledger on{" "}
               <span className="font-medium text-[var(--ink-primary)]">
-                {spriteStatus?.spriteName || task.spriteName}
+                {spriteStatus?.spriteName || task?.spriteName || "Fly.io Sprite"}
               </span>{" "}
               so safe steps auto-resume while risky actions stay held.
             </p>
-            {task.resilience && (
+            {task?.resilience && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] bg-[var(--bg-card)] px-[11px] py-[7px] text-[11.5px]">
                 <span className="text-[var(--ink-secondary)]">
                   48h Ledger:{" "}
@@ -337,7 +372,7 @@ export function GoalsView({
 
             {(spriteStatus?.mode === "live" && spriteStatus.checkpoints.length > 0
               ? spriteStatus.checkpoints
-              : task.checkpoints
+              : task?.checkpoints ?? []
             )
               .slice(0, 4)
               .map((ckpt) => (
@@ -355,8 +390,9 @@ export function GoalsView({
                 </div>
                 <button
                   type="button"
+                  disabled={!task}
                   onClick={() => onRestoreCheckpoint(ckpt.id)}
-                  className="shrink-0 cursor-pointer rounded-full bg-[var(--bg-subtle)] px-[12px] py-[6px] text-[12px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)]"
+                  className="shrink-0 cursor-pointer rounded-full bg-[var(--bg-subtle)] px-[12px] py-[6px] text-[12px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)] disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   Restore
                 </button>
@@ -370,46 +406,50 @@ export function GoalsView({
                 Executive team (PM Brain)
               </h3>
               <span className="text-[11.5px] font-medium text-[var(--ink-secondary)]">
-                {task.workers.length} roles
+                {task?.workers.length ?? 0} roles
               </span>
             </div>
-            {task.workers.map((worker) => (
-              <div
-                key={worker.id}
-                className="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] py-[7px] last:border-b-0"
-              >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-[6px]">
-                    {worker.executiveRole && (
-                      <RoleBadge role={worker.executiveRole} size="xs" />
-                    )}
-                    <span className="truncate text-[13px] font-medium text-[var(--ink-primary)]">
-                      {worker.role.replace(/^(CEO|CTO|CFO|CMO)\s*·\s*/i, "")} ·{" "}
-                      {worker.engine}
-                    </span>
-                  </div>
-                  {worker.responsibility && (
-                    <p className="mt-[2px] truncate text-[11.5px] text-[var(--ink-secondary)]">
-                      {worker.responsibility}
-                    </p>
-                  )}
-                </div>
-                <div className="shrink-0 text-right">
-                  <div className="text-[12.5px] font-medium text-[var(--accent-green)]">
-                    {worker.engine === "Playwright" && worker.status === "done"
-                      ? "14/14"
-                      : worker.status === "done"
-                        ? "Done"
-                        : worker.status}
-                  </div>
-                  {typeof worker.budgetUsd === "number" && (
-                    <div className="text-[11px] text-[var(--ink-secondary)]">
-                      ${worker.costUsd.toFixed(2)} / ${worker.budgetUsd.toFixed(2)}
+            {!task || task.workers.length === 0 ? (
+              <p className="text-[12.5px] text-[var(--ink-secondary)]">
+                CEO, CTO, CFO &amp; CMO roles will be assigned automatically
+                when you start a goal.
+              </p>
+            ) : (
+              task.workers.map((worker) => (
+                <div
+                  key={worker.id}
+                  className="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] py-[7px] last:border-b-0"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-[6px]">
+                      {worker.executiveRole && (
+                        <RoleBadge role={worker.executiveRole} size="xs" />
+                      )}
+                      <span className="truncate text-[13px] font-medium text-[var(--ink-primary)]">
+                        {worker.role.replace(/^(CEO|CTO|CFO|CMO)\s*·\s*/i, "")}{" "}
+                        · {worker.engine}
+                      </span>
                     </div>
-                  )}
+                    {worker.responsibility && (
+                      <p className="mt-[2px] truncate text-[11.5px] text-[var(--ink-secondary)]">
+                        {worker.responsibility}
+                      </p>
+                    )}
+                  </div>
+                  <div className="shrink-0 text-right">
+                    <div className="text-[12.5px] font-medium text-[var(--accent-green)]">
+                      {worker.status === "done" ? "Done" : worker.status}
+                    </div>
+                    {typeof worker.budgetUsd === "number" && (
+                      <div className="text-[11px] text-[var(--ink-secondary)]">
+                        ${worker.costUsd.toFixed(2)} / $
+                        {worker.budgetUsd.toFixed(2)}
+                      </div>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))}
+              ))
+            )}
           </div>
 
           {/* Sprite Worker CLIs & Teach Mode SKILL.md Playbooks */}
@@ -569,7 +609,9 @@ export function GoalsView({
               <div className="grid grid-cols-3 gap-[6px] text-center">
                 <div className="rounded-[10px] bg-[var(--bg-subtle)] px-[6px] py-[7px]">
                   <div className="text-[12px] font-semibold text-[var(--ink-primary)]">
-                    {speedClocks?.avgZeroAiCommandMs ?? 1}ms
+                    {speedClocks && speedClocks.avgZeroAiCommandMs > 0
+                      ? `${speedClocks.avgZeroAiCommandMs}ms`
+                      : "—"}
                   </div>
                   <div className="text-[10px] text-[var(--ink-secondary)]">
                     $0 Cmds
@@ -577,7 +619,9 @@ export function GoalsView({
                 </div>
                 <div className="rounded-[10px] bg-[var(--bg-subtle)] px-[6px] py-[7px]">
                   <div className="text-[12px] font-semibold text-[var(--ink-primary)]">
-                    {speedClocks?.avgFastCheckMs ?? 1050}ms
+                    {speedClocks && speedClocks.avgFastCheckMs > 0
+                      ? `${speedClocks.avgFastCheckMs}ms`
+                      : "—"}
                   </div>
                   <div className="text-[10px] text-[var(--ink-secondary)]">
                     Fast Check
@@ -585,7 +629,9 @@ export function GoalsView({
                 </div>
                 <div className="rounded-[10px] bg-[var(--bg-subtle)] px-[6px] py-[7px]">
                   <div className="text-[12px] font-semibold text-[var(--ink-primary)]">
-                    {speedClocks?.avgStep1DispatchMs ?? 2468}ms
+                    {speedClocks && speedClocks.avgStep1DispatchMs > 0
+                      ? `${speedClocks.avgStep1DispatchMs}ms`
+                      : "—"}
                   </div>
                   <div className="text-[10px] text-[var(--ink-secondary)]">
                     Step 1 Stream
@@ -617,35 +663,45 @@ export function GoalsView({
               <div className="flex flex-col gap-[6px]">
                 {(lessons.length > 0
                   ? lessons
-                  : task.qualityReports?.[0]?.lessonsSaved || []
-                )
-                  .slice(0, 3)
-                  .map((lesson) => (
-                    <div
-                      key={lesson.id}
-                      className="flex items-start justify-between gap-2 rounded-[10px] bg-[var(--bg-subtle)] px-[10px] py-[7px]"
-                    >
-                      <div className="min-w-0">
-                        <div className="truncate text-[12px] font-medium text-[var(--ink-primary)]">
-                          {lesson.title}
-                        </div>
-                        <div className="truncate text-[10.5px] text-[var(--ink-secondary)]">
-                          {lesson.storage === "pinecone"
-                            ? "Pinecone vector memory"
-                            : "Sprite persistent memory"}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => onDeleteLesson(lesson.id)}
-                        title="Remove lesson"
-                        aria-label={`Remove lesson ${lesson.title}`}
-                        className="shrink-0 cursor-pointer rounded-full p-[4px] text-[var(--ink-secondary)] hover:bg-[var(--bg-card)] hover:text-[var(--accent-red)]"
+                  : task?.qualityReports?.[0]?.lessonsSaved || []
+                ).length === 0 ? (
+                  <p className="text-[12px] text-[var(--ink-secondary)]">
+                    No bug-fix lessons saved yet. Quality Gate saves lessons
+                    automatically after catching and fixing defects.
+                  </p>
+                ) : (
+                  (lessons.length > 0
+                    ? lessons
+                    : task?.qualityReports?.[0]?.lessonsSaved || []
+                  )
+                    .slice(0, 3)
+                    .map((lesson) => (
+                      <div
+                        key={lesson.id}
+                        className="flex items-start justify-between gap-2 rounded-[10px] bg-[var(--bg-subtle)] px-[10px] py-[7px]"
                       >
-                        <Trash2 className="size-[12px]" />
-                      </button>
-                    </div>
-                  ))}
+                        <div className="min-w-0">
+                          <div className="truncate text-[12px] font-medium text-[var(--ink-primary)]">
+                            {lesson.title}
+                          </div>
+                          <div className="truncate text-[10.5px] text-[var(--ink-secondary)]">
+                            {lesson.storage === "pinecone"
+                              ? "Pinecone vector memory"
+                              : "Sprite persistent memory"}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => onDeleteLesson(lesson.id)}
+                          title="Remove lesson"
+                          aria-label={`Remove lesson ${lesson.title}`}
+                          className="shrink-0 cursor-pointer rounded-full p-[4px] text-[var(--ink-secondary)] hover:bg-[var(--bg-card)] hover:text-[var(--accent-red)]"
+                        >
+                          <Trash2 className="size-[12px]" />
+                        </button>
+                      </div>
+                    ))
+                )}
               </div>
             </div>
           </div>

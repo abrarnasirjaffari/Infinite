@@ -9,38 +9,8 @@ import { spriteRuntime } from "../sprites/service.js";
 const SPRITE_LESSONS_FILE = "/home/sprite/workspace/.infinite/lessons.json";
 const PINECONE_NAMESPACE = "infinite-bugfix-lessons";
 
-const lessons = new Map<string, BugFixLesson>([
-  [
-    "lesson_pricing_toggle",
-    {
-      id: "lesson_pricing_toggle",
-      title: "Always wire working monthly/annual pricing toggle & mobile card stack",
-      defectPattern:
-        "Pricing page draft omitted interactive annual toggle or overflowed horizontally at 390px mobile width.",
-      fixApplied:
-        "Added explicit monthly/annual state toggle with discount badge and single-column responsive grid below 768px.",
-      tags: ["pricing", "mobile", "responsive", "toggle", "website", "stripe"],
-      taskId: "task_042",
-      storage: "sprite_local",
-      createdAt: "2026-12-28T14:25:00.000Z",
-    },
-  ],
-  [
-    "lesson_zero_secrets_log",
-    {
-      id: "lesson_zero_secrets_log",
-      title: "Scrub auth headers and verify zero raw API keys before Box Proof export",
-      defectPattern:
-        "Test logs risked including raw Authorization headers or local .env variable names.",
-      fixApplied:
-        "Route external APIs exclusively through Fly.io Sprites Connectors and run zero-raw-key audit prior to archiving.",
-      tags: ["security", "secrets", "sprite", "connector", "box", "audit"],
-      taskId: "task_042",
-      storage: "sprite_local",
-      createdAt: "2026-12-28T14:26:00.000Z",
-    },
-  ],
-]);
+// Starts empty — lessons are learned from real NOCA Quality Gate fix loops.
+const lessons = new Map<string, BugFixLesson>();
 
 let cachedPineconeHost: string | null = null;
 

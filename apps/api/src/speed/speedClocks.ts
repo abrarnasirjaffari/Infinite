@@ -1,32 +1,8 @@
 import type { SpeedClockSample, SpeedClockSummary } from "@infinite/shared";
 
 const MAX_SAMPLES = 80;
-const samples: SpeedClockSample[] = [
-  {
-    id: "clk_seed_1",
-    stage: "fast_check",
-    label: "gemini-helium intake triage",
-    latencyMs: 1050,
-    aiCostUsd: 0.0002,
-    recordedAt: new Date().toISOString(),
-  },
-  {
-    id: "clk_seed_2",
-    stage: "step1_dispatch",
-    label: "Act-while-streaming Step 1 dispatch",
-    latencyMs: 2468,
-    aiCostUsd: 0.01,
-    recordedAt: new Date().toISOString(),
-  },
-  {
-    id: "clk_seed_3",
-    stage: "zero_ai_command",
-    label: "Instant Stop / Pause / Undo ($0 AI)",
-    latencyMs: 1,
-    aiCostUsd: 0,
-    recordedAt: new Date().toISOString(),
-  },
-];
+// Starts empty — only real measured speed clock samples are recorded.
+const samples: SpeedClockSample[] = [];
 
 export function recordSpeedClock(input: {
   stage: SpeedClockSample["stage"];

@@ -24,7 +24,7 @@ import {
 import { API_URL } from "@/lib/api";
 
 interface LibraryViewProps {
-  task: AgentTask;
+  task: AgentTask | null;
   memories: MemoryEntry[];
   memoryStatus: PineconeMemoryStatus | null;
   boxStatus: BoxVaultStatus | null;
@@ -84,42 +84,31 @@ export function LibraryView({
   const [editTitle, setEditTitle] = useState("");
   const [editContent, setEditContent] = useState("");
   const [archiving, setArchiving] = useState(false);
-  const [capInput, setCapInput] = useState(String(task.budgetCapUsd || 15));
+  const [capInput, setCapInput] = useState(String(task?.budgetCapUsd || 15));
 
-  const receipt = task.proofReceipt;
-  const ledger = task.resilience?.budgetLedger;
-  const totalSpent = ledger?.spentUsd ?? receipt?.totalSpentUsd ?? task.spentUsd ?? 0;
-  const budgetCap = ledger?.budgetCapUsd ?? receipt?.budgetCapUsd ?? task.budgetCapUsd ?? 15.0;
-  const barPct = Math.min(
-    100,
-    Math.round((totalSpent / Math.max(0.01, budgetCap)) * 100)
+  const receipt = task?.proofReceipt ?? null;
+  const ledger = task?.resilience?.budgetLedger;
+  const totalSpent = ledger?.spentUsd ?? receipt?.totalSpentUsd ?? task?.spentUsd ?? 0;
+  const budgetCap = ledger?.budgetCapUsd ?? receipt?.budgetCapUsd ?? task?.budgetCapUsd ?? 15.0;
+  const barPct = task
+    ? Math.min(100, Math.round((totalSpent / Math.max(0.01, budgetCap)) * 100))
+    : 0;
+  const warning80 = Boolean(
+    task && (barPct >= 80 || ledger?.warning80Emitted)
   );
-  const warning80 = barPct >= 80 || Boolean(ledger?.warning80Emitted);
-  const hardStopped = Boolean(ledger?.hardCapTripped) || task.status === "stopped" || barPct >= 100;
+  const hardStopped = Boolean(
+    task && (ledger?.hardCapTripped || task.status === "stopped" || barPct >= 100)
+  );
 
-  const proofRows = receipt?.items ?? [
-    { label: "Homepage & responsive layout", result: "3 screenshots saved" },
-    {
-      label: "Pricing page (auto-fixed annual toggle)",
-      result: "Passed mobile & desktop",
-    },
-    { label: "Docs & Contact pages", result: "0 broken links" },
-    { label: "Blood Browser desktop & mobile QA", result: "0px overflow verified" },
-    { label: "Approval Firewall sign-off", result: "Approved by Abrar" },
-  ];
+  const proofRows = receipt?.items ?? [];
 
   const breakdown =
-    task.workers && task.workers.length > 0
+    task && task.workers && task.workers.length > 0
       ? task.workers.map((w) => ({
           label: `${w.role} (${w.engine})`,
           amount: w.costUsd,
         }))
-      : [
-          { label: "Builder (Claude Code)", amount: 3.4 },
-          { label: "Designer (OpenCode)", amount: 1.68 },
-          { label: "Planner (Gemini)", amount: 0.94 },
-          { label: "Fly.io Sprite & deploy", amount: 0.98 },
-        ];
+      : [];
 
   const displayedMemories = (
     searchResults !== null ? searchResults : memories
@@ -190,7 +179,7 @@ export function LibraryView({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            disabled={archiving}
+            disabled={archiving || !task}
             onClick={async () => {
               setArchiving(true);
               try {
@@ -199,21 +188,21 @@ export function LibraryView({
                 setArchiving(false);
               }
             }}
-            className="inline-flex cursor-pointer items-center gap-2 rounded-full bg-[var(--bg-subtle)] px-[16px] py-[10px] text-[13px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)] disabled:opacity-50"
+            className="inline-flex cursor-pointer items-center gap-2 rounded-full bg-[var(--bg-subtle)] px-[16px] py-[10px] text-[13px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)] disabled:cursor-not-allowed disabled:opacity-50"
           >
             <Archive className="size-[15px]" />
             {archiving ? "Archiving..." : "Archive Proof Bundle"}
           </button>
-          <a
-            href={
-              receipt?.boxUrl || "https://app.box.com/s/infinite-task_042-proof"
-            }
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center justify-center rounded-full bg-[var(--accent-blue)] px-[18px] py-[10px] text-[13.5px] font-semibold text-white transition-colors hover:bg-[var(--accent-blue-hover)]"
-          >
-            Open Box Vault
-          </a>
+          {receipt?.boxUrl && (
+            <a
+              href={receipt.boxUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center justify-center rounded-full bg-[var(--accent-blue)] px-[18px] py-[10px] text-[13.5px] font-semibold text-white transition-colors hover:bg-[var(--accent-blue-hover)]"
+            >
+              Open Box Vault
+            </a>
+          )}
         </div>
       </div>
 
@@ -224,13 +213,13 @@ export function LibraryView({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-col gap-[2px]">
               <h2 className="text-[18px] font-semibold text-[var(--ink-primary)]">
-                Proof Receipt · {task.title}
+                Proof Receipt{task ? ` · ${task.title}` : ""}
               </h2>
               <p className="text-[13px] text-[var(--ink-secondary)]">
                 {boxStatus?.mode === "box_live"
                   ? `Box API v2.0 Live (${boxStatus.accountName || "Connected"})`
                   : "Signed Immutable Proof Vault (Box API v2.0 ready)"}{" "}
-                · Verified {receipt?.verifiedAt || "ready to archive"}
+                · {receipt ? `Verified ${receipt.verifiedAt}` : "No receipt archived yet"}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -240,27 +229,41 @@ export function LibraryView({
                   {receipt.bundleHash.slice(0, 16)}
                 </span>
               )}
-              <span className="inline-flex items-center gap-[6px] rounded-full bg-[var(--bg-success-soft)] px-[12px] py-[5px] text-[12px] font-semibold text-[var(--accent-green)]">
-                <CheckCircle2 className="size-[14px]" />
-                {receipt?.secretsScrubbed ? "0 Keys · Verified" : "Verified"}
-              </span>
+              {receipt && (
+                <span className="inline-flex items-center gap-[6px] rounded-full bg-[var(--bg-success-soft)] px-[12px] py-[5px] text-[12px] font-semibold text-[var(--accent-green)]">
+                  <CheckCircle2 className="size-[14px]" />
+                  {receipt.secretsScrubbed ? "0 Keys · Verified" : "Verified"}
+                </span>
+              )}
             </div>
           </div>
 
           <div className="flex flex-col">
-            {proofRows.map((row) => (
-              <div
-                key={row.label}
-                className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] py-[12px]"
-              >
-                <span className="text-[14px] font-medium text-[var(--ink-primary)]">
-                  {row.label}
-                </span>
-                <span className="text-[13px] text-[var(--accent-green)]">
-                  {row.result}
-                </span>
+            {proofRows.length === 0 ? (
+              <div className="rounded-[14px] bg-[var(--bg-subtle)] p-[16px] text-[13px] text-[var(--ink-secondary)]">
+                No proof receipt items yet. Complete a task or click{" "}
+                <strong className="font-medium text-[var(--ink-primary)]">
+                  Archive Proof Bundle
+                </strong>{" "}
+                on an active task to generate a SHA-256 signed Box bundle with
+                Blood Browser screenshots, test logs, and a secret-scrubbed
+                audit log.
               </div>
-            ))}
+            ) : (
+              proofRows.map((row) => (
+                <div
+                  key={row.label}
+                  className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] py-[12px]"
+                >
+                  <span className="text-[14px] font-medium text-[var(--ink-primary)]">
+                    {row.label}
+                  </span>
+                  <span className="text-[13px] text-[var(--accent-green)]">
+                    {row.result}
+                  </span>
+                </div>
+              ))
+            )}
           </div>
 
           {/* Archived Box Artifacts (Downloadable build, PNG screenshots, test logs, scrubbed audit) */}
@@ -367,32 +370,40 @@ export function LibraryView({
               />
               <button
                 type="submit"
-                className="cursor-pointer rounded-full bg-[var(--bg-card)] px-3 py-1 text-[12px] font-medium text-[var(--ink-primary)] hover:bg-[var(--bg-active-row)]"
+                disabled={!task}
+                className="cursor-pointer rounded-full bg-[var(--bg-card)] px-3 py-1 text-[12px] font-medium text-[var(--ink-primary)] hover:bg-[var(--bg-active-row)] disabled:cursor-not-allowed disabled:opacity-50"
               >
                 Set cap
               </button>
             </form>
 
             <div className="flex flex-col gap-[10px]">
-              {breakdown.map((item) => (
-                <div
-                  key={item.label}
-                  className="flex items-center justify-between text-[13.5px]"
-                >
-                  <span className="truncate pr-2 text-[var(--ink-secondary)]">
-                    {item.label}
-                  </span>
-                  <span className="shrink-0 font-medium text-[var(--ink-primary)]">
-                    ${item.amount.toFixed(2)}
-                  </span>
+              {breakdown.length === 0 ? (
+                <div className="text-[13px] text-[var(--ink-secondary)]">
+                  No worker spend recorded yet.
                 </div>
-              ))}
+              ) : (
+                breakdown.map((item) => (
+                  <div
+                    key={item.label}
+                    className="flex items-center justify-between text-[13.5px]"
+                  >
+                    <span className="truncate pr-2 text-[var(--ink-secondary)]">
+                      {item.label}
+                    </span>
+                    <span className="shrink-0 font-medium text-[var(--ink-primary)]">
+                      ${item.amount.toFixed(2)}
+                    </span>
+                  </div>
+                ))
+              )}
             </div>
 
             <button
               type="button"
+              disabled={!task}
               onClick={onHardStop}
-              className="w-full cursor-pointer rounded-full bg-[var(--bg-danger-soft)] py-[11px] text-[13.5px] font-semibold text-[var(--accent-red)] transition-opacity hover:opacity-85"
+              className="w-full cursor-pointer rounded-full bg-[var(--bg-danger-soft)] py-[11px] text-[13.5px] font-semibold text-[var(--accent-red)] transition-opacity hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {hardStopped
                 ? "Spending frozen (0 active workers)"

@@ -34,32 +34,8 @@ interface PersistedIdentityExtras {
   xDrafts: XSocialDraftPost[];
 }
 
-const DEFAULT_SEEDED_INBOX: AgentMailMessage[] = [
-  {
-    id: "mail_seed_1",
-    from: "founder@acme-cloud.dev",
-    to: process.env.AGENTMAIL_ADDRESS || "infinite@agentmail.to",
-    subject: "Update pricing page copy & mobile layout",
-    sanitizedBody:
-      "Please update the Enterprise tier copy to highlight SOC2 readiness and verify mobile spacing.",
-    otpRedacted: false,
-    redactedCount: 0,
-    receivedAt: "Today, 14:15",
-    source: "sandbox",
-  },
-  {
-    id: "mail_seed_2",
-    from: "security@example-auth.com",
-    to: process.env.AGENTMAIL_ADDRESS || "infinite@agentmail.to",
-    subject: "Your login verification code",
-    sanitizedBody:
-      "Your verification code is [REDACTED_OTP_CODE]. Or reset your password at [REDACTED_SENSITIVE_AUTH_LINK].",
-    otpRedacted: true,
-    redactedCount: 2,
-    receivedAt: "Today, 14:18",
-    source: "sandbox",
-  },
-];
+// Starts empty — inbound AgentMail messages populate live via webhook/ingest.
+const DEFAULT_SEEDED_INBOX: AgentMailMessage[] = [];
 
 function tsNow(): string {
   return new Date().toLocaleTimeString("en-US", {

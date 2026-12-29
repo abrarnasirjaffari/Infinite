@@ -54,6 +54,7 @@ import {
 } from "./workers/playbooks.js";
 import {
   listActiveStepLocks,
+  releaseAllTaskLocksInstant,
   StepLockConflictError,
 } from "./workers/stepLock.js";
 import {
@@ -69,6 +70,7 @@ import {
   recoverTaskAfterCrash,
 } from "./resilience/recovery.js";
 import {
+  deletePersistedTaskState,
   ensureTaskResilience,
   loadAllPersistedTasks,
   persistTaskState,
@@ -2332,6 +2334,67 @@ app.post("/api/tasks", (req, res) => {
   broadcast("task:created", task);
   void runGeminiPmBrainLoop(task, rawProj);
   res.status(201).json({ task });
+});
+
+app.patch("/api/tasks/:id", async (req, res) => {
+  const task = tasks.find((t) => t.id === req.params.id);
+  if (!task) {
+    res.status(404).json({ error: "Chat not found." });
+    return;
+  }
+
+  let changed = false;
+  if (req.body?.title !== undefined) {
+    if (typeof req.body.title !== "string") {
+      res.status(400).json({ error: "Title must be a string." });
+      return;
+    }
+    const cleanTitle = sanitizeInstructionInput(req.body.title).slice(0, 120);
+    if (!cleanTitle) {
+      res.status(400).json({ error: "Title cannot be empty." });
+      return;
+    }
+    task.title = cleanTitle;
+    changed = true;
+  }
+
+  if (typeof req.body?.pinned === "boolean") {
+    task.pinned = req.body.pinned;
+    if (task.pinned) {
+      task.archived = false;
+    }
+    changed = true;
+  }
+
+  if (typeof req.body?.archived === "boolean") {
+    task.archived = req.body.archived;
+    if (task.archived) {
+      task.pinned = false;
+    }
+    changed = true;
+  }
+
+  if (changed) {
+    await persistTaskState(task, { mirrorToSprite: false }).catch(() => undefined);
+    broadcast("task:update", task);
+  }
+  res.json({ task });
+});
+
+app.delete("/api/tasks/:id", (req, res) => {
+  const idx = tasks.findIndex((t) => t.id === req.params.id);
+  if (idx === -1) {
+    res.status(404).json({ error: "Chat not found." });
+    return;
+  }
+  const [removed] = tasks.splice(idx, 1);
+  removed.status = "stopped";
+  removed.paused = false;
+  removed.activeLocks = [];
+  releaseAllTaskLocksInstant(removed.id);
+  deletePersistedTaskState(removed.id);
+  broadcast("task:deleted", { taskId: removed.id });
+  res.json({ deleted: true, taskId: removed.id });
 });
 
 app.post("/api/tasks/:id/message", async (req, res) => {

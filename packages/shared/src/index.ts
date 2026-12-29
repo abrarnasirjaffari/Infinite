@@ -805,6 +805,8 @@ export interface AgentTask {
   projectContext?: ProjectContext;
   plan?: PmBrainPlan | null;
   paused?: boolean;
+  pinned?: boolean;
+  archived?: boolean;
   activeLocks?: StepOwnerLock[];
   workerRuns?: WorkerRunRecord[];
   qualityReports?: QualityGateReport[];

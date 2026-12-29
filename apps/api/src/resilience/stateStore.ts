@@ -289,7 +289,17 @@ export function loadAllPersistedTasks(): AgentTask[] {
 export function deletePersistedTaskState(taskId: string): void {
   const safeId = sanitizeTaskId(taskId);
   const filePath = path.join(LOCAL_STATE_DIR, `${safeId}.json`);
+  const tmpPath = `${filePath}.tmp`;
   if (fs.existsSync(filePath)) {
     fs.unlinkSync(filePath);
+  }
+  if (fs.existsSync(tmpPath)) {
+    fs.unlinkSync(tmpPath);
+  }
+  if (spriteRuntime.isLive) {
+    const spriteFile = `${SPRITE_STATE_DIR}/${safeId}.json`;
+    void spriteRuntime
+      .execCommand(`rm -f '${spriteFile}' '${spriteFile}.tmp'`)
+      .catch(() => undefined);
   }
 }

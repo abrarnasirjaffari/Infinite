@@ -15,6 +15,8 @@ import type {
 } from "@infinite/shared";
 import {
   AlertTriangle,
+  Archive,
+  ArchiveRestore,
   ArrowUp,
   Check,
   CheckCircle2,
@@ -26,14 +28,20 @@ import {
   FolderOpen,
   FolderPlus,
   Mic,
+  MoreHorizontal,
   PanelRight,
+  Pencil,
   Phone,
   PhoneOff,
+  Pin,
+  PinOff,
   Plus,
   RotateCcw,
   Search,
   Shield,
   Square,
+  Trash2,
+  X,
 } from "lucide-react";
 import { AppLogoOrb } from "../AppLogoOrb";
 import { RoleBadge } from "../RoleBadge";
@@ -57,6 +65,11 @@ interface ChatViewProps {
     message: string,
     idempotencyKey?: string
   ) => Promise<void>;
+  onUpdateTaskMeta: (
+    taskId: string,
+    patch: { title?: string; pinned?: boolean; archived?: boolean }
+  ) => Promise<void>;
+  onDeleteTask: (taskId: string) => Promise<void>;
   onInspectProject: (input: TaskProjectInput) => Promise<ProjectContext | null>;
   onDecideApproval: (
     decision: "approve" | "reject",
@@ -308,6 +321,8 @@ export function ChatView({
   onSelectTask,
   onStartGoal,
   onSendMessage,
+  onUpdateTaskMeta,
+  onDeleteTask,
   onInspectProject,
   onDecideApproval,
   onInstantCommand,
@@ -324,6 +339,13 @@ export function ChatView({
   const [showInspector, setShowInspector] = useState(true);
   const [showDetails, setShowDetails] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [openMenuChatId, setOpenMenuChatId] = useState<string | null>(null);
+  const [confirmDeleteChatId, setConfirmDeleteChatId] = useState<string | null>(
+    null
+  );
+  const [renamingChatId, setRenamingChatId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [showArchived, setShowArchived] = useState(false);
   const [prompt, setPrompt] = useState("");
   const [promptNotice, setPromptNotice] = useState<string | null>(null);
   const [budgetCap, setBudgetCap] = useState<number>(
@@ -427,8 +449,42 @@ export function ChatView({
     }
   }
 
-  const combinedSideChats = useMemo(() => {
-    const dynamicChats: SideChatSummary[] = tasks.map((t) => ({
+  useEffect(() => {
+    if (!openMenuChatId) return;
+    function onDocPointerDown(e: MouseEvent) {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest("[data-chat-menu-root]")) return;
+      setOpenMenuChatId(null);
+      setConfirmDeleteChatId(null);
+    }
+    function onDocKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        setOpenMenuChatId(null);
+        setConfirmDeleteChatId(null);
+      }
+    }
+    document.addEventListener("mousedown", onDocPointerDown);
+    document.addEventListener("keydown", onDocKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onDocPointerDown);
+      document.removeEventListener("keydown", onDocKeyDown);
+    };
+  }, [openMenuChatId]);
+
+  async function handleCommitRename(taskId: string) {
+    const cleaned = cleanPromptText(renameDraft).slice(0, 120);
+    setRenamingChatId(null);
+    setRenameDraft("");
+    if (!cleaned) return;
+    await onUpdateTaskMeta(taskId, { title: cleaned });
+  }
+
+  const { activeSideChats, archivedSideChats } = useMemo(() => {
+    type ExtendedSideChat = SideChatSummary & {
+      pinned: boolean;
+      archived: boolean;
+    };
+    const dynamicChats: ExtendedSideChat[] = tasks.map((t) => ({
       id: t.id,
       title: t.title,
       subtitle:
@@ -447,15 +503,24 @@ export function ChatView({
                     : `Working · $${t.spentUsd.toFixed(2)}`,
       time: t.createdAt,
       taskId: t.id,
+      pinned: Boolean(t.pinned),
+      archived: Boolean(t.archived),
     }));
 
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return dynamicChats;
-    return dynamicChats.filter(
-      (c) =>
-        c.title.toLowerCase().includes(q) ||
-        c.subtitle.toLowerCase().includes(q)
-    );
+    const filtered = q
+      ? dynamicChats.filter(
+          (c) =>
+            c.title.toLowerCase().includes(q) ||
+            c.subtitle.toLowerCase().includes(q)
+        )
+      : dynamicChats;
+
+    const active = filtered
+      .filter((c) => !c.archived)
+      .sort((a, b) => Number(b.pinned) - Number(a.pinned));
+    const archived = filtered.filter((c) => c.archived);
+    return { activeSideChats: active, archivedSideChats: archived };
   }, [tasks, searchQuery]);
 
   function applyComposerText(raw: string) {
@@ -686,53 +751,397 @@ export function ChatView({
         </button>
 
         <div className="px-[6px] pt-[6px] text-[12px] font-medium text-[var(--ink-secondary)]">
-          Conversations ({combinedSideChats.length})
+          Conversations ({activeSideChats.length})
         </div>
 
-        <div className="flex flex-1 flex-col gap-[6px] overflow-y-auto">
-          {combinedSideChats.length === 0 ? (
+        <div className="flex flex-1 flex-col gap-[6px] overflow-y-auto pb-[28px]">
+          {activeSideChats.length === 0 && archivedSideChats.length === 0 ? (
             <div className="rounded-[12px] border border-dashed border-[var(--border-subtle)] px-[12px] py-[14px] text-[12px] leading-[1.45] text-[var(--ink-secondary)]">
               {searchQuery.trim()
                 ? "No matching conversations."
                 : "Fresh workspace — start a goal below to begin your first conversation."}
             </div>
           ) : (
-            combinedSideChats.map((chat) => {
-              const isSelected = chat.taskId === selectedTask?.id;
-              return (
-                <button
-                  key={chat.id}
-                  type="button"
-                  onClick={() => {
-                    onSelectTask(chat.taskId);
-                    setShowDetails(false);
-                  }}
-                  className={`flex w-full cursor-pointer flex-col gap-[3px] rounded-[12px] px-[12px] py-[10px] text-left transition-colors ${
-                    isSelected
-                      ? "bg-[var(--bg-active-row)]"
-                      : "hover:bg-[var(--bg-active-row)]/50"
-                  }`}
-                >
-                  <div className="flex min-w-0 items-center justify-between gap-2">
-                    <span
-                      dir="auto"
-                      style={{ unicodeBidi: "plaintext" }}
-                      className={`min-w-0 truncate text-[13.5px] text-[var(--ink-primary)] ${
-                        isSelected ? "font-semibold" : "font-medium"
-                      }`}
+            <>
+              {activeSideChats.map((chat, idx) => {
+                const isSelected = chat.taskId === selectedTask?.id;
+                const isMenuOpen = openMenuChatId === chat.taskId;
+                const isRenaming = renamingChatId === chat.taskId;
+                const isConfirmingDelete = confirmDeleteChatId === chat.taskId;
+                const openUpwards =
+                  activeSideChats.length > 2 &&
+                  idx >= activeSideChats.length - 2;
+
+                return (
+                  <div
+                    key={chat.id}
+                    data-chat-menu-root
+                    className={`group/chat relative flex w-full flex-col gap-[3px] rounded-[12px] px-[12px] py-[10px] text-left transition-colors ${
+                      isSelected
+                        ? "bg-[var(--bg-active-row)]"
+                        : "hover:bg-[var(--bg-active-row)]/50"
+                    }`}
+                  >
+                    {isRenaming ? (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          void handleCommitRename(chat.taskId);
+                        }}
+                        className="flex items-center gap-[4px]"
+                      >
+                        <input
+                          type="text"
+                          value={renameDraft}
+                          maxLength={120}
+                          autoFocus
+                          aria-label="Rename chat"
+                          onChange={(e) => setRenameDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Escape") {
+                              setRenamingChatId(null);
+                              setRenameDraft("");
+                            }
+                          }}
+                          className="min-w-0 flex-1 rounded-[7px] border border-[var(--accent-blue)] bg-[var(--bg-card)] px-[8px] py-[3px] text-[13px] text-[var(--ink-primary)] focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          title="Save name"
+                          aria-label="Save chat name"
+                          className="flex size-[24px] shrink-0 cursor-pointer items-center justify-center rounded-[6px] bg-[var(--accent-blue)] text-white hover:bg-[var(--accent-blue-hover)]"
+                        >
+                          <Check className="size-[13px]" />
+                        </button>
+                        <button
+                          type="button"
+                          title="Cancel rename"
+                          aria-label="Cancel rename"
+                          onClick={() => {
+                            setRenamingChatId(null);
+                            setRenameDraft("");
+                          }}
+                          className="flex size-[24px] shrink-0 cursor-pointer items-center justify-center rounded-[6px] text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
+                        >
+                          <X className="size-[13px]" />
+                        </button>
+                      </form>
+                    ) : (
+                      <div className="flex min-w-0 items-center justify-between gap-[6px]">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onSelectTask(chat.taskId);
+                            setShowDetails(false);
+                            setOpenMenuChatId(null);
+                            setConfirmDeleteChatId(null);
+                          }}
+                          className="flex min-w-0 flex-1 cursor-pointer items-center gap-[5px] text-left"
+                        >
+                          {chat.pinned && (
+                            <Pin
+                              className="size-[11.5px] shrink-0 text-[var(--accent-blue)]"
+                              aria-label="Pinned"
+                            />
+                          )}
+                          <span
+                            dir="auto"
+                            style={{ unicodeBidi: "plaintext" }}
+                            className={`min-w-0 truncate text-[13.5px] text-[var(--ink-primary)] ${
+                              isSelected ? "font-semibold" : "font-medium"
+                            }`}
+                          >
+                            {chat.title}
+                          </span>
+                        </button>
+
+                        <div className="flex shrink-0 items-center gap-[4px]">
+                          <span className="text-[11px] text-[var(--ink-secondary)] group-hover/chat:hidden">
+                            {chat.time}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setConfirmDeleteChatId(null);
+                              setOpenMenuChatId((cur) =>
+                                cur === chat.taskId ? null : chat.taskId
+                              );
+                            }}
+                            title="Chat options"
+                            aria-label={`Chat options for ${chat.title}`}
+                            aria-haspopup="menu"
+                            aria-expanded={isMenuOpen}
+                            className={`flex size-[24px] cursor-pointer items-center justify-center rounded-[7px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-card)] hover:text-[var(--ink-primary)] ${
+                              isMenuOpen
+                                ? "bg-[var(--bg-card)] text-[var(--ink-primary)] opacity-100"
+                                : "opacity-65 group-hover/chat:opacity-100"
+                            }`}
+                          >
+                            <MoreHorizontal className="size-[15px]" />
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSelectTask(chat.taskId);
+                        setShowDetails(false);
+                        setOpenMenuChatId(null);
+                        setConfirmDeleteChatId(null);
+                      }}
+                      className="w-full cursor-pointer truncate text-left text-[12px] text-[var(--ink-secondary)]"
                     >
-                      {chat.title}
-                    </span>
-                    <span className="shrink-0 text-[11px] text-[var(--ink-secondary)]">
-                      {chat.time}
-                    </span>
+                      {chat.subtitle}
+                    </button>
+
+                    {isMenuOpen && (
+                      <div
+                        role="menu"
+                        aria-label="Chat actions"
+                        className={`absolute right-[8px] z-30 w-[172px] rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-card)] p-[5px] shadow-[var(--shadow-soft)] ${
+                          openUpwards ? "bottom-full mb-[4px]" : "top-[38px]"
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setOpenMenuChatId(null);
+                            void onUpdateTaskMeta(chat.taskId, {
+                              pinned: !chat.pinned,
+                            });
+                          }}
+                          className="flex w-full cursor-pointer items-center gap-[8px] rounded-[8px] px-[9px] py-[7px] text-left text-[12.5px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)]"
+                        >
+                          {chat.pinned ? (
+                            <>
+                              <PinOff className="size-[13.5px] text-[var(--ink-secondary)]" />
+                              Unpin chat
+                            </>
+                          ) : (
+                            <>
+                              <Pin className="size-[13.5px] text-[var(--ink-secondary)]" />
+                              Pin chat
+                            </>
+                          )}
+                        </button>
+
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setOpenMenuChatId(null);
+                            setConfirmDeleteChatId(null);
+                            setRenamingChatId(chat.taskId);
+                            setRenameDraft(chat.title);
+                          }}
+                          className="flex w-full cursor-pointer items-center gap-[8px] rounded-[8px] px-[9px] py-[7px] text-left text-[12.5px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)]"
+                        >
+                          <Pencil className="size-[13.5px] text-[var(--ink-secondary)]" />
+                          Rename
+                        </button>
+
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setOpenMenuChatId(null);
+                            void onUpdateTaskMeta(chat.taskId, {
+                              archived: true,
+                            });
+                          }}
+                          className="flex w-full cursor-pointer items-center gap-[8px] rounded-[8px] px-[9px] py-[7px] text-left text-[12.5px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)]"
+                        >
+                          <Archive className="size-[13.5px] text-[var(--ink-secondary)]" />
+                          Archive
+                        </button>
+
+                        <div className="my-[4px] h-[1px] bg-[var(--border-subtle)]" />
+
+                        {isConfirmingDelete ? (
+                          <div className="flex items-center gap-[4px] px-[4px] py-[3px]">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOpenMenuChatId(null);
+                                setConfirmDeleteChatId(null);
+                                void onDeleteTask(chat.taskId);
+                              }}
+                              className="flex-1 cursor-pointer rounded-[7px] bg-[var(--accent-red)] px-[8px] py-[5px] text-[12px] font-semibold text-white transition-opacity hover:opacity-90"
+                            >
+                              Delete
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteChatId(null)}
+                              className="cursor-pointer rounded-[7px] border border-[var(--border-subtle)] px-[8px] py-[5px] text-[12px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => setConfirmDeleteChatId(chat.taskId)}
+                            className="flex w-full cursor-pointer items-center gap-[8px] rounded-[8px] px-[9px] py-[7px] text-left text-[12.5px] font-medium text-[var(--accent-red)] transition-colors hover:bg-[var(--bg-danger-soft)]"
+                          >
+                            <Trash2 className="size-[13.5px]" />
+                            Delete
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
-                  <span className="truncate text-[12px] text-[var(--ink-secondary)]">
-                    {chat.subtitle}
-                  </span>
-                </button>
-              );
-            })
+                );
+              })}
+
+              {archivedSideChats.length > 0 && (
+                <div className="mt-[8px] border-t border-[var(--border-subtle)] pt-[8px]">
+                  <button
+                    type="button"
+                    onClick={() => setShowArchived((v) => !v)}
+                    className="flex w-full cursor-pointer items-center justify-between rounded-[8px] px-[8px] py-[5px] text-[12px] font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-active-row)]/50 hover:text-[var(--ink-primary)]"
+                  >
+                    <span className="inline-flex items-center gap-[6px]">
+                      <Archive className="size-[12.5px]" />
+                      Archived ({archivedSideChats.length})
+                    </span>
+                    {showArchived ? (
+                      <ChevronUp className="size-[13px]" />
+                    ) : (
+                      <ChevronDown className="size-[13px]" />
+                    )}
+                  </button>
+
+                  {showArchived && (
+                    <div className="mt-[4px] flex flex-col gap-[4px]">
+                      {archivedSideChats.map((chat) => {
+                        const isSelected = chat.taskId === selectedTask?.id;
+                        const isMenuOpen = openMenuChatId === chat.taskId;
+                        const isConfirmingDelete =
+                          confirmDeleteChatId === chat.taskId;
+                        return (
+                          <div
+                            key={chat.id}
+                            data-chat-menu-root
+                            className={`group/chat relative flex w-full flex-col gap-[3px] rounded-[12px] px-[12px] py-[9px] text-left opacity-80 transition-colors ${
+                              isSelected
+                                ? "bg-[var(--bg-active-row)] opacity-100"
+                                : "hover:bg-[var(--bg-active-row)]/50 hover:opacity-100"
+                            }`}
+                          >
+                            <div className="flex min-w-0 items-center justify-between gap-[6px]">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onSelectTask(chat.taskId);
+                                  setShowDetails(false);
+                                  setOpenMenuChatId(null);
+                                  setConfirmDeleteChatId(null);
+                                }}
+                                className="flex min-w-0 flex-1 cursor-pointer items-center text-left"
+                              >
+                                <span
+                                  dir="auto"
+                                  style={{ unicodeBidi: "plaintext" }}
+                                  className="min-w-0 truncate text-[13px] font-medium text-[var(--ink-primary)]"
+                                >
+                                  {chat.title}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setConfirmDeleteChatId(null);
+                                  setOpenMenuChatId((cur) =>
+                                    cur === chat.taskId ? null : chat.taskId
+                                  );
+                                }}
+                                title="Chat options"
+                                aria-label={`Chat options for ${chat.title}`}
+                                aria-haspopup="menu"
+                                aria-expanded={isMenuOpen}
+                                className="flex size-[24px] shrink-0 cursor-pointer items-center justify-center rounded-[7px] text-[var(--ink-secondary)] hover:bg-[var(--bg-card)] hover:text-[var(--ink-primary)]"
+                              >
+                                <MoreHorizontal className="size-[15px]" />
+                              </button>
+                            </div>
+                            <span className="truncate text-[11.5px] text-[var(--ink-secondary)]">
+                              {chat.subtitle}
+                            </span>
+
+                            {isMenuOpen && (
+                              <div
+                                role="menu"
+                                aria-label="Archived chat actions"
+                                className="absolute bottom-full right-[8px] z-30 mb-[4px] w-[172px] rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-card)] p-[5px] shadow-[var(--shadow-soft)]"
+                              >
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setOpenMenuChatId(null);
+                                    void onUpdateTaskMeta(chat.taskId, {
+                                      archived: false,
+                                    });
+                                  }}
+                                  className="flex w-full cursor-pointer items-center gap-[8px] rounded-[8px] px-[9px] py-[7px] text-left text-[12.5px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)]"
+                                >
+                                  <ArchiveRestore className="size-[13.5px] text-[var(--ink-secondary)]" />
+                                  Unarchive
+                                </button>
+                                <div className="my-[4px] h-[1px] bg-[var(--border-subtle)]" />
+                                {isConfirmingDelete ? (
+                                  <div className="flex items-center gap-[4px] px-[4px] py-[3px]">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setOpenMenuChatId(null);
+                                        setConfirmDeleteChatId(null);
+                                        void onDeleteTask(chat.taskId);
+                                      }}
+                                      className="flex-1 cursor-pointer rounded-[7px] bg-[var(--accent-red)] px-[8px] py-[5px] text-[12px] font-semibold text-white transition-opacity hover:opacity-90"
+                                    >
+                                      Delete
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setConfirmDeleteChatId(null)
+                                      }
+                                      className="cursor-pointer rounded-[7px] border border-[var(--border-subtle)] px-[8px] py-[5px] text-[12px] font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                                    >
+                                      Cancel
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    role="menuitem"
+                                    onClick={() =>
+                                      setConfirmDeleteChatId(chat.taskId)
+                                    }
+                                    className="flex w-full cursor-pointer items-center gap-[8px] rounded-[8px] px-[9px] py-[7px] text-left text-[12.5px] font-medium text-[var(--accent-red)] transition-colors hover:bg-[var(--bg-danger-soft)]"
+                                  >
+                                    <Trash2 className="size-[13.5px]" />
+                                    Delete
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+            </>
           )}
         </div>
       </section>

@@ -315,6 +315,34 @@ export async function sendTaskChatMessage(
   return data.task;
 }
 
+export async function updateTaskMeta(
+  taskId: string,
+  patch: { title?: string; pinned?: boolean; archived?: boolean }
+): Promise<AgentTask> {
+  const res = await fetch(`${API_URL}/api/tasks/${encodeURIComponent(taskId)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify(patch),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok) {
+    throw new Error(data?.error || "Failed to update chat");
+  }
+  return data.task;
+}
+
+export async function deleteTask(taskId: string): Promise<void> {
+  const res = await fetch(`${API_URL}/api/tasks/${encodeURIComponent(taskId)}`, {
+    method: "DELETE",
+    credentials: "include",
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok) {
+    throw new Error(data?.error || "Failed to delete chat");
+  }
+}
+
 export async function decideApproval(
   taskId: string,
   decision: "approve" | "reject",

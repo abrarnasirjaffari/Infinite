@@ -45,6 +45,7 @@ import {
   decideApproval,
   deleteLesson,
   deleteMemoryEntry,
+  deleteTask,
   deleteTeachPlaybook,
   fetchAgentIdentity,
   fetchAuthSession,
@@ -92,6 +93,7 @@ import {
   updateFirewallPolicy,
   updateMemoryEntry,
   updateScopedPermission,
+  updateTaskMeta,
   type TaskProjectInput,
 } from "@/lib/api";
 import { EMPTY_PROFILE } from "@/lib/fallbackData";
@@ -412,6 +414,15 @@ export function InfiniteWorkspace() {
                 );
                 return finalized ? null : cur;
               });
+            } else if (msg.event === "task:deleted") {
+              const deletedId = msg.payload?.taskId as string | undefined;
+              if (deletedId) {
+                setTasks((prev) => prev.filter((t) => t.id !== deletedId));
+                setSelectedId((cur) => (cur === deletedId ? null : cur));
+                setStreamingMessage((cur) =>
+                  cur && cur.taskId === deletedId ? null : cur
+                );
+              }
             } else if (
               msg.event === "chat:stream_start" ||
               msg.event === "chat:stream_delta"
@@ -560,6 +571,50 @@ export function InfiniteWorkspace() {
     } finally {
       submitInFlightRef.current = false;
       setSubmitting(false);
+    }
+  }
+
+  async function handleUpdateTaskMeta(
+    taskId: string,
+    patch: { title?: string; pinned?: boolean; archived?: boolean }
+  ) {
+    if (!apiConnected) {
+      showToast("Control Plane API is offline — cannot update chat.");
+      return;
+    }
+    try {
+      const updated = await updateTaskMeta(taskId, patch);
+      setTasks((prev) =>
+        prev.map((t) => (t.id === updated.id ? updated : t))
+      );
+      if (patch.title !== undefined) {
+        showToast("Chat renamed.");
+      } else if (patch.pinned !== undefined) {
+        showToast(patch.pinned ? "Chat pinned to top." : "Chat unpinned.");
+      } else if (patch.archived !== undefined) {
+        if (patch.archived && selectedId === taskId) {
+          setSelectedId(null);
+        }
+        showToast(patch.archived ? "Chat archived." : "Chat restored from archive.");
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Failed to update chat.");
+    }
+  }
+
+  async function handleDeleteTask(taskId: string) {
+    if (!apiConnected) {
+      showToast("Control Plane API is offline — cannot delete chat.");
+      return;
+    }
+    try {
+      await deleteTask(taskId);
+      setTasks((prev) => prev.filter((t) => t.id !== taskId));
+      setSelectedId((cur) => (cur === taskId ? null : cur));
+      setStreamingMessage((cur) => (cur && cur.taskId === taskId ? null : cur));
+      showToast("Chat deleted.");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Failed to delete chat.");
     }
   }
 
@@ -1360,6 +1415,8 @@ export function InfiniteWorkspace() {
             onSelectTask={(id) => setSelectedId(id)}
             onStartGoal={handleStartGoal}
             onSendMessage={handleSendChatMessage}
+            onUpdateTaskMeta={handleUpdateTaskMeta}
+            onDeleteTask={handleDeleteTask}
             onInspectProject={handleInspectProject}
             onDecideApproval={handleDecideApproval}
             onInstantCommand={handleInstantCommand}

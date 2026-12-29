@@ -31,6 +31,7 @@ interface ApprovalsViewProps {
   ) => Promise<void>;
   onTogglePolicy: (type: RiskyActionType, enabled: boolean) => Promise<void>;
   onRevokeGrant: (taskId: string, grantId?: string) => Promise<void>;
+  onOpenVoiceApproval: () => void;
 }
 
 const FALLBACK_POLICIES: FirewallPolicyToggle[] = [
@@ -71,6 +72,7 @@ export function ApprovalsView({
   onDecideApproval,
   onTogglePolicy,
   onRevokeGrant,
+  onOpenVoiceApproval,
 }: ApprovalsViewProps) {
   const [selectedId, setSelectedId] = useState<string>(
     task.pendingApproval?.id || history[0]?.id || ""
@@ -340,7 +342,7 @@ export function ApprovalsView({
                 </button>
                 <button
                   type="button"
-                  onClick={() => onDecideApproval("approve", "voice", "once")}
+                  onClick={onOpenVoiceApproval}
                   className="inline-flex cursor-pointer items-center gap-[7px] rounded-full bg-[var(--bg-subtle)] px-[18px] py-[11px] text-[14px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)]"
                 >
                   <Mic className="size-[16px]" />

@@ -876,6 +876,47 @@ export interface DedicatedAgentIdentity {
   lastUpdatedAt: string;
 }
 
+export type VoiceCommandIntent =
+  | "approve_once"
+  | "approve_for_task"
+  | "reject_undo"
+  | "instant_command"
+  | "new_goal";
+
+export interface VoiceTranscriptEvent {
+  id: string;
+  source: "web_mic" | "telegram_voice" | "slack_voice";
+  provider: "deepgram_nova3" | "browser_speech_fallback";
+  transcript: string;
+  intent: VoiceCommandIntent;
+  extractedBudgetUsd?: number;
+  confidence: number;
+  latencyMs: number;
+  taskId?: string;
+  recordedAt: string;
+}
+
+export interface VoicePartialPrewarmResult {
+  partialText: string;
+  detectedIntent: VoiceCommandIntent;
+  extractedBudgetUsd?: number;
+  prewarmedMemoryCount: number;
+  prewarmedTitles: string[];
+  latencyMs: number;
+}
+
+export interface DeepgramVoiceStatus {
+  configured: boolean;
+  mode: "deepgram_nova3_live" | "browser_speech_hybrid";
+  model: "nova-3";
+  streamingPartialReady: true;
+  telegramVoiceNotesReady: true;
+  keysOutsideSprite: true;
+  connectorName: "infinite-deepgram-voice";
+  recentEvents: VoiceTranscriptEvent[];
+  checkedAt: string;
+}
+
 export interface AgentProfile {
   name: string;
   email: string;

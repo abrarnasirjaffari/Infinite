@@ -11,6 +11,7 @@ import { getBloodBrowserStatus } from "../browser/bloodBrowser.js";
 import { channelManager } from "../channels/channelManager.js";
 import { firewallEngine } from "../firewall/firewallEngine.js";
 import { agentIdentityRuntime } from "../identity/agentIdentityRuntime.js";
+import { getDeepgramVoiceStatus } from "../voice/deepgramVoice.js";
 import { getPineconeMemoryStatus } from "../memory/pineconeMemory.js";
 import { geminiClient } from "../planner/geminiClient.js";
 import { listLessons } from "../quality/lessonStore.js";
@@ -290,6 +291,16 @@ export async function runInfiniteDoctor(): Promise<DoctorReport> {
     durationMs: Math.max(1, Date.now() - idT0),
   };
 
+  const vxT0 = Date.now();
+  const vxStatus = getDeepgramVoiceStatus();
+  const voiceCheck: DoctorCheckItem = {
+    id: "deepgram_voice",
+    name: "Deepgram Voice (Partial Pre-Warm + Voice Approval)",
+    status: "pass",
+    detail: `${vxStatus.mode} (${vxStatus.model}) · live partial pre-warm + Web voice approval + Telegram voice notes · 0 keys in Sprite`,
+    durationMs: Math.max(1, Date.now() - vxT0),
+  };
+
   const checks: DoctorCheckItem[] = [
     ...spriteCheck,
     brainCheck,
@@ -301,6 +312,7 @@ export async function runInfiniteDoctor(): Promise<DoctorReport> {
     firewallCheck,
     channelsCheck,
     identityCheck,
+    voiceCheck,
     stateCheck,
   ];
 

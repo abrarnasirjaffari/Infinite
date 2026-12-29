@@ -13,6 +13,7 @@ import type {
   ChannelPlatform,
   ChannelStatusSummary,
   DedicatedAgentIdentity,
+  DeepgramVoiceStatus,
   DoctorReport,
   FirewallStatusSummary,
   InstantCommandAction,
@@ -57,6 +58,7 @@ import {
   fetchSpeedMetrics,
   fetchSpriteStatus,
   fetchTasks,
+  fetchVoiceStatus,
   fetchWorkerStatus,
   getWorkOSLoginUrl,
   hardStopTask,
@@ -71,6 +73,8 @@ import {
   saveMilestoneCheckpointState,
   saveTeachPlaybook,
   sendInstantCommand,
+  sendPartialVoiceTranscript,
+  submitVoiceTranscript,
   syncSpriteConnectors,
   testAgentMailOtpFilter,
   testDispatchChannelCards,
@@ -93,6 +97,7 @@ import {
 } from "@/lib/fallbackData";
 import { LivePreviewCanvas } from "./LivePreviewCanvas";
 import { MuseDock, type AppScreen } from "./MuseDock";
+import { VoiceAssistantBar } from "./VoiceAssistantBar";
 import { ApprovalsView } from "./views/ApprovalsView";
 import { ChatView } from "./views/ChatView";
 import { GoalsView } from "./views/GoalsView";
@@ -126,6 +131,12 @@ export function InfiniteWorkspace() {
   const [channelStatus, setChannelStatus] =
     useState<ChannelStatusSummary | null>(null);
   const [boxStatus, setBoxStatus] = useState<BoxVaultStatus | null>(null);
+  const [voiceStatus, setVoiceStatus] = useState<DeepgramVoiceStatus | null>(
+    null
+  );
+  const [voicePanelMode, setVoicePanelMode] = useState<"goal" | "approval">(
+    "goal"
+  );
   const lastEscPressRef = useRef<number>(0);
   const [authSession, setAuthSession] = useState<WorkOSAuthSession | null>(
     null
@@ -179,6 +190,7 @@ export function InfiniteWorkspace() {
           loadedFirewall,
           loadedChannels,
           loadedBox,
+          loadedVoice,
         ] = await Promise.all([
           fetchTasks(),
           fetchProfile(),
@@ -195,6 +207,7 @@ export function InfiniteWorkspace() {
           fetchFirewallStatus().catch(() => null),
           fetchChannelStatus().catch(() => null),
           fetchBoxVaultStatus().catch(() => null),
+          fetchVoiceStatus().catch(() => null),
         ]);
         if (!active) return;
         if (loadedTasks.length > 0) {
@@ -216,6 +229,7 @@ export function InfiniteWorkspace() {
         if (loadedFirewall) setFirewallStatus(loadedFirewall);
         if (loadedChannels) setChannelStatus(loadedChannels);
         if (loadedBox) setBoxStatus(loadedBox);
+        if (loadedVoice) setVoiceStatus(loadedVoice);
         setApiConnected(true);
       } catch {
         // Stay cleanly on seeded Figma workspace state if API isn't running yet
@@ -259,6 +273,8 @@ export function InfiniteWorkspace() {
             setFirewallStatus(msg.payload);
           } else if (msg.event === "channels:update") {
             setChannelStatus(msg.payload);
+          } else if (msg.event === "voice:update") {
+            setVoiceStatus(msg.payload);
           } else if (msg.event === "worker:run") {
             setWorkerStatus((prev) =>
               prev
@@ -1117,14 +1133,52 @@ export function InfiniteWorkspace() {
   }
 
   function handleVoicePrompt() {
-    setVoiceListening((v) => {
-      const next = !v;
-      if (next) {
-        showToast("Deepgram Voice ready — listening for goal or approval...");
-        setTimeout(() => setVoiceListening(false), 3200);
+    setVoicePanelMode(selectedTask.pendingApproval ? "approval" : "goal");
+    setVoiceListening((v) => !v);
+  }
+
+  async function handleVoicePartial(partialText: string) {
+    if (!apiConnected) return null;
+    try {
+      return await sendPartialVoiceTranscript(partialText);
+    } catch {
+      return null;
+    }
+  }
+
+  async function handleVoiceSubmit(input: {
+    transcript: string;
+    audioBase64?: string;
+    mimeType?: string;
+  }) {
+    if (!apiConnected) {
+      await handleStartGoal(input.transcript, 15);
+      return;
+    }
+    try {
+      const res = await submitVoiceTranscript({
+        taskId: selectedTask.id,
+        transcript: input.transcript,
+        audioBase64: input.audioBase64,
+        mimeType: input.mimeType,
+        confirmToken: selectedTask.pendingApproval?.confirmToken,
+      });
+      if (res.voiceStatus) setVoiceStatus(res.voiceStatus);
+      if (res.task) {
+        setTasks((prev) => {
+          const exists = prev.some((t) => t.id === res.task!.id);
+          return exists
+            ? prev.map((t) => (t.id === res.task!.id ? res.task! : t))
+            : [res.task!, ...prev];
+        });
+        setSelectedId(res.task.id);
       }
-      return next;
-    });
+      showToast(res.message || "Deepgram Voice action completed.");
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Deepgram Voice request failed."
+      );
+    }
   }
 
   return (
@@ -1202,6 +1256,10 @@ export function InfiniteWorkspace() {
             onDecideApproval={handleDecideApproval}
             onTogglePolicy={handleToggleFirewallPolicy}
             onRevokeGrant={handleRevokeFirewallGrant}
+            onOpenVoiceApproval={() => {
+              setVoicePanelMode("approval");
+              setVoiceListening(true);
+            }}
           />
         )}
 
@@ -1254,6 +1312,17 @@ export function InfiniteWorkspace() {
           />
         )}
       </main>
+
+      {/* Interactive Deepgram Voice Panel (Live Partial Pre-Warm + Voice Approval) */}
+      <VoiceAssistantBar
+        open={voiceListening}
+        mode={voicePanelMode}
+        hasPendingApproval={Boolean(selectedTask.pendingApproval)}
+        voiceStatus={voiceStatus}
+        onClose={() => setVoiceListening(false)}
+        onPartialTranscript={handleVoicePartial}
+        onSubmitVoice={handleVoiceSubmit}
+      />
 
       {/* Interactive Acme Cloud Preview Modal */}
       {previewOpen && (

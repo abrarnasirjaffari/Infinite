@@ -98,6 +98,12 @@ import {
   updateTaskBudgetCap,
 } from "./box/boxProofVault.js";
 import { agentIdentityRuntime } from "./identity/agentIdentityRuntime.js";
+import {
+  executeVoiceAction,
+  getDeepgramVoiceStatus,
+  handleLivePartialTranscript,
+  transcribeWithDeepgram,
+} from "./voice/deepgramVoice.js";
 import type {
   AgentIdentityId,
   AgentTask,
@@ -2429,6 +2435,150 @@ app.post("/api/budget/:taskId/emergency-stop", async (req, res) => {
   );
   broadcast("task:update", task);
   res.json({ emergency, task });
+});
+
+// === Deepgram Voice Input, Live Partial Pre-Warm & Voice Approval Endpoints ===
+
+app.get("/api/voice/status", (_req, res) => {
+  res.json(getDeepgramVoiceStatus());
+});
+
+app.post("/api/voice/partial", async (req, res) => {
+  const partialText = String(req.body?.partialText || "").trim();
+  if (!partialText) {
+    res.status(400).json({ error: "partialText is required." });
+    return;
+  }
+  const result = await handleLivePartialTranscript(partialText);
+  res.json(result);
+});
+
+app.post("/api/voice/transcribe", async (req, res) => {
+  const session = getAuthSessionFromRequest(req);
+  const decidedBy = session.user
+    ? `${session.user.firstName}${session.user.lastName ? " " + session.user.lastName : ""}`
+    : "Abrar";
+  const taskId = typeof req.body?.taskId === "string" ? req.body.taskId : "";
+  const task = tasks.find((t) => t.id === taskId) || tasks[0];
+
+  const audioBase64 =
+    typeof req.body?.audioBase64 === "string" ? req.body.audioBase64.trim() : "";
+  const audioBuffer = audioBase64
+    ? Buffer.from(audioBase64, "base64")
+    : undefined;
+
+  const tr = await transcribeWithDeepgram({
+    audioBuffer,
+    mimeType:
+      typeof req.body?.mimeType === "string" ? req.body.mimeType : "audio/webm",
+    fallbackTranscript:
+      typeof req.body?.transcript === "string" ? req.body.transcript : undefined,
+  });
+
+  if (!tr.transcript) {
+    res.status(400).json({ error: "No voice transcript could be captured." });
+    return;
+  }
+
+  const autoExecute = req.body?.autoExecute !== false;
+  if (!autoExecute) {
+    res.json({
+      transcription: tr,
+      voiceStatus: getDeepgramVoiceStatus(),
+    });
+    return;
+  }
+
+  const executed = await executeVoiceAction({
+    transcript: tr.transcript,
+    provider: tr.provider,
+    confidence: tr.confidence,
+    latencyMs: tr.latencyMs,
+    source: "web_mic",
+    task,
+    decidedBy,
+    confirmToken:
+      typeof req.body?.confirmToken === "string"
+        ? req.body.confirmToken
+        : undefined,
+  });
+
+  let createdTask: AgentTask | undefined;
+  if (executed.intent === "new_goal" && req.body?.startGoal !== false) {
+    const budgetCap =
+      executed.extractedBudgetUsd || Number(req.body?.budgetCapUsd ?? 15);
+    createdTask = createNewTask(executed.transcript, budgetCap);
+    createdTask.spriteName = spriteRuntime.spriteName;
+    broadcast("task:created", createdTask);
+    void runGeminiPmBrainLoop(createdTask);
+  } else if (task) {
+    await persistTaskState(task, { mirrorToSprite: true }).catch(() => undefined);
+    broadcast("firewall:update", firewallEngine.getStatus(tasks));
+    broadcast("task:update", task);
+  }
+
+  const voiceStatus = getDeepgramVoiceStatus();
+  broadcast("voice:update", voiceStatus);
+  res.json({
+    ...executed,
+    transcription: tr,
+    task: createdTask || task,
+    voiceStatus,
+  });
+});
+
+app.post("/api/voice/approval", async (req, res) => {
+  const session = getAuthSessionFromRequest(req);
+  if (session.workosConfigured && !session.authenticated) {
+    res.status(401).json({ error: "Sign in with WorkOS for voice approval." });
+    return;
+  }
+  const decidedBy = session.user
+    ? `${session.user.firstName}${session.user.lastName ? " " + session.user.lastName : ""}`
+    : "Abrar";
+  const task = tasks.find((t) => t.id === String(req.body?.taskId || ""));
+  if (!task) {
+    res.status(404).json({ error: "Task not found." });
+    return;
+  }
+
+  const audioBase64 =
+    typeof req.body?.audioBase64 === "string" ? req.body.audioBase64.trim() : "";
+  const tr = await transcribeWithDeepgram({
+    audioBuffer: audioBase64 ? Buffer.from(audioBase64, "base64") : undefined,
+    mimeType:
+      typeof req.body?.mimeType === "string" ? req.body.mimeType : "audio/webm",
+    fallbackTranscript:
+      typeof req.body?.transcript === "string"
+        ? req.body.transcript
+        : "Approve once",
+  });
+
+  const executed = await executeVoiceAction({
+    transcript: tr.transcript,
+    provider: tr.provider,
+    confidence: tr.confidence,
+    latencyMs: tr.latencyMs,
+    source: "web_mic",
+    task,
+    decidedBy,
+    confirmToken:
+      typeof req.body?.confirmToken === "string"
+        ? req.body.confirmToken
+        : task.pendingApproval?.confirmToken,
+  });
+
+  if (!executed.ok) {
+    res.status(409).json(executed);
+    return;
+  }
+
+  await persistTaskState(task, { mirrorToSprite: true }).catch(() => undefined);
+  const voiceStatus = getDeepgramVoiceStatus();
+  broadcast("firewall:update", firewallEngine.getStatus(tasks));
+  broadcast("voice:update", voiceStatus);
+  broadcast("task:update", task);
+  res.json({ ...executed, task, voiceStatus });
 });
 
 // Hydrate any persisted 48h tasks from disk on startup & run NOCA safe crash recovery

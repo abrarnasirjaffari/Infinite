@@ -11,6 +11,7 @@ import type {
   ChannelPlatform,
   ChannelStatusSummary,
   DedicatedAgentIdentity,
+  DeepgramVoiceStatus,
   DoctorReport,
   FirewallStatusSummary,
   InstantCommandAction,
@@ -29,6 +30,7 @@ import type {
   SpriteCheckpointTestResult,
   SpriteStatusInfo,
   TeachPlaybook,
+  VoicePartialPrewarmResult,
   WorkerCliEngine,
   WorkerRuntimeStatus,
   WorkOSAuthSession,
@@ -731,5 +733,51 @@ export async function updateBudgetCap(
   );
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || "Failed to update budget cap");
+  return data;
+}
+
+export async function fetchVoiceStatus(): Promise<DeepgramVoiceStatus> {
+  const res = await fetch(`${API_URL}/api/voice/status`, {
+    cache: "no-store",
+    credentials: "include",
+  });
+  if (!res.ok) throw new Error("Failed to load Deepgram Voice status");
+  return res.json();
+}
+
+export async function sendPartialVoiceTranscript(
+  partialText: string
+): Promise<VoicePartialPrewarmResult> {
+  const res = await fetch(`${API_URL}/api/voice/partial`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify({ partialText }),
+  });
+  if (!res.ok) throw new Error("Partial transcript pre-warm failed");
+  return res.json();
+}
+
+export async function submitVoiceTranscript(input: {
+  taskId?: string;
+  transcript: string;
+  audioBase64?: string;
+  mimeType?: string;
+  confirmToken?: string;
+}): Promise<{
+  ok: boolean;
+  intent: string;
+  message: string;
+  task?: AgentTask;
+  voiceStatus?: DeepgramVoiceStatus;
+}> {
+  const res = await fetch(`${API_URL}/api/voice/transcribe`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify(input),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Voice transcription failed");
   return data;
 }

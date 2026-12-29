@@ -23,6 +23,7 @@
     "channels:verify": "tsx src/channels/verify-channels-cli.ts",
     "box:verify": "tsx src/box/verify-box-cli.ts",
     "identity:verify": "tsx src/identity/verify-identity-cli.ts",
+    "voice:verify": "tsx src/voice/verify-voice-cli.ts",
     "doctor": "tsx src/speed/doctor-cli.ts"
   },
   "dependencies": {

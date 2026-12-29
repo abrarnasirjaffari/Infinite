@@ -20,6 +20,7 @@
     "firewall:verify": "tsx src/firewall/verify-firewall-cli.ts",
     "browser:install": "tsx src/browser/verify-browser-cli.ts install",
     "browser:verify": "tsx src/browser/verify-browser-cli.ts verify",
+    "channels:verify": "tsx src/channels/verify-channels-cli.ts",
     "doctor": "tsx src/speed/doctor-cli.ts"
   },
   "dependencies": {

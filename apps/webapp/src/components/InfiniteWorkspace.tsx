@@ -9,6 +9,8 @@ import type {
   ApprovalScope,
   BrainStatusInfo,
   BugFixLesson,
+  ChannelPlatform,
+  ChannelStatusSummary,
   DedicatedAgentIdentity,
   DoctorReport,
   FirewallStatusSummary,
@@ -31,6 +33,8 @@ import { X } from "lucide-react";
 import {
   API_URL,
   browseLocalProjectFolders,
+  claimChannelPairingCode,
+  createChannelPairingCode,
   createMemoryEntry,
   createTask,
   decideApproval,
@@ -41,6 +45,7 @@ import {
   fetchAuthSession,
   fetchBrainStatus,
   fetchBugFixLessons,
+  fetchChannelStatus,
   fetchDoctorReport,
   fetchFirewallStatus,
   fetchMemories,
@@ -61,8 +66,11 @@ import {
   saveTeachPlaybook,
   sendInstantCommand,
   syncSpriteConnectors,
+  testDispatchChannelCards,
   testSpriteCheckpointRestore,
+  toggleChannelAdapter,
   triggerTaskRecovery,
+  unpairChannelTarget,
   updateAgentIdentity,
   updateFirewallPolicy,
   updateMemoryEntry,
@@ -107,6 +115,8 @@ export function InfiniteWorkspace() {
   const [doctorReport, setDoctorReport] = useState<DoctorReport | null>(null);
   const [firewallStatus, setFirewallStatus] =
     useState<FirewallStatusSummary | null>(null);
+  const [channelStatus, setChannelStatus] =
+    useState<ChannelStatusSummary | null>(null);
   const lastEscPressRef = useRef<number>(0);
   const [authSession, setAuthSession] = useState<WorkOSAuthSession | null>(
     null
@@ -158,6 +168,7 @@ export function InfiniteWorkspace() {
           loadedAuth,
           loadedIdentity,
           loadedFirewall,
+          loadedChannels,
         ] = await Promise.all([
           fetchTasks(),
           fetchProfile(),
@@ -172,6 +183,7 @@ export function InfiniteWorkspace() {
           fetchAuthSession().catch(() => null),
           fetchAgentIdentity().catch(() => null),
           fetchFirewallStatus().catch(() => null),
+          fetchChannelStatus().catch(() => null),
         ]);
         if (!active) return;
         if (loadedTasks.length > 0) {
@@ -191,6 +203,7 @@ export function InfiniteWorkspace() {
         if (loadedAuth) setAuthSession(loadedAuth);
         if (loadedIdentity) setAgentIdentity(loadedIdentity);
         if (loadedFirewall) setFirewallStatus(loadedFirewall);
+        if (loadedChannels) setChannelStatus(loadedChannels);
         setApiConnected(true);
       } catch {
         // Stay cleanly on seeded Figma workspace state if API isn't running yet
@@ -232,6 +245,8 @@ export function InfiniteWorkspace() {
             setMemories(msg.payload);
           } else if (msg.event === "firewall:update") {
             setFirewallStatus(msg.payload);
+          } else if (msg.event === "channels:update") {
+            setChannelStatus(msg.payload);
           } else if (msg.event === "worker:run") {
             setWorkerStatus((prev) =>
               prev
@@ -466,6 +481,72 @@ export function InfiniteWorkspace() {
       showToast(
         err instanceof Error ? err.message : "Failed to revoke Firewall grant."
       );
+    }
+  }
+
+  async function handleToggleChannel(
+    channel: ChannelPlatform,
+    enabled: boolean
+  ) {
+    if (!apiConnected) return;
+    try {
+      const updated = await toggleChannelAdapter(channel, enabled);
+      setChannelStatus(updated);
+      showToast(`${channel === "telegram" ? "Telegram" : "Slack"} ${enabled ? "enabled" : "muted"}.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Failed to toggle channel.");
+    }
+  }
+
+  async function handleCreatePairingCode(channel: ChannelPlatform) {
+    if (!apiConnected) {
+      showToast("Start Control Plane API (pnpm dev:api) to generate pairing codes.");
+      return;
+    }
+    try {
+      const res = await createChannelPairingCode(channel);
+      setChannelStatus(res.channels);
+      showToast(`Pairing code ${res.pairing.code} ready — send "/pair ${res.pairing.code}" in ${channel}.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Failed to generate pairing code.");
+    }
+  }
+
+  async function handleClaimPairingCode(input: {
+    channel: ChannelPlatform;
+    code: string;
+    chatId: string;
+    label?: string;
+  }) {
+    if (!apiConnected) return;
+    try {
+      const updated = await claimChannelPairingCode(input);
+      setChannelStatus(updated);
+      showToast(`Paired ${input.label || input.chatId} (${input.channel}).`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Pairing code invalid or expired.");
+    }
+  }
+
+  async function handleUnpairChannelTarget(targetId: string) {
+    if (!apiConnected) return;
+    try {
+      const updated = await unpairChannelTarget(targetId);
+      setChannelStatus(updated);
+      showToast("Unpaired channel target.");
+    } catch {
+      showToast("Failed to unpair channel target.");
+    }
+  }
+
+  async function handleTestChannelDispatch() {
+    if (!apiConnected) return;
+    try {
+      const updated = await testDispatchChannelCards(selectedTask.id);
+      setChannelStatus(updated);
+      showToast("Updated live progress message & dispatched 1-tap Approval card.");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Test dispatch failed.");
     }
   }
 
@@ -1033,6 +1114,7 @@ export function InfiniteWorkspace() {
             spriteStatus={spriteStatus}
             authSession={authSession}
             agentIdentity={agentIdentity}
+            channelStatus={channelStatus}
             theme={theme}
             onToggleTheme={() =>
               setTheme((prev) => (prev === "light" ? "dark" : "light"))
@@ -1048,6 +1130,11 @@ export function InfiniteWorkspace() {
             onChangePermission={handleChangePermission}
             onUpdateAgentIdentity={handleUpdateAgentIdentity}
             onRevokeAgentIdentity={handleRevokeAgentIdentity}
+            onToggleChannel={handleToggleChannel}
+            onCreatePairingCode={handleCreatePairingCode}
+            onClaimPairingCode={handleClaimPairingCode}
+            onUnpairChannelTarget={handleUnpairChannelTarget}
+            onTestChannelDispatch={handleTestChannelDispatch}
           />
         )}
       </main>

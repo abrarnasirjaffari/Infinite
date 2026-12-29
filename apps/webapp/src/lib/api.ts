@@ -5,6 +5,9 @@ import type {
   ApprovalScope,
   BrainStatusInfo,
   BugFixLesson,
+  ChannelPairingCode,
+  ChannelPlatform,
+  ChannelStatusSummary,
   DedicatedAgentIdentity,
   DoctorReport,
   FirewallStatusSummary,
@@ -302,6 +305,90 @@ export async function revokeFirewallGrant(
     throw new Error(data.error || "Failed to revoke Firewall task grant");
   }
   return data.firewall;
+}
+
+export async function fetchChannelStatus(): Promise<ChannelStatusSummary> {
+  const res = await fetch(`${API_URL}/api/channels/status`, {
+    cache: "no-store",
+    credentials: "include",
+  });
+  if (!res.ok) throw new Error("Failed to load Telegram & Slack status");
+  return res.json();
+}
+
+export async function toggleChannelAdapter(
+  channel: ChannelPlatform,
+  enabled: boolean
+): Promise<ChannelStatusSummary> {
+  const res = await fetch(`${API_URL}/api/channels/${channel}/toggle`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify({ enabled }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Failed to toggle channel");
+  return data.channels;
+}
+
+export async function createChannelPairingCode(
+  channel: ChannelPlatform
+): Promise<{ pairing: ChannelPairingCode; channels: ChannelStatusSummary }> {
+  const res = await fetch(`${API_URL}/api/channels/pair/create`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify({ channel }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Failed to create pairing code");
+  return data;
+}
+
+export async function claimChannelPairingCode(input: {
+  channel: ChannelPlatform;
+  code: string;
+  chatId: string;
+  label?: string;
+}): Promise<ChannelStatusSummary> {
+  const res = await fetch(`${API_URL}/api/channels/pair/claim`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify(input),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Failed to claim pairing code");
+  return data.channels;
+}
+
+export async function unpairChannelTarget(
+  targetId: string
+): Promise<ChannelStatusSummary> {
+  const res = await fetch(
+    `${API_URL}/api/channels/paired/${encodeURIComponent(targetId)}`,
+    {
+      method: "DELETE",
+      credentials: "include",
+    }
+  );
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Failed to unpair channel target");
+  return data.channels;
+}
+
+export async function testDispatchChannelCards(
+  taskId?: string
+): Promise<ChannelStatusSummary> {
+  const res = await fetch(`${API_URL}/api/channels/test-dispatch`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify({ taskId }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Channel dispatch failed");
+  return data.channels;
 }
 
 export async function restoreCheckpoint(

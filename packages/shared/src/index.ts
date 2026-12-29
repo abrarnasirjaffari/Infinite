@@ -374,6 +374,85 @@ export interface BloodBrowserInspectResult {
   error?: string;
 }
 
+export type ChannelPlatform = "telegram" | "slack";
+
+export interface ChannelPairingCode {
+  code: string;
+  channel: ChannelPlatform;
+  createdAt: string;
+  expiresAt: string;
+  status: "pending" | "paired" | "expired";
+  claimedBy?: string;
+  claimedAt?: string;
+}
+
+export interface ChannelPairedTarget {
+  id: string;
+  channel: ChannelPlatform;
+  chatId: string;
+  label: string;
+  pairedAt: string;
+  pairedByCode: string;
+  active: boolean;
+}
+
+export interface ChannelProgressMessage {
+  taskId: string;
+  channel: ChannelPlatform;
+  chatId: string;
+  messageId: string;
+  editCount: number;
+  lastText: string;
+  liveDelivered: boolean;
+  updatedAt: string;
+}
+
+export interface ChannelActivityEvent {
+  id: string;
+  channel: ChannelPlatform;
+  direction: "outbound" | "inbound";
+  kind:
+    | "pairing"
+    | "progress_create"
+    | "progress_edit"
+    | "approval_card"
+    | "approval_callback"
+    | "voice_note"
+    | "command";
+  summary: string;
+  liveDelivered: boolean;
+  timestamp: string;
+}
+
+export interface ChannelStatusSummary {
+  telegram: {
+    configured: boolean;
+    enabled: boolean;
+    mode: "live_bot_api" | "pairing_sandbox";
+    botHandle: string;
+    defaultChatId?: string;
+    pairedCount: number;
+    webhookPath: string;
+  };
+  slack: {
+    configured: boolean;
+    enabled: boolean;
+    mode: "live_web_api" | "pairing_sandbox";
+    channelName: string;
+    defaultChannelId?: string;
+    signingSecretConfigured: boolean;
+    pairedCount: number;
+    eventsPath: string;
+    interactionsPath: string;
+  };
+  deepgramVoiceNotesReady: boolean;
+  activePairingCodes: ChannelPairingCode[];
+  pairedTargets: ChannelPairedTarget[];
+  progressMessages: ChannelProgressMessage[];
+  recentEvents: ChannelActivityEvent[];
+  checkedAt: string;
+}
+
 export interface ResilienceStatusSummary {
   storageDir: string;
   spriteStateDir: string;

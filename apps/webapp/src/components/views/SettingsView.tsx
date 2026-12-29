@@ -4,6 +4,8 @@ import { useState } from "react";
 import type {
   AgentIdentityId,
   AgentProfile,
+  ChannelPlatform,
+  ChannelStatusSummary,
   DedicatedAgentIdentity,
   PermissionMode,
   SpriteCheckpointTestResult,
@@ -17,6 +19,7 @@ interface SettingsViewProps {
   spriteStatus: SpriteStatusInfo | null;
   authSession: WorkOSAuthSession | null;
   agentIdentity: DedicatedAgentIdentity | null;
+  channelStatus: ChannelStatusSummary | null;
   theme: "light" | "dark";
   onToggleTheme: () => void;
   onUpdateProfile: (next: AgentProfile) => void;
@@ -38,6 +41,19 @@ interface SettingsViewProps {
     }
   ) => Promise<void>;
   onRevokeAgentIdentity: (id: AgentIdentityId) => Promise<void>;
+  onToggleChannel: (
+    channel: ChannelPlatform,
+    enabled: boolean
+  ) => Promise<void>;
+  onCreatePairingCode: (channel: ChannelPlatform) => Promise<void>;
+  onClaimPairingCode: (input: {
+    channel: ChannelPlatform;
+    code: string;
+    chatId: string;
+    label?: string;
+  }) => Promise<void>;
+  onUnpairChannelTarget: (targetId: string) => Promise<void>;
+  onTestChannelDispatch: () => Promise<void>;
 }
 
 const MODE_LABELS: Array<{ value: PermissionMode; label: string }> = [
@@ -51,6 +67,7 @@ export function SettingsView({
   spriteStatus,
   authSession,
   agentIdentity,
+  channelStatus,
   theme,
   onToggleTheme,
   onUpdateProfile,
@@ -61,6 +78,11 @@ export function SettingsView({
   onChangePermission,
   onUpdateAgentIdentity,
   onRevokeAgentIdentity,
+  onToggleChannel,
+  onCreatePairingCode,
+  onClaimPairingCode,
+  onUnpairChannelTarget,
+  onTestChannelDispatch,
 }: SettingsViewProps) {
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(profile.name);
@@ -457,50 +479,192 @@ export function SettingsView({
 
       {/* 2-Column Channels & Connectors */}
       <div className="grid grid-cols-1 gap-[28px] lg:grid-cols-2">
-        {/* Connected channels */}
+        {/* Connected channels (OpenClaw Pairing + Hermes 1-Tap Cards + Paperclip Live-Edit Progress) */}
         <div className="flex flex-col gap-[14px] rounded-[22px] border border-[var(--border-card)] bg-[var(--bg-card)] p-[24px]">
-          <h2 className="text-[16px] font-semibold text-[var(--ink-primary)]">
-            Connected channels
-          </h2>
-          <p className="text-[13px] text-[var(--ink-secondary)]">
-            Start goals and tap Approve from your phone or desktop.
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-[16px] font-semibold text-[var(--ink-primary)]">
+                Connected channels
+              </h2>
+              <p className="mt-0.5 text-[12.5px] text-[var(--ink-secondary)]">
+                Pairing codes, 1 live-edited progress message (no spam) &amp;
+                1-tap Approve/Undo cards.
+              </p>
+            </div>
+            <span className="rounded-full bg-[var(--bg-subtle)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-secondary)]">
+              {channelStatus
+                ? `${channelStatus.telegram.pairedCount + channelStatus.slack.pairedCount} paired`
+                : "Ready"}
+            </span>
+          </div>
 
           <div className="flex flex-col">
-            {channels.map((ch) => (
-              <div
-                key={ch.id}
-                className="flex items-center justify-between gap-3 border-b border-[var(--border-subtle)] py-[12px] last:border-b-0"
-              >
-                <div>
-                  <div className="text-[14px] font-medium text-[var(--ink-primary)]">
-                    {ch.title}
+            {channels.map((ch) => {
+              const isTg = ch.id === "telegram";
+              const isSl = ch.id === "slack";
+              const enabled = isTg
+                ? (channelStatus?.telegram.enabled ?? ch.enabled)
+                : isSl
+                  ? (channelStatus?.slack.enabled ?? ch.enabled)
+                  : ch.enabled;
+              const liveBadge = isTg
+                ? channelStatus?.telegram.configured
+                  ? "Live Bot API"
+                  : "Pairing Ready"
+                : isSl
+                  ? channelStatus?.slack.configured
+                    ? "Live Web API"
+                    : "Pairing Ready"
+                  : null;
+              const subText = isTg && channelStatus
+                ? `${channelStatus.telegram.botHandle} · ${channelStatus.telegram.pairedCount} paired · Voice notes + 1-tap cards`
+                : isSl && channelStatus
+                  ? `${channelStatus.slack.channelName} · ${channelStatus.slack.pairedCount} paired · Block Kit 1-tap cards`
+                  : ch.sub;
+
+              return (
+                <div
+                  key={ch.id}
+                  className="flex flex-col gap-2 border-b border-[var(--border-subtle)] py-[12px] last:border-b-0"
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[14px] font-medium text-[var(--ink-primary)]">
+                          {ch.title}
+                        </span>
+                        {liveBadge && (
+                          <span className="rounded-full bg-[var(--bg-subtle)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--accent-blue)]">
+                            {liveBadge}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[12px] text-[var(--ink-secondary)]">
+                        {subText}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={enabled}
+                      aria-label={`Toggle ${ch.title}`}
+                      onClick={() => {
+                        toggleChannel(ch.id);
+                        if (isTg) void onToggleChannel("telegram", !enabled);
+                        if (isSl) void onToggleChannel("slack", !enabled);
+                      }}
+                      className={`relative h-[24px] w-[40px] shrink-0 cursor-pointer rounded-full transition-colors ${
+                        enabled
+                          ? "bg-[var(--accent-blue)]"
+                          : "bg-[var(--bg-active-row)]"
+                      }`}
+                    >
+                      <span
+                        className={`absolute top-[2px] size-[20px] rounded-full bg-white shadow-xs transition-transform ${
+                          enabled ? "left-[18px]" : "left-[2px]"
+                        }`}
+                      />
+                    </button>
                   </div>
-                  <div className="text-[12.5px] text-[var(--ink-secondary)]">
-                    {ch.sub}
-                  </div>
+
+                  {(isTg || isSl) && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void onCreatePairingCode(isTg ? "telegram" : "slack")
+                        }
+                        className="cursor-pointer rounded-full bg-[var(--bg-subtle)] px-3 py-1 text-[11.5px] font-medium text-[var(--ink-primary)] hover:bg-[var(--bg-active-row)]"
+                      >
+                        Generate pairing code
+                      </button>
+                      {channelStatus?.activePairingCodes
+                        .filter((c) => c.channel === (isTg ? "telegram" : "slack"))
+                        .slice(0, 1)
+                        .map((pc) => (
+                          <span
+                            key={pc.code}
+                            className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent-blue)]/12 px-2.5 py-1 font-mono text-[11.5px] font-semibold text-[var(--accent-blue)]"
+                          >
+                            /pair {pc.code}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void onClaimPairingCode({
+                                  channel: pc.channel,
+                                  code: pc.code,
+                                  chatId: isTg
+                                    ? "tg_demo_phone"
+                                    : "C_LAUNCHES_DEMO",
+                                  label: isTg
+                                    ? "Abrar Phone (Telegram)"
+                                    : "#launches (Slack)",
+                                })
+                              }
+                              className="cursor-pointer rounded-full bg-[var(--accent-blue)] px-2 py-0.5 font-sans text-[10px] font-semibold text-white hover:opacity-90"
+                            >
+                              Pair now
+                            </button>
+                          </span>
+                        ))}
+                    </div>
+                  )}
                 </div>
+              );
+            })}
+          </div>
+
+          {channelStatus && channelStatus.pairedTargets.length > 0 && (
+            <div className="flex flex-col gap-2 border-t border-[var(--border-subtle)] pt-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[12px] font-semibold text-[var(--ink-primary)]">
+                  Paired targets ({channelStatus.pairedTargets.length})
+                </span>
                 <button
                   type="button"
-                  role="switch"
-                  aria-checked={ch.enabled}
-                  aria-label={`Toggle ${ch.title}`}
-                  onClick={() => toggleChannel(ch.id)}
-                  className={`relative h-[24px] w-[40px] shrink-0 cursor-pointer rounded-full transition-colors ${
-                    ch.enabled
-                      ? "bg-[var(--accent-blue)]"
-                      : "bg-[var(--bg-active-row)]"
-                  }`}
+                  onClick={() => void onTestChannelDispatch()}
+                  className="cursor-pointer rounded-full bg-[var(--accent-blue)] px-3 py-1 text-[11.5px] font-semibold text-white hover:bg-[var(--accent-blue-hover)]"
                 >
-                  <span
-                    className={`absolute top-[2px] size-[20px] rounded-full bg-white shadow-xs transition-transform ${
-                      ch.enabled ? "left-[18px]" : "left-[2px]"
-                    }`}
-                  />
+                  Send live progress + 1-tap card
                 </button>
               </div>
-            ))}
-          </div>
+              {channelStatus.pairedTargets.map((t) => (
+                <div
+                  key={t.id}
+                  className="flex items-center justify-between gap-2 rounded-[12px] bg-[var(--bg-subtle)] px-3 py-2 text-[12px]"
+                >
+                  <div className="min-w-0">
+                    <span className="font-medium text-[var(--ink-primary)]">
+                      {t.label}
+                    </span>{" "}
+                    <span className="font-mono text-[11px] text-[var(--ink-secondary)]">
+                      ({t.chatId} · code {t.pairedByCode})
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void onUnpairChannelTarget(t.id)}
+                    className="cursor-pointer text-[11px] font-medium text-[var(--accent-red)] hover:underline"
+                  >
+                    Unpair
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {channelStatus && channelStatus.recentEvents.length > 0 && (
+            <div className="flex flex-col gap-1 border-t border-[var(--border-subtle)] pt-2.5 text-[11.5px] text-[var(--ink-secondary)]">
+              <span className="font-medium text-[var(--ink-primary)]">
+                Recent channel activity
+              </span>
+              {channelStatus.recentEvents.slice(0, 3).map((ev) => (
+                <div key={ev.id} className="truncate">
+                  [{ev.channel}] {ev.summary}
+                </div>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Sprites Connectors */}

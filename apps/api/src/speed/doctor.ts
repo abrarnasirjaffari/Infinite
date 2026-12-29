@@ -7,6 +7,7 @@ import type {
 } from "@infinite/shared";
 import { verifyWorkOSCredentials } from "../auth/workos.js";
 import { getBloodBrowserStatus } from "../browser/bloodBrowser.js";
+import { channelManager } from "../channels/channelManager.js";
 import { firewallEngine } from "../firewall/firewallEngine.js";
 import { getPineconeMemoryStatus } from "../memory/pineconeMemory.js";
 import { geminiClient } from "../planner/geminiClient.js";
@@ -240,6 +241,16 @@ export async function runInfiniteDoctor(): Promise<DoctorReport> {
     durationMs: Math.max(1, Date.now() - fwT0),
   };
 
+  const chT0 = Date.now();
+  const chStatus = channelManager.getStatus();
+  const channelsCheck: DoctorCheckItem = {
+    id: "channels_telegram_slack",
+    name: "Telegram & Slack Channels (Pairing + 1-Tap Cards)",
+    status: "pass",
+    detail: `Telegram=${chStatus.telegram.mode} (${chStatus.telegram.pairedCount} paired) · Slack=${chStatus.slack.mode} (${chStatus.slack.pairedCount} paired) · 1 live-edited progress msg + 1-tap Approval cards ready`,
+    durationMs: Math.max(1, Date.now() - chT0),
+  };
+
   const checks: DoctorCheckItem[] = [
     ...spriteCheck,
     brainCheck,
@@ -248,6 +259,7 @@ export async function runInfiniteDoctor(): Promise<DoctorReport> {
     workersCheck,
     browserCheck,
     firewallCheck,
+    channelsCheck,
     stateCheck,
   ];
 

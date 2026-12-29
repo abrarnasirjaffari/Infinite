@@ -91,10 +91,15 @@ import {
   installBloodBrowserOnSprite,
   readSpriteScreenshotPng,
 } from "./browser/bloodBrowser.js";
+import {
+  channelManager,
+  verifySlackSignature,
+} from "./channels/channelManager.js";
 import type {
   AgentIdentityId,
   AgentTask,
   ApprovalScope,
+  ChannelPlatform,
   ChecklistItem,
   ExecutiveRole,
   InstantCommandAction,
@@ -115,7 +120,23 @@ app.use(
     credentials: true,
   })
 );
-app.use(express.json());
+app.use(
+  express.json({
+    verify: (req, _res, buf) => {
+      (req as express.Request & { rawBody?: string }).rawBody =
+        buf.toString("utf8");
+    },
+  })
+);
+app.use(
+  express.urlencoded({
+    extended: false,
+    verify: (req, _res, buf) => {
+      (req as express.Request & { rawBody?: string }).rawBody =
+        buf.toString("utf8");
+    },
+  })
+);
 
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server, path: "/ws" });
@@ -429,6 +450,10 @@ async function runTaskMilestonesFromIndex(
 
     // Durable 48h checkpoint persistence after EVERY milestone!
     await persistTaskState(task, { mirrorToSprite: i === 0 || isQualityStep });
+    void channelManager
+      .syncTaskProgressMessage(task)
+      .then(() => broadcast("channels:update", channelManager.getStatus()))
+      .catch(() => undefined);
     broadcast("task:update", task);
   }
 
@@ -532,6 +557,15 @@ async function runTaskMilestonesFromIndex(
     message: `[${riskCheck.model} · ${riskCheck.latencyMs}ms] Saved ${ckpt.id}, locked ${intercepted.approval.commandHash} & dispatched 1-tap cards to Web/Telegram/Slack`,
   });
   await persistTaskState(task, { checkpointId: ckpt.id, mirrorToSprite: true });
+  void channelManager
+    .syncTaskProgressMessage(task)
+    .then(() =>
+      intercepted.approval.channelCard
+        ? channelManager.dispatchApprovalCard(intercepted.approval.channelCard)
+        : []
+    )
+    .then(() => broadcast("channels:update", channelManager.getStatus()))
+    .catch(() => undefined);
   broadcast("firewall:card", intercepted.approval.channelCard);
   broadcast("firewall:update", firewallEngine.getStatus(tasks));
   broadcast("task:update", task);
@@ -1510,6 +1544,336 @@ app.get("/api/browser/screenshot/:taskId/:filename", async (req, res) => {
   res.setHeader("Content-Type", "image/png");
   res.setHeader("Cache-Control", "no-store");
   res.send(buf);
+});
+
+// === Telegram & Slack Channel Adapters (OpenClaw Pairing + Hermes 1-Tap Cards + Paperclip Live-Edit Progress) ===
+
+app.get("/api/channels/status", (_req, res) => {
+  res.json(channelManager.getStatus());
+});
+
+app.put("/api/channels/:channel/toggle", (req, res) => {
+  const ch = req.params.channel as ChannelPlatform;
+  if (ch !== "telegram" && ch !== "slack") {
+    res.status(400).json({ error: "Channel must be telegram or slack." });
+    return;
+  }
+  const status = channelManager.setChannelEnabled(ch, Boolean(req.body?.enabled));
+  broadcast("channels:update", status);
+  res.json({ channels: status });
+});
+
+app.post("/api/channels/pair/create", (req, res) => {
+  const ch = (req.body?.channel === "slack" ? "slack" : "telegram") as ChannelPlatform;
+  const pairing = channelManager.createPairingCode(ch);
+  const status = channelManager.getStatus();
+  broadcast("channels:update", status);
+  res.status(201).json({ pairing, channels: status });
+});
+
+app.post("/api/channels/pair/claim", (req, res) => {
+  const ch = (req.body?.channel === "slack" ? "slack" : "telegram") as ChannelPlatform;
+  const code = String(req.body?.code || "").trim();
+  const chatId = String(req.body?.chatId || "").trim();
+  const label = req.body?.label ? String(req.body.label).trim() : undefined;
+  if (!code || !chatId) {
+    res.status(400).json({ error: "code and chatId are required." });
+    return;
+  }
+  const claimed = channelManager.claimPairingCode({
+    channel: ch,
+    code,
+    chatId,
+    label,
+  });
+  if (!claimed.ok) {
+    res.status(400).json({ error: claimed.error });
+    return;
+  }
+  const status = channelManager.getStatus();
+  broadcast("channels:update", status);
+  res.json({ target: claimed.target, channels: status });
+});
+
+app.delete("/api/channels/paired/:id", (req, res) => {
+  const ok = channelManager.unpairTarget(req.params.id);
+  const status = channelManager.getStatus();
+  broadcast("channels:update", status);
+  res.json({ ok, channels: status });
+});
+
+app.post("/api/channels/test-dispatch", async (req, res) => {
+  const taskId = String(req.body?.taskId || tasks[0]?.id || "");
+  const task = tasks.find((t) => t.id === taskId) || tasks[0];
+  if (!task) {
+    res.status(404).json({ error: "No task available to dispatch." });
+    return;
+  }
+  if (task.pendingApproval) {
+    firewallEngine.hydrateApprovalLock(task.pendingApproval);
+  }
+  const progress = await channelManager.syncTaskProgressMessage(task);
+  const cards = task.pendingApproval?.channelCard
+    ? await channelManager.dispatchApprovalCard(task.pendingApproval.channelCard)
+    : [];
+  const status = channelManager.getStatus();
+  broadcast("channels:update", status);
+  res.json({ progress, cards, channels: status });
+});
+
+async function processInboundChannelText(input: {
+  channel: ChannelPlatform;
+  chatId: string;
+  senderName: string;
+  text: string;
+}) {
+  const trimmed = input.text.trim();
+
+  // 1. OpenClaw pairing command: `/pair INF-XXXX` or `INF-XXXX`
+  const pairMatch = trimmed.match(/^(?:\/pair\s+)?(INF-[A-Z0-9]{4})$/i);
+  if (pairMatch) {
+    const res = channelManager.claimPairingCode({
+      channel: input.channel,
+      code: pairMatch[1],
+      chatId: input.chatId,
+      label: `${input.senderName} (${input.channel})`,
+    });
+    broadcast("channels:update", channelManager.getStatus());
+    return {
+      handled: "pairing",
+      ok: res.ok,
+      reply: res.ok
+        ? `Paired ${res.target.label}! You will now receive 1 live-edited progress message & 1-tap Approval Firewall cards here.`
+        : res.error,
+    };
+  }
+
+  // 2. Instant $0 zero-AI command (`/stop`, `/pause`, `/resume`, `/undo`, `/approve`)
+  const instant = detectInstantCommand(trimmed);
+  if (instant && tasks[0]) {
+    if (instant === "approve" && tasks[0].pendingApproval?.confirmToken) {
+      const cb = await channelManager.handleApprovalCallback({
+        channel: input.channel,
+        callbackData: `fw:ao:${tasks[0].pendingApproval.confirmToken}`,
+        senderName: input.senderName,
+        chatId: input.chatId,
+        tasks,
+        onTaskUpdated: (t) => {
+          broadcast("task:update", t);
+          broadcast("firewall:update", firewallEngine.getStatus(tasks));
+        },
+      });
+      broadcast("channels:update", channelManager.getStatus());
+      return { handled: "approval", ok: cb.ok, reply: cb.message };
+    }
+    const cmdRes = await executeInstantCommand(instant, tasks[0], {
+      source: input.channel,
+    });
+    broadcast("task:update", tasks[0]);
+    broadcast("channels:update", channelManager.getStatus());
+    return { handled: "command", ok: cmdRes.ok, reply: cmdRes.summary };
+  }
+
+  // 3. New goal prompt (strip optional `/goal ` prefix & extract optional `$XX` budget cap)
+  const instruction = trimmed.replace(/^\/(goal|start|task)\s+/i, "").trim();
+  if (!instruction) {
+    return { handled: "ignored", ok: true, reply: "Send a goal or /pair INF-XXXX." };
+  }
+  const budgetMatch = instruction.match(/\$(\d+(?:\.\d+)?)/);
+  const budgetCapUsd = budgetMatch ? Number(budgetMatch[1]) : 15;
+  const created = createNewTask(instruction, budgetCapUsd);
+  created.spriteName = spriteRuntime.spriteName;
+  broadcast("task:created", created);
+  void channelManager
+    .syncTaskProgressMessage(created)
+    .then(() => broadcast("channels:update", channelManager.getStatus()))
+    .catch(() => undefined);
+  void runGeminiPmBrainLoop(created);
+  return {
+    handled: "new_goal",
+    ok: true,
+    taskId: created.id,
+    reply: `Started "${created.title}" ($${budgetCapUsd.toFixed(2)} cap). Tracking in 1 live-edited progress message.`,
+  };
+}
+
+// Live Telegram Bot API Webhook (1-tap callback_query, /pair, voice notes via Deepgram, & goals)
+app.post("/api/channels/telegram/webhook", async (req, res) => {
+  const update = req.body || {};
+
+  // A. 1-Tap Inline Keyboard Approval Callback
+  if (update.callback_query) {
+    const cq = update.callback_query;
+    const senderName =
+      cq.from?.first_name || cq.from?.username || "Telegram User";
+    const result = await channelManager.handleApprovalCallback({
+      channel: "telegram",
+      callbackData: String(cq.data || ""),
+      senderName,
+      chatId: cq.message?.chat?.id ? String(cq.message.chat.id) : undefined,
+      messageId: cq.message?.message_id
+        ? String(cq.message.message_id)
+        : undefined,
+      callbackQueryId: cq.id ? String(cq.id) : undefined,
+      tasks,
+      onTaskUpdated: (t) => {
+        void persistTaskState(t, { mirrorToSprite: true }).catch(() => undefined);
+        broadcast("task:update", t);
+        broadcast("firewall:update", firewallEngine.getStatus(tasks));
+      },
+    });
+    broadcast("channels:update", channelManager.getStatus());
+    res.json(result);
+    return;
+  }
+
+  const msg = update.message || update.edited_message;
+  if (!msg) {
+    res.json({ ok: true, ignored: true });
+    return;
+  }
+
+  const chatId = String(msg.chat?.id || "");
+  const senderName = msg.from?.first_name || msg.from?.username || "Telegram User";
+
+  // B. Hermes-style Deepgram Voice Note
+  if (msg.voice || msg.audio) {
+    const voiceRes = await channelManager.transcribeAndRouteVoiceNote({
+      channel: "telegram",
+      chatId,
+      senderName,
+      fileId: msg.voice?.file_id || msg.audio?.file_id,
+      fallbackTranscript: msg.caption || msg.voice?.transcript,
+    });
+
+    if (
+      (voiceRes.intent === "approve" || voiceRes.intent === "reject") &&
+      tasks[0]?.pendingApproval?.confirmToken
+    ) {
+      const verb = voiceRes.intent === "approve" ? "ao" : "rj";
+      const cb = await channelManager.handleApprovalCallback({
+        channel: "telegram",
+        callbackData: `fw:${verb}:${tasks[0].pendingApproval.confirmToken}`,
+        senderName: `${senderName} (voice)`,
+        chatId,
+        tasks,
+        onTaskUpdated: (t) => {
+          broadcast("task:update", t);
+          broadcast("firewall:update", firewallEngine.getStatus(tasks));
+        },
+      });
+      broadcast("channels:update", channelManager.getStatus());
+      res.json({ voice: voiceRes, callback: cb });
+      return;
+    }
+
+    const routed = await processInboundChannelText({
+      channel: "telegram",
+      chatId,
+      senderName,
+      text: voiceRes.transcript,
+    });
+    res.json({ voice: voiceRes, routed });
+    return;
+  }
+
+  // C. Standard text message (/pair, instant commands, or new goal)
+  if (typeof msg.text === "string" && msg.text.trim()) {
+    const routed = await processInboundChannelText({
+      channel: "telegram",
+      chatId,
+      senderName,
+      text: msg.text,
+    });
+    res.json(routed);
+    return;
+  }
+
+  res.json({ ok: true, ignored: true });
+});
+
+// Live Slack Events API Webhook (url_verification, /pair, instant commands, & goals)
+app.post("/api/channels/slack/events", async (req, res) => {
+  const rawBody = (req as express.Request & { rawBody?: string }).rawBody || JSON.stringify(req.body || {});
+  const validSig = verifySlackSignature({
+    rawBody,
+    timestampHeader: req.header("x-slack-request-timestamp"),
+    signatureHeader: req.header("x-slack-signature"),
+  });
+  if (!validSig) {
+    res.status(401).json({ error: "Invalid Slack HMAC signature." });
+    return;
+  }
+
+  if (req.body?.type === "url_verification" && req.body?.challenge) {
+    res.json({ challenge: req.body.challenge });
+    return;
+  }
+
+  const ev = req.body?.event;
+  if (!ev || ev.bot_id || typeof ev.text !== "string") {
+    res.json({ ok: true, ignored: true });
+    return;
+  }
+
+  const cleanedText = ev.text.replace(/<@[A-Z0-9]+>\s*/g, "").trim();
+  const routed = await processInboundChannelText({
+    channel: "slack",
+    chatId: String(ev.channel || "C_GENERAL"),
+    senderName: String(ev.user || "Slack User"),
+    text: cleanedText,
+  });
+  res.json(routed);
+});
+
+// Live Slack Block Kit 1-Tap Interactive Callback (Approve Once / Approve for Task / Reject & Undo)
+app.post("/api/channels/slack/interactions", async (req, res) => {
+  const rawBody = (req as express.Request & { rawBody?: string }).rawBody || "";
+  const validSig = verifySlackSignature({
+    rawBody,
+    timestampHeader: req.header("x-slack-request-timestamp"),
+    signatureHeader: req.header("x-slack-signature"),
+  });
+  if (!validSig) {
+    res.status(401).json({ error: "Invalid Slack HMAC signature." });
+    return;
+  }
+
+  let payload: {
+    user?: { name?: string; username?: string };
+    channel?: { id?: string };
+    message?: { ts?: string };
+    actions?: Array<{ value?: string }>;
+  };
+  try {
+    payload =
+      typeof req.body?.payload === "string"
+        ? JSON.parse(req.body.payload)
+        : req.body || {};
+  } catch {
+    res.status(400).json({ error: "Invalid Slack interaction payload." });
+    return;
+  }
+
+  const actionValue = payload.actions?.[0]?.value || "";
+  const senderName =
+    payload.user?.name || payload.user?.username || "Slack User";
+
+  const result = await channelManager.handleApprovalCallback({
+    channel: "slack",
+    callbackData: actionValue,
+    senderName,
+    chatId: payload.channel?.id,
+    messageId: payload.message?.ts,
+    tasks,
+    onTaskUpdated: (t) => {
+      void persistTaskState(t, { mirrorToSprite: true }).catch(() => undefined);
+      broadcast("task:update", t);
+      broadcast("firewall:update", firewallEngine.getStatus(tasks));
+    },
+  });
+  broadcast("channels:update", channelManager.getStatus());
+  res.status(result.ok ? 200 : 409).json(result);
 });
 
 // === 48h Durable Checkpoints, NOCA Safe Crash Recovery & Auto-Resume ===

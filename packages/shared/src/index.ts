@@ -333,6 +333,47 @@ export interface LocalProjectEntry {
   hasGit: boolean;
 }
 
+export interface BloodBrowserStatus {
+  engine: "blood-browser";
+  installed: boolean;
+  spriteName: string;
+  spriteMode: "live" | "local_fallback";
+  binaryPath?: string;
+  version?: string;
+  sizeMb?: number;
+  cdpReady: boolean;
+  mcpReady: boolean;
+  mcpCommand: string;
+  installScriptPath: string;
+  repoUrl: string;
+  checkedAt: string;
+  error?: string;
+}
+
+export interface BloodBrowserViewportResult {
+  viewport: "desktop" | "mobile";
+  width: number;
+  height: number;
+  screenshotRelPath: string;
+  screenshotBytes: number;
+  horizontalOverflowPx?: number;
+  passed: boolean;
+  durationMs: number;
+}
+
+export interface BloodBrowserInspectResult {
+  ok: boolean;
+  engine: "blood-browser";
+  url: string;
+  title?: string;
+  markdownPreview?: string;
+  linkCount?: number;
+  interactiveCount?: number;
+  viewports: BloodBrowserViewportResult[];
+  durationMs: number;
+  error?: string;
+}
+
 export interface ResilienceStatusSummary {
   storageDir: string;
   spriteStateDir: string;

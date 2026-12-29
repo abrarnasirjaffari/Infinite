@@ -33,6 +33,22 @@ Most AI agents stop at a rough draft or act without oversight. Infinite runs a c
 - **Keys Stay Outside the Sprite** — Credentials are managed via Sprites Connectors, never exposed inside the execution environment.
 - **48-Hour Resilience & Budget Cap** — Every step writes a checkpoint (git snapshot, state JSON, and Pinecone memory) and enforces a hard budget cap.
 
+## Primary Agent Browser — Blood Browser
+
+Infinite uses **[Blood Browser](https://github.com/context-dot-dev/blood-browser)** (MIT, single 26 MB binary, no Chromium required) as its primary headless browser inside the Fly.io Sprite:
+
+- **Fast & lightweight on Sprites:** 26 MB on disk (~10× smaller than Chromium), ~29 MB RAM (34× less), and ~20 ms cold launch to PNG screenshot.
+- **Built-in Agent Tools:** Clean Markdown extraction, link/DOM evaluation, desktop (`1440×900`) & mobile (`390×844`) PNG screenshots, Playwright/Puppeteer CDP (`blood-browser serve --cdp`), and a native MCP server (`blood-browser mcp`) auto-registered for Claude Code & Codex.
+- **Zero-Key Sprite Isolation:** Runs inside the persistent Fly.io Sprite sandbox where zero raw API keys exist.
+
+```bash
+# Install Blood Browser into your Fly.io Sprite (also runs automatically on pnpm sprite:provision)
+pnpm browser:install
+
+# Verify live desktop + mobile PNG screenshots, JS DOM checks & Markdown extraction
+pnpm browser:verify
+```
+
 ## Project Structure
 
 Infinite is structured as a clean monorepo separating the **public website**, the **hosted Web App** (live for judges on Fly.io), a lightweight **Desktop App** shell wrapping the same Web App, the **Control Plane & Approval Firewall API**, and the isolated **Fly.io Sprite** runtime:
@@ -63,6 +79,7 @@ HackMas/
 │           └── integrations/         # Box (proof receipts), Pinecone, Deepgram, WorkOS, PostHog
 │
 ├── sprite/                           # Runs INSIDE the Fly.io Sprite sandbox (zero raw API keys)
+│   ├── browser/                      # Primary agent browser installer (Blood Browser — 26 MB, CDP + MCP)
 │   ├── runner/                       # Worker harness & CLI adapters (OpenCode / Claude Code / Gemini)
 │   ├── checkpoints/                  # Git + state JSON checkpoint & crash auto-resume scripts
 │   └── connectors.json               # Sprites Connectors & egress policy config

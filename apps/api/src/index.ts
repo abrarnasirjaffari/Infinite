@@ -84,6 +84,13 @@ import {
   updateMemory,
 } from "./memory/pineconeMemory.js";
 import { firewallEngine } from "./firewall/firewallEngine.js";
+import {
+  browseUrlWithBloodBrowser,
+  getBloodBrowserStatus,
+  inspectHtmlFileWithBloodBrowser,
+  installBloodBrowserOnSprite,
+  readSpriteScreenshotPng,
+} from "./browser/bloodBrowser.js";
 import type {
   AgentIdentityId,
   AgentTask,
@@ -1433,6 +1440,76 @@ app.get("/api/speed/metrics", (_req, res) => {
 app.get("/api/projects/local-browse", (req, res) => {
   const dir = typeof req.query.dir === "string" ? req.query.dir : undefined;
   res.json(browseLocalProjects(dir));
+});
+
+// === Primary Agent Browser (Blood Browser inside Fly.io Sprite) ===
+
+app.get("/api/browser/status", async (req, res) => {
+  const force = req.query.refresh === "true";
+  const status = await getBloodBrowserStatus(force);
+  res.json(status);
+});
+
+app.post("/api/browser/install", async (req, res) => {
+  try {
+    const installed = await installBloodBrowserOnSprite({
+      saveCheckpoint: req.body?.saveCheckpoint !== false,
+    });
+    broadcast("browser:status", installed.status);
+    res.json(installed);
+  } catch (err) {
+    res.status(500).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : "Failed to install Blood Browser on Sprite",
+    });
+  }
+});
+
+app.post("/api/browser/inspect", async (req, res) => {
+  const url = typeof req.body?.url === "string" ? req.body.url.trim() : "";
+  const taskId = typeof req.body?.taskId === "string" ? req.body.taskId.trim() : undefined;
+  const htmlRelPath =
+    typeof req.body?.htmlRelPath === "string"
+      ? req.body.htmlRelPath.trim()
+      : undefined;
+
+  if (taskId && htmlRelPath) {
+    const result = await inspectHtmlFileWithBloodBrowser({
+      taskId,
+      htmlRelPath,
+      attemptNumber: Number(req.body?.attemptNumber ?? 1),
+    });
+    res.status(result.ok ? 200 : 500).json(result);
+    return;
+  }
+
+  if (!url) {
+    res.status(400).json({ error: "Provide either url or (taskId + htmlRelPath)." });
+    return;
+  }
+
+  const result = await browseUrlWithBloodBrowser({
+    url,
+    taskId,
+    captureScreenshot: Boolean(req.body?.captureScreenshot),
+  });
+  res.status(result.ok ? 200 : 500).json(result);
+});
+
+app.get("/api/browser/screenshot/:taskId/:filename", async (req, res) => {
+  const buf = await readSpriteScreenshotPng(
+    req.params.taskId,
+    req.params.filename
+  );
+  if (!buf) {
+    res.status(404).json({ error: "Screenshot not found on Fly.io Sprite." });
+    return;
+  }
+  res.setHeader("Content-Type", "image/png");
+  res.setHeader("Cache-Control", "no-store");
+  res.send(buf);
 });
 
 // === 48h Durable Checkpoints, NOCA Safe Crash Recovery & Auto-Resume ===

@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
 import { SpritesClient } from "@fly/sprites";
+import { installBloodBrowserOnSprite } from "../browser/bloodBrowser.js";
 import { SpriteRuntimeService } from "./service.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -126,6 +127,19 @@ async function main() {
       console.error(`\nSelf-test failed: ${test.error || "Unknown error"}`);
       process.exit(1);
     }
+
+    console.log("\n[Infinite] Installing primary agent browser (Blood Browser)...");
+    try {
+      const bb = await installBloodBrowserOnSprite({ saveCheckpoint: true });
+      console.log(
+        `  Blood Browser: ${bb.status.version || "installed"} (${bb.status.sizeMb ?? 26} MB) · CDP + MCP ready${bb.checkpointId ? ` · checkpoint ${bb.checkpointId}` : ""}`
+      );
+    } catch (err) {
+      console.warn(
+        `  Blood Browser install skipped (${err instanceof Error ? err.message : String(err)}) — run pnpm browser:install anytime.`
+      );
+    }
+
     console.log(
       `\n[Infinite] Fly.io Sprite + Connectors + Native Checkpoint/Restore verified in ${test.durationMs}ms!\n`
     );

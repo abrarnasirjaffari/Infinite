@@ -19,6 +19,8 @@
     "resilience:verify": "pnpm --filter @infinite/api resilience:verify",
     "memory:verify": "pnpm --filter @infinite/api memory:verify",
     "firewall:verify": "pnpm --filter @infinite/api firewall:verify",
+    "browser:install": "pnpm --filter @infinite/api browser:install",
+    "browser:verify": "pnpm --filter @infinite/api browser:verify",
     "doctor": "pnpm --filter @infinite/api run doctor",
     "infinite:doctor": "pnpm --filter @infinite/api run doctor",
     "build": "pnpm --filter @infinite/shared build && pnpm --filter @infinite/api build && pnpm --filter @infinite/webapp build && pnpm --filter @infinite/website build"

@@ -18,6 +18,8 @@
     "resilience:verify": "tsx src/resilience/verify-resilience-cli.ts",
     "memory:verify": "tsx src/memory/verify-memory-cli.ts",
     "firewall:verify": "tsx src/firewall/verify-firewall-cli.ts",
+    "browser:install": "tsx src/browser/verify-browser-cli.ts install",
+    "browser:verify": "tsx src/browser/verify-browser-cli.ts verify",
     "doctor": "tsx src/speed/doctor-cli.ts"
   },
   "dependencies": {

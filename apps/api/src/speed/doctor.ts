@@ -6,6 +6,7 @@ import type {
   LocalProjectEntry,
 } from "@infinite/shared";
 import { verifyWorkOSCredentials } from "../auth/workos.js";
+import { getBloodBrowserStatus } from "../browser/bloodBrowser.js";
 import { firewallEngine } from "../firewall/firewallEngine.js";
 import { getPineconeMemoryStatus } from "../memory/pineconeMemory.js";
 import { geminiClient } from "../planner/geminiClient.js";
@@ -23,8 +24,15 @@ import { getSpeedClockSummary } from "./speedClocks.js";
 export async function runInfiniteDoctor(): Promise<DoctorReport> {
   const startedAt = Date.now();
 
-  const [spriteCheck, brainCheck, pineconeCheck, workosCheck, workersCheck, stateCheck] =
-    await Promise.all([
+  const [
+    spriteCheck,
+    brainCheck,
+    pineconeCheck,
+    workosCheck,
+    workersCheck,
+    browserCheck,
+    stateCheck,
+  ] = await Promise.all([
       // 1. Fly.io Sprites 2.0 + Zero-Key Connectors
       (async (): Promise<DoctorCheckItem[]> => {
         const t0 = Date.now();
@@ -168,6 +176,31 @@ export async function runInfiniteDoctor(): Promise<DoctorReport> {
         }
       })(),
 
+      // 4b. Blood Browser (Primary Agent Browser on Sprite)
+      (async (): Promise<DoctorCheckItem> => {
+        const t0 = Date.now();
+        try {
+          const bb = await getBloodBrowserStatus(false);
+          return {
+            id: "blood_browser",
+            name: "Blood Browser (Primary Agent Browser)",
+            status: bb.installed ? "pass" : "warn",
+            detail: bb.installed
+              ? `${bb.version || "installed"} (${bb.sizeMb ?? 26} MB) on ${bb.spriteName} · Playwright CDP + MCP ready (${bb.binaryPath})`
+              : "Not installed on Sprite yet — run pnpm browser:install",
+            durationMs: Date.now() - t0,
+          };
+        } catch (err) {
+          return {
+            id: "blood_browser",
+            name: "Blood Browser (Primary Agent Browser)",
+            status: "warn",
+            detail: err instanceof Error ? err.message : "Browser probe failed",
+            durationMs: Date.now() - t0,
+          };
+        }
+      })(),
+
       // 5. 48h Durable State & Hermes Bug-Fix Lessons
       (async (): Promise<DoctorCheckItem> => {
         const t0 = Date.now();
@@ -213,6 +246,7 @@ export async function runInfiniteDoctor(): Promise<DoctorReport> {
     pineconeCheck,
     workosCheck,
     workersCheck,
+    browserCheck,
     firewallCheck,
     stateCheck,
   ];

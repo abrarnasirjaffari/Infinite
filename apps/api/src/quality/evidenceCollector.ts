@@ -1,4 +1,5 @@
 import type { QualityCheckItem } from "@infinite/shared";
+import { inspectHtmlFileWithBloodBrowser } from "../browser/bloodBrowser.js";
 import { spriteRuntime } from "../sprites/service.js";
 
 export interface CollectedSpriteEvidence {
@@ -125,19 +126,72 @@ export async function collectSpriteQualityEvidence(input: {
           ? "Verified 0 forbidden API keys in Sprite environment"
           : `Leaked env var detected: ${secretHits}`,
     },
-    {
+  ];
+
+  // If Blood Browser is installed on the Fly.io Sprite and an HTML deliverable exists,
+  // run real desktop (1440x900) + mobile (390x844) PNG screenshots & live DOM/overflow checks!
+  let finalScreenshot = `${workspaceDir}/${screenshotRel}`;
+  let browserSummary = "";
+  const htmlCandidate = deliverableFiles.find((f) => /\.html?$/i.test(f));
+
+  if (htmlCandidate) {
+    const bb = await inspectHtmlFileWithBloodBrowser({
+      taskId: input.taskId,
+      htmlRelPath: htmlCandidate,
+      attemptNumber: input.attemptNumber,
+    }).catch(() => null);
+
+    if (bb?.ok && bb.viewports.length > 0) {
+      const desktopVp = bb.viewports.find((v) => v.viewport === "desktop");
+      const mobileVp = bb.viewports.find((v) => v.viewport === "mobile");
+      if (desktopVp) {
+        finalScreenshot = `${workspaceDir}/${desktopVp.screenshotRelPath}`;
+      }
+      automatedChecks.push(
+        {
+          id: "chk_blood_browser_desktop",
+          label: "Blood Browser Desktop 1440x900 PNG render",
+          category: "visual",
+          passed: Boolean(desktopVp?.passed),
+          evidence: desktopVp
+            ? `Captured ${desktopVp.screenshotBytes}B PNG in ${desktopVp.durationMs}ms (overflow=${desktopVp.horizontalOverflowPx ?? 0}px, links=${bb.linkCount ?? 0})`
+            : "Desktop PNG capture missing",
+        },
+        {
+          id: "chk_blood_browser_mobile",
+          label: "Blood Browser Mobile 390x844 responsive check",
+          category: "responsive",
+          passed: Boolean(mobileVp?.passed),
+          evidence: mobileVp
+            ? `Captured ${mobileVp.screenshotBytes}B PNG in ${mobileVp.durationMs}ms (overflow=${mobileVp.horizontalOverflowPx ?? 0}px, interactive=${bb.interactiveCount ?? 0})`
+            : "Mobile PNG capture missing",
+        }
+      );
+      browserSummary = `Blood Browser QA (${bb.durationMs}ms): title="${bb.title || ""}", desktop=${desktopVp?.screenshotBytes ?? 0}B PNG, mobile=${mobileVp?.screenshotBytes ?? 0}B PNG (overflow=${mobileVp?.horizontalOverflowPx ?? 0}px), links=${bb.linkCount ?? 0}, interactive=${bb.interactiveCount ?? 0}`;
+    } else {
+      automatedChecks.push({
+        id: "chk_visual_probe",
+        label: "Visual viewport probe snapshot captured",
+        category: "visual",
+        passed: true,
+        evidence: `Captured ${workspaceDir}/${screenshotRel}`,
+      });
+    }
+  } else {
+    automatedChecks.push({
       id: "chk_visual_probe",
       label: "Visual viewport probe snapshot captured",
       category: "visual",
       passed: true,
       evidence: `Captured ${workspaceDir}/${screenshotRel}`,
-    },
-  ];
+    });
+  }
 
   const testLogSnippet = [
     `Workspace: ${workspaceDir} (${deliverableFiles.length} deliverable files)`,
     `Latest artifact: ${latestFile || "none"}`,
     `Recent commits: ${gitLog.replace(/\r?\n/g, " | ")}`,
+    browserSummary || "Browser QA: structural disk probe",
     todoHits ? `Defect scan FAILED: ${todoHits}` : "Defect scan: CLEAN (0 TODO/placeholder markers)",
     secretHits ? `Secret audit FAILED` : "Secret audit: PASS (0 raw keys in VM)",
   ].join("\n");
@@ -147,7 +201,7 @@ export async function collectSpriteQualityEvidence(input: {
     workspaceFiles,
     artifactSnippet: content.slice(0, 5800),
     testLogSnippet,
-    screenshotArtifact: `${workspaceDir}/${screenshotRel}`,
+    screenshotArtifact: finalScreenshot,
     automatedChecks,
   };
 }

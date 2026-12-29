@@ -3,6 +3,8 @@ import type {
   AgentProfile,
   AgentTask,
   ApprovalScope,
+  BoxProofReceipt,
+  BoxVaultStatus,
   BrainStatusInfo,
   BugFixLesson,
   ChannelPairingCode,
@@ -622,11 +624,67 @@ export async function sendInstantCommand(
 }
 
 export async function hardStopTask(taskId: string): Promise<AgentTask> {
-  const res = await fetch(`${API_URL}/api/tasks/${taskId}/stop`, {
+  const res = await fetch(`${API_URL}/api/budget/${encodeURIComponent(taskId)}/emergency-stop`, {
     method: "POST",
+    headers: { "Content-Type": "application/json" },
     credentials: "include",
+    body: JSON.stringify({ reason: "User triggered 100% emergency budget stop" }),
   });
   if (!res.ok) throw new Error("Failed to stop task");
   const data = await res.json();
   return data.task;
+}
+
+export async function fetchBoxVaultStatus(): Promise<BoxVaultStatus> {
+  const res = await fetch(`${API_URL}/api/proof/status`, {
+    cache: "no-store",
+    credentials: "include",
+  });
+  if (!res.ok) throw new Error("Failed to load Box Proof Vault status");
+  return res.json();
+}
+
+export async function archiveProofBundle(
+  taskId: string
+): Promise<{ receipt: BoxProofReceipt; task: AgentTask; boxStatus: BoxVaultStatus }> {
+  const res = await fetch(
+    `${API_URL}/api/proof/archive/${encodeURIComponent(taskId)}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "include",
+      body: JSON.stringify({}),
+    }
+  );
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Failed to archive proof bundle");
+  return data;
+}
+
+export async function updateBudgetCap(
+  taskId: string,
+  budgetCapUsd: number
+): Promise<{
+  task: AgentTask;
+  budget: {
+    budgetCapUsd: number;
+    spentUsd: number;
+    percentUsed: number;
+    warning80Active: boolean;
+    hardCapTripped: boolean;
+    verifiedZeroActiveWorkers: boolean;
+  };
+}> {
+  const res = await fetch(
+    `${API_URL}/api/budget/${encodeURIComponent(taskId)}/cap`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      credentials: "include",
+      body: JSON.stringify({ budgetCapUsd }),
+    }
+  );
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Failed to update budget cap");
+  return data;
 }

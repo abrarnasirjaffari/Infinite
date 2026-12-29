@@ -3,25 +3,34 @@
 import { useState } from "react";
 import type {
   AgentTask,
+  BoxVaultStatus,
   MemoryCategory,
   MemoryEntry,
   PineconeMemoryStatus,
 } from "@infinite/shared";
 import {
+  AlertTriangle,
+  Archive,
   Brain,
   CheckCircle2,
+  ExternalLink,
+  Lock,
   Pencil,
   Plus,
   Search,
   Trash2,
   X,
 } from "lucide-react";
+import { API_URL } from "@/lib/api";
 
 interface LibraryViewProps {
   task: AgentTask;
   memories: MemoryEntry[];
   memoryStatus: PineconeMemoryStatus | null;
+  boxStatus: BoxVaultStatus | null;
   onHardStop: () => Promise<void>;
+  onArchiveProofBundle: () => Promise<void>;
+  onUpdateBudgetCap: (nextCapUsd: number) => Promise<void>;
   onCreateMemory: (input: {
     category: MemoryCategory;
     title: string;
@@ -49,7 +58,10 @@ export function LibraryView({
   task,
   memories,
   memoryStatus,
+  boxStatus,
   onHardStop,
+  onArchiveProofBundle,
+  onUpdateBudgetCap,
   onCreateMemory,
   onUpdateMemory,
   onDeleteMemory,
@@ -71,14 +83,19 @@ export function LibraryView({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState("");
   const [editContent, setEditContent] = useState("");
+  const [archiving, setArchiving] = useState(false);
+  const [capInput, setCapInput] = useState(String(task.budgetCapUsd || 15));
 
   const receipt = task.proofReceipt;
-  const totalSpent = receipt?.totalSpentUsd ?? task.spentUsd ?? 7.0;
-  const budgetCap = receipt?.budgetCapUsd ?? task.budgetCapUsd ?? 15.0;
+  const ledger = task.resilience?.budgetLedger;
+  const totalSpent = ledger?.spentUsd ?? receipt?.totalSpentUsd ?? task.spentUsd ?? 0;
+  const budgetCap = ledger?.budgetCapUsd ?? receipt?.budgetCapUsd ?? task.budgetCapUsd ?? 15.0;
   const barPct = Math.min(
     100,
-    Math.round((totalSpent / Math.max(1, budgetCap)) * 100)
+    Math.round((totalSpent / Math.max(0.01, budgetCap)) * 100)
   );
+  const warning80 = barPct >= 80 || Boolean(ledger?.warning80Emitted);
+  const hardStopped = Boolean(ledger?.hardCapTripped) || task.status === "stopped" || barPct >= 100;
 
   const proofRows = receipt?.items ?? [
     { label: "Homepage & responsive layout", result: "3 screenshots saved" },
@@ -87,16 +104,22 @@ export function LibraryView({
       result: "Passed mobile & desktop",
     },
     { label: "Docs & Contact pages", result: "0 broken links" },
-    { label: "Automated Playwright suite", result: "14 / 14 passed" },
+    { label: "Blood Browser desktop & mobile QA", result: "0px overflow verified" },
     { label: "Approval Firewall sign-off", result: "Approved by Abrar" },
   ];
 
-  const breakdown = [
-    { label: "Builder (Claude Code)", amount: 3.4 },
-    { label: "Designer (OpenCode)", amount: 1.68 },
-    { label: "Planner (Gemini)", amount: 0.94 },
-    { label: "Fly.io Sprite & deploy", amount: 0.98 },
-  ];
+  const breakdown =
+    task.workers && task.workers.length > 0
+      ? task.workers.map((w) => ({
+          label: `${w.role} (${w.engine})`,
+          amount: w.costUsd,
+        }))
+      : [
+          { label: "Builder (Claude Code)", amount: 3.4 },
+          { label: "Designer (OpenCode)", amount: 1.68 },
+          { label: "Planner (Gemini)", amount: 0.94 },
+          { label: "Fly.io Sprite & deploy", amount: 0.98 },
+        ];
 
   const displayedMemories = (
     searchResults !== null ? searchResults : memories
@@ -164,16 +187,34 @@ export function LibraryView({
           </p>
         </div>
 
-        <a
-          href={
-            receipt?.boxUrl || "https://app.box.com/s/infinite-task_042-proof"
-          }
-          target="_blank"
-          rel="noreferrer"
-          className="inline-flex items-center justify-center rounded-full bg-[var(--accent-blue)] px-[18px] py-[10px] text-[13.5px] font-semibold text-white transition-colors hover:bg-[var(--accent-blue-hover)]"
-        >
-          Open Box Vault
-        </a>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={archiving}
+            onClick={async () => {
+              setArchiving(true);
+              try {
+                await onArchiveProofBundle();
+              } finally {
+                setArchiving(false);
+              }
+            }}
+            className="inline-flex cursor-pointer items-center gap-2 rounded-full bg-[var(--bg-subtle)] px-[16px] py-[10px] text-[13px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)] disabled:opacity-50"
+          >
+            <Archive className="size-[15px]" />
+            {archiving ? "Archiving..." : "Archive Proof Bundle"}
+          </button>
+          <a
+            href={
+              receipt?.boxUrl || "https://app.box.com/s/infinite-task_042-proof"
+            }
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center justify-center rounded-full bg-[var(--accent-blue)] px-[18px] py-[10px] text-[13.5px] font-semibold text-white transition-colors hover:bg-[var(--accent-blue-hover)]"
+          >
+            Open Box Vault
+          </a>
+        </div>
       </div>
 
       {/* 2-Column Proof & Budget */}
@@ -183,17 +224,27 @@ export function LibraryView({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-col gap-[2px]">
               <h2 className="text-[18px] font-semibold text-[var(--ink-primary)]">
-                Proof Receipt #0042 · Acme Cloud
+                Proof Receipt · {task.title}
               </h2>
               <p className="text-[13px] text-[var(--ink-secondary)]">
-                Archived immutably in Box · Verified{" "}
-                {receipt?.verifiedAt || "today at 14:27"}
+                {boxStatus?.mode === "box_live"
+                  ? `Box API v2.0 Live (${boxStatus.accountName || "Connected"})`
+                  : "Signed Immutable Proof Vault (Box API v2.0 ready)"}{" "}
+                · Verified {receipt?.verifiedAt || "ready to archive"}
               </p>
             </div>
-            <span className="inline-flex items-center gap-[6px] rounded-full bg-[var(--bg-success-soft)] px-[12px] py-[5px] text-[12px] font-semibold text-[var(--accent-green)]">
-              <CheckCircle2 className="size-[14px]" />
-              Verified
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              {receipt?.bundleHash && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-subtle)] px-2.5 py-1 font-mono text-[11px] text-[var(--ink-secondary)]">
+                  <Lock className="size-3 text-[var(--accent-blue)]" />
+                  {receipt.bundleHash.slice(0, 16)}
+                </span>
+              )}
+              <span className="inline-flex items-center gap-[6px] rounded-full bg-[var(--bg-success-soft)] px-[12px] py-[5px] text-[12px] font-semibold text-[var(--accent-green)]">
+                <CheckCircle2 className="size-[14px]" />
+                {receipt?.secretsScrubbed ? "0 Keys · Verified" : "Verified"}
+              </span>
+            </div>
           </div>
 
           <div className="flex flex-col">
@@ -212,6 +263,37 @@ export function LibraryView({
             ))}
           </div>
 
+          {/* Archived Box Artifacts (Downloadable build, PNG screenshots, test logs, scrubbed audit) */}
+          {receipt?.artifacts && receipt.artifacts.length > 0 && (
+            <div className="flex flex-col gap-2 rounded-[16px] bg-[var(--bg-subtle)] p-3.5">
+              <div className="flex items-center justify-between text-[12px]">
+                <span className="font-semibold text-[var(--ink-primary)]">
+                  Archived Proof Bundle ({receipt.artifacts.length} files)
+                </span>
+                <span className="text-[var(--ink-secondary)]">
+                  NOCA secret-scrubbed · SHA-256 verified
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {receipt.artifacts.map((art) => (
+                  <a
+                    key={art.name}
+                    href={`${API_URL}${art.downloadPath}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-1 text-[11.5px] font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--accent-blue)] hover:text-[var(--accent-blue)]"
+                  >
+                    <span>{art.name}</span>
+                    <span className="text-[10.5px] text-[var(--ink-secondary)]">
+                      ({Math.max(1, Math.round(art.sizeBytes / 1024))}KB)
+                    </span>
+                    <ExternalLink className="size-3" />
+                  </a>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center justify-between gap-2 pt-[6px] text-[15px] font-semibold text-[var(--ink-primary)]">
             <span>Total spent</span>
             <span>
@@ -220,12 +302,28 @@ export function LibraryView({
           </div>
         </div>
 
-        {/* Right 420px Budget Card */}
+        {/* Right 420px Pause-Proof Budget Card */}
         <div className="flex w-full shrink-0 flex-col lg:w-[420px]">
           <div className="flex flex-col gap-[16px] rounded-[22px] bg-[var(--bg-subtle)] p-[24px]">
-            <h3 className="text-[15.5px] font-semibold text-[var(--ink-primary)]">
-              Current run budget
-            </h3>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-[15.5px] font-semibold text-[var(--ink-primary)]">
+                Current run budget
+              </h3>
+              {hardStopped ? (
+                <span className="rounded-full bg-[var(--bg-danger-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--accent-red)]">
+                  100% Stopped · 0 workers
+                </span>
+              ) : warning80 ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+                  <AlertTriangle className="size-3" />
+                  80% Warning ({barPct}%)
+                </span>
+              ) : (
+                <span className="rounded-full bg-[var(--bg-card)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)]">
+                  Pause-proof · {barPct}%
+                </span>
+              )}
+            </div>
 
             <div className="text-[32px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)]">
               ${totalSpent.toFixed(2)} / ${budgetCap.toFixed(2)}
@@ -233,10 +331,47 @@ export function LibraryView({
 
             <div className="h-[8px] w-full overflow-hidden rounded-full bg-[var(--bg-card)]">
               <div
-                className="h-[8px] rounded-full bg-[var(--accent-blue)] transition-all duration-300"
-                style={{ width: `${Math.max(8, barPct)}%` }}
+                className={`h-[8px] rounded-full transition-all duration-300 ${
+                  hardStopped
+                    ? "bg-[var(--accent-red)]"
+                    : warning80
+                      ? "bg-amber-500"
+                      : "bg-[var(--accent-blue)]"
+                }`}
+                style={{ width: `${Math.max(6, barPct)}%` }}
               />
             </div>
+
+            {/* Interactive Pause-Proof Cap Control */}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const parsed = Number(capInput);
+                if (Number.isFinite(parsed) && parsed >= 1) {
+                  void onUpdateBudgetCap(parsed);
+                }
+              }}
+              className="flex items-center gap-2"
+            >
+              <label className="text-[12px] text-[var(--ink-secondary)]">
+                Hard cap ($)
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={500}
+                step={1}
+                value={capInput}
+                onChange={(e) => setCapInput(e.target.value)}
+                className="w-[82px] rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-1 text-[12.5px] font-medium text-[var(--ink-primary)] focus:border-[var(--accent-blue)] focus:outline-none"
+              />
+              <button
+                type="submit"
+                className="cursor-pointer rounded-full bg-[var(--bg-card)] px-3 py-1 text-[12px] font-medium text-[var(--ink-primary)] hover:bg-[var(--bg-active-row)]"
+              >
+                Set cap
+              </button>
+            </form>
 
             <div className="flex flex-col gap-[10px]">
               {breakdown.map((item) => (
@@ -244,10 +379,10 @@ export function LibraryView({
                   key={item.label}
                   className="flex items-center justify-between text-[13.5px]"
                 >
-                  <span className="text-[var(--ink-secondary)]">
+                  <span className="truncate pr-2 text-[var(--ink-secondary)]">
                     {item.label}
                   </span>
-                  <span className="font-medium text-[var(--ink-primary)]">
+                  <span className="shrink-0 font-medium text-[var(--ink-primary)]">
                     ${item.amount.toFixed(2)}
                   </span>
                 </div>
@@ -259,9 +394,9 @@ export function LibraryView({
               onClick={onHardStop}
               className="w-full cursor-pointer rounded-full bg-[var(--bg-danger-soft)] py-[11px] text-[13.5px] font-semibold text-[var(--accent-red)] transition-opacity hover:opacity-85"
             >
-              {task.status === "stopped"
-                ? "Spending stopped"
-                : "Hard stop spending"}
+              {hardStopped
+                ? "Spending frozen (0 active workers)"
+                : "Hard stop spending (verified 0 workers)"}
             </button>
           </div>
         </div>

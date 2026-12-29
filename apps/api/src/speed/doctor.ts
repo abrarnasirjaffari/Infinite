@@ -6,6 +6,7 @@ import type {
   LocalProjectEntry,
 } from "@infinite/shared";
 import { verifyWorkOSCredentials } from "../auth/workos.js";
+import { getBoxVaultStatus } from "../box/boxProofVault.js";
 import { getBloodBrowserStatus } from "../browser/bloodBrowser.js";
 import { channelManager } from "../channels/channelManager.js";
 import { firewallEngine } from "../firewall/firewallEngine.js";
@@ -32,6 +33,7 @@ export async function runInfiniteDoctor(): Promise<DoctorReport> {
     workosCheck,
     workersCheck,
     browserCheck,
+    boxCheck,
     stateCheck,
   ] = await Promise.all([
       // 1. Fly.io Sprites 2.0 + Zero-Key Connectors
@@ -202,6 +204,32 @@ export async function runInfiniteDoctor(): Promise<DoctorReport> {
         }
       })(),
 
+      // 4c. Box Proof Receipts Vault & Pause-Proof Budget Cap
+      (async (): Promise<DoctorCheckItem> => {
+        const t0 = Date.now();
+        try {
+          const bx = await getBoxVaultStatus();
+          return {
+            id: "box_proof_vault",
+            name: "Box Proof Receipts Vault & Budget Cap",
+            status: "pass",
+            detail:
+              bx.mode === "box_live"
+                ? `Box API v2.0 Live (${bx.accountName || bx.accountLogin}) · ${bx.archivedBundleCount} signed bundles · NOCA secret scrubbing + pause-proof 80%/100% cap active`
+                : `Local Signed Vault ready (${bx.archivedBundleCount} bundles archived) · set BOX_ACCESS_TOKEN for live Box upload · NOCA secret scrubbing + pause-proof cap active`,
+            durationMs: Date.now() - t0,
+          };
+        } catch (err) {
+          return {
+            id: "box_proof_vault",
+            name: "Box Proof Receipts Vault & Budget Cap",
+            status: "warn",
+            detail: err instanceof Error ? err.message : "Box check failed",
+            durationMs: Date.now() - t0,
+          };
+        }
+      })(),
+
       // 5. 48h Durable State & Hermes Bug-Fix Lessons
       (async (): Promise<DoctorCheckItem> => {
         const t0 = Date.now();
@@ -258,6 +286,7 @@ export async function runInfiniteDoctor(): Promise<DoctorReport> {
     workosCheck,
     workersCheck,
     browserCheck,
+    boxCheck,
     firewallCheck,
     channelsCheck,
     stateCheck,

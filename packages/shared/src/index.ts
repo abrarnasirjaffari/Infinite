@@ -701,14 +701,43 @@ export interface SpriteCheckpointTestResult {
   error?: string;
 }
 
+export interface ProofArtifactItem {
+  name: string;
+  kind: "build" | "screenshot_desktop" | "screenshot_mobile" | "test_log" | "audit_log" | "manifest";
+  contentType: string;
+  sizeBytes: number;
+  sha256: string;
+  storage: "box_live" | "local_vault";
+  boxFileId?: string;
+  downloadPath: string;
+}
+
+export interface BoxVaultStatus {
+  configured: boolean;
+  mode: "box_live" | "local_signed_vault";
+  accountName?: string;
+  accountLogin?: string;
+  rootFolderId: string;
+  localVaultDir: string;
+  archivedBundleCount: number;
+  keysOutsideSprite: true;
+  checkedAt: string;
+  error?: string;
+}
+
 export interface BoxProofReceipt {
   id: string;
   taskId: string;
   boxUrl: string;
+  boxFolderId?: string;
+  storage?: "box_live" | "local_signed_vault";
+  bundleHash?: string;
+  secretsScrubbed?: boolean;
   verifiedAt: string;
   totalSpentUsd: number;
   budgetCapUsd: number;
   checkpointsSaved: number;
+  artifacts?: ProofArtifactItem[];
   items: Array<{
     label: string;
     result: string;

@@ -7,6 +7,7 @@ import type {
   AgentTask,
   ApprovalRequest,
   ApprovalScope,
+  BoxVaultStatus,
   BrainStatusInfo,
   BugFixLesson,
   ChannelPlatform,
@@ -32,6 +33,7 @@ import type {
 import { X } from "lucide-react";
 import {
   API_URL,
+  archiveProofBundle,
   browseLocalProjectFolders,
   claimChannelPairingCode,
   createChannelPairingCode,
@@ -43,6 +45,7 @@ import {
   deleteTeachPlaybook,
   fetchAgentIdentity,
   fetchAuthSession,
+  fetchBoxVaultStatus,
   fetchBrainStatus,
   fetchBugFixLessons,
   fetchChannelStatus,
@@ -56,6 +59,7 @@ import {
   fetchTasks,
   fetchWorkerStatus,
   getWorkOSLoginUrl,
+  hardStopTask,
   inspectProjectContext,
   logoutWorkOSSession,
   recallMemoryEntries,
@@ -72,6 +76,7 @@ import {
   triggerTaskRecovery,
   unpairChannelTarget,
   updateAgentIdentity,
+  updateBudgetCap,
   updateFirewallPolicy,
   updateMemoryEntry,
   updateScopedPermission,
@@ -117,6 +122,7 @@ export function InfiniteWorkspace() {
     useState<FirewallStatusSummary | null>(null);
   const [channelStatus, setChannelStatus] =
     useState<ChannelStatusSummary | null>(null);
+  const [boxStatus, setBoxStatus] = useState<BoxVaultStatus | null>(null);
   const lastEscPressRef = useRef<number>(0);
   const [authSession, setAuthSession] = useState<WorkOSAuthSession | null>(
     null
@@ -169,6 +175,7 @@ export function InfiniteWorkspace() {
           loadedIdentity,
           loadedFirewall,
           loadedChannels,
+          loadedBox,
         ] = await Promise.all([
           fetchTasks(),
           fetchProfile(),
@@ -184,6 +191,7 @@ export function InfiniteWorkspace() {
           fetchAgentIdentity().catch(() => null),
           fetchFirewallStatus().catch(() => null),
           fetchChannelStatus().catch(() => null),
+          fetchBoxVaultStatus().catch(() => null),
         ]);
         if (!active) return;
         if (loadedTasks.length > 0) {
@@ -204,6 +212,7 @@ export function InfiniteWorkspace() {
         if (loadedIdentity) setAgentIdentity(loadedIdentity);
         if (loadedFirewall) setFirewallStatus(loadedFirewall);
         if (loadedChannels) setChannelStatus(loadedChannels);
+        if (loadedBox) setBoxStatus(loadedBox);
         setApiConnected(true);
       } catch {
         // Stay cleanly on seeded Figma workspace state if API isn't running yet
@@ -1003,7 +1012,63 @@ export function InfiniteWorkspace() {
   });
 
   async function handleHardStop() {
+    if (apiConnected) {
+      try {
+        const updated = await hardStopTask(selectedTask.id);
+        setTasks((prev) =>
+          prev.map((t) => (t.id === updated.id ? updated : t))
+        );
+        showToast(
+          "100% Emergency Stop — spend frozen & verified 0 active workers."
+        );
+        return;
+      } catch {
+        // fallback to instant stop
+      }
+    }
     await handleInstantCommand("stop", "hard-stop");
+  }
+
+  async function handleArchiveProofBundle() {
+    if (!apiConnected) {
+      showToast("Start Control Plane API (pnpm dev:api) to archive Proof Bundles.");
+      return;
+    }
+    try {
+      const res = await archiveProofBundle(selectedTask.id);
+      setTasks((prev) =>
+        prev.map((t) => (t.id === res.task.id ? res.task : t))
+      );
+      setBoxStatus(res.boxStatus);
+      showToast(
+        `Archived immutable Proof Receipt (${res.receipt.artifacts?.length || 0} artifacts · ${res.receipt.bundleHash?.slice(0, 15) || "signed"}).`
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Failed to archive proof bundle."
+      );
+    }
+  }
+
+  async function handleUpdateBudgetCap(nextCapUsd: number) {
+    if (!apiConnected) return;
+    try {
+      const res = await updateBudgetCap(selectedTask.id, nextCapUsd);
+      setTasks((prev) =>
+        prev.map((t) => (t.id === res.task.id ? res.task : t))
+      );
+      showToast(
+        res.budget.hardCapTripped
+          ? `Hard budget cap ($${res.budget.budgetCapUsd.toFixed(2)}) reached — verified 0 active workers.`
+          : res.budget.warning80Active
+            ? `Budget cap updated to $${res.budget.budgetCapUsd.toFixed(2)} (80% warning active).`
+            : `Budget cap updated to $${res.budget.budgetCapUsd.toFixed(2)}.`
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Failed to update budget cap."
+      );
+    }
   }
 
   function handleVoicePrompt() {
@@ -1100,7 +1165,10 @@ export function InfiniteWorkspace() {
             task={selectedTask}
             memories={memories}
             memoryStatus={memoryStatus}
+            boxStatus={boxStatus}
             onHardStop={handleHardStop}
+            onArchiveProofBundle={handleArchiveProofBundle}
+            onUpdateBudgetCap={handleUpdateBudgetCap}
             onCreateMemory={handleCreateMemory}
             onUpdateMemory={handleUpdateMemory}
             onDeleteMemory={handleDeleteMemory}

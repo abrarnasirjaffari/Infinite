@@ -95,6 +95,13 @@ import {
   channelManager,
   verifySlackSignature,
 } from "./channels/channelManager.js";
+import {
+  archiveTaskProofReceipt,
+  getBoxVaultStatus,
+  readArchivedProofArtifact,
+  triggerVerifiedBudgetEmergencyStop,
+  updateTaskBudgetCap,
+} from "./box/boxProofVault.js";
 import type {
   AgentIdentityId,
   AgentTask,
@@ -2157,43 +2164,15 @@ async function handleFirewallApprovalDecision(
         ? "Approved for task & published — Proof Receipt saved in Box"
         : "Published & verified — Proof Receipt saved in Box";
     for (const item of task.checklist) item.status = "done";
-    task.proofReceipt = {
-      id: `rcpt_${task.id}`,
-      taskId: task.id,
-      boxUrl: `https://app.box.com/s/infinite-${task.id}-proof`,
-      verifiedAt: tsNow(),
-      totalSpentUsd: task.spentUsd,
-      budgetCapUsd: task.budgetCapUsd,
-      checkpointsSaved: task.checkpoints.length,
-      items: [
-        {
-          label: "Deliverable build & responsive pages",
-          result: "Verified",
-          passed: true,
-        },
-        {
-          label: "Quality Gate auto-fix & visual diff",
-          result: "Passed",
-          passed: true,
-        },
-        {
-          label: "Automated Playwright checks",
-          result: "14 / 14 passed",
-          passed: true,
-        },
-        {
-          label: "Approval Firewall sign-off",
-          result: `Approved (${finalized.approvalScope || "once"}) via ${via} · ${finalized.commandHash?.slice(0, 14) || "locked"}`,
-          passed: true,
-        },
-      ],
-    };
+
+    // Archive complete immutable Proof Bundle (deliverable, Blood Browser PNGs, test logs, scrubbed audit)
+    const archivedReceipt = await archiveTaskProofReceipt(task);
     task.logs.push({
       id: `l_${Date.now()}`,
       timestamp: tsNow(),
       actor: "Box Vault",
       level: "success",
-      message: `Published live (${finalized.commandHash}) & archived immutable Proof Receipt (${task.proofReceipt.id})`,
+      message: `Published live (${finalized.commandHash}) & archived immutable Proof Receipt (${archivedReceipt.id} · ${archivedReceipt.bundleHash} · ${archivedReceipt.artifacts?.length || 0} artifacts)`,
     });
   } else {
     task.status = "stopped";
@@ -2270,11 +2249,80 @@ app.post("/api/tasks/:id/stop", async (req, res) => {
     res.status(404).json({ error: "Task not found." });
     return;
   }
-  const result = await executeInstantCommand("stop", task, {
-    source: "hard-stop",
-  });
+  const emergency = await triggerVerifiedBudgetEmergencyStop(
+    task,
+    "Hard stop spending triggered"
+  );
   broadcast("task:update", task);
-  res.json({ task, result });
+  res.json({ task, emergency });
+});
+
+// === Box Proof Receipts Vault & Pause-Proof Budget Cap Endpoints ===
+
+app.get("/api/proof/status", async (_req, res) => {
+  const status = await getBoxVaultStatus();
+  res.json(status);
+});
+
+app.post("/api/proof/archive/:taskId", async (req, res) => {
+  const task = tasks.find((t) => t.id === req.params.taskId);
+  if (!task) {
+    res.status(404).json({ error: "Task not found." });
+    return;
+  }
+  const receipt = await archiveTaskProofReceipt(task, {
+    sourceSpriteTaskId:
+      typeof req.body?.sourceSpriteTaskId === "string"
+        ? req.body.sourceSpriteTaskId
+        : undefined,
+  });
+  const boxStatus = await getBoxVaultStatus();
+  broadcast("task:update", task);
+  res.status(201).json({ receipt, task, boxStatus });
+});
+
+app.get("/api/proof/artifact/:taskId/:filename", (req, res) => {
+  const found = readArchivedProofArtifact(
+    req.params.taskId,
+    req.params.filename
+  );
+  if (!found) {
+    res.status(404).json({ error: "Archived proof artifact not found." });
+    return;
+  }
+  res.setHeader("Content-Type", found.contentType);
+  res.setHeader("Cache-Control", "no-store");
+  res.send(found.buffer);
+});
+
+app.put("/api/budget/:taskId/cap", async (req, res) => {
+  const task = tasks.find((t) => t.id === req.params.taskId);
+  if (!task) {
+    res.status(404).json({ error: "Task not found." });
+    return;
+  }
+  const nextCap = Number(req.body?.budgetCapUsd);
+  if (!Number.isFinite(nextCap) || nextCap < 1) {
+    res.status(400).json({ error: "budgetCapUsd must be a positive number." });
+    return;
+  }
+  const budget = await updateTaskBudgetCap(task, nextCap);
+  broadcast("task:update", task);
+  res.json({ budget, task });
+});
+
+app.post("/api/budget/:taskId/emergency-stop", async (req, res) => {
+  const task = tasks.find((t) => t.id === req.params.taskId);
+  if (!task) {
+    res.status(404).json({ error: "Task not found." });
+    return;
+  }
+  const emergency = await triggerVerifiedBudgetEmergencyStop(
+    task,
+    String(req.body?.reason || "100% emergency budget stop")
+  );
+  broadcast("task:update", task);
+  res.json({ emergency, task });
 });
 
 // Hydrate any persisted 48h tasks from disk on startup & run NOCA safe crash recovery

@@ -21,6 +21,7 @@
     "browser:install": "tsx src/browser/verify-browser-cli.ts install",
     "browser:verify": "tsx src/browser/verify-browser-cli.ts verify",
     "channels:verify": "tsx src/channels/verify-channels-cli.ts",
+    "box:verify": "tsx src/box/verify-box-cli.ts",
     "doctor": "tsx src/speed/doctor-cli.ts"
   },
   "dependencies": {

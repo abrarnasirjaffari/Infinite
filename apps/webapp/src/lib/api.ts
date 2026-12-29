@@ -268,11 +268,18 @@ export async function inspectProjectContext(
 export async function createTask(
   instruction: string,
   budgetCapUsd: number,
-  projectContext?: TaskProjectInput
+  projectContext?: TaskProjectInput,
+  idempotencyKey?: string
 ): Promise<AgentTask> {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+  if (idempotencyKey) {
+    headers["Idempotency-Key"] = idempotencyKey;
+  }
   const res = await fetch(`${API_URL}/api/tasks`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers,
     credentials: "include",
     body: JSON.stringify({ instruction, budgetCapUsd, projectContext }),
   });
@@ -286,11 +293,18 @@ export async function createTask(
 
 export async function sendTaskChatMessage(
   taskId: string,
-  message: string
+  message: string,
+  idempotencyKey?: string
 ): Promise<AgentTask> {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+  if (idempotencyKey) {
+    headers["Idempotency-Key"] = idempotencyKey;
+  }
   const res = await fetch(`${API_URL}/api/tasks/${encodeURIComponent(taskId)}/message`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers,
     credentials: "include",
     body: JSON.stringify({ message }),
   });

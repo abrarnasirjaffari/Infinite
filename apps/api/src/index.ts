@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -142,6 +143,7 @@ app.use(
 );
 app.use(
   express.json({
+    limit: "256kb",
     verify: (req, _res, buf) => {
       (req as express.Request & { rawBody?: string }).rawBody =
         buf.toString("utf8");
@@ -150,6 +152,7 @@ app.use(
 );
 app.use(
   express.urlencoded({
+    limit: "256kb",
     extended: false,
     verify: (req, _res, buf) => {
       (req as express.Request & { rawBody?: string }).rawBody =
@@ -2170,12 +2173,67 @@ app.get("/api/tasks", (_req, res) => {
   res.json({ tasks });
 });
 
+const MAX_PROMPT_LENGTH = 4000;
+const MAX_RAW_PROMPT_LENGTH = 8000;
+const TASK_IDEMPOTENCY_TTL_MS = 60_000;
+const BURST_DEDUP_WINDOW_MS = 5_000;
+
+// Strips null bytes, C0/C1 control chars (keeping \n/\r/\t), BiDi spoofing controls
+// (LRE/RLE/PDF/LRO/RLO/LRI/RLI/FSI/PDI/ALM/LRM/RLM), and zero-width filler chars,
+// while preserving ZWJ (\u200D) inside valid compound emoji sequences.
 const INVISIBLE_CONTROL_RE =
-  /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF\u00AD\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
+  /[\u200B\u200C\u200E\u200F\u061C\u202A-\u202E\u2060-\u206F\uFEFF\u00AD\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g;
 
 function sanitizeInstructionInput(raw: unknown): string {
   if (typeof raw !== "string") return "";
-  return raw.replace(INVISIBLE_CONTROL_RE, "").trim();
+  const cleaned = raw
+    .replace(INVISIBLE_CONTROL_RE, "")
+    .replace(/\u200D{2,}/g, "\u200D")
+    .replace(/^\u200D+|\u200D+$/g, "")
+    .trim();
+  // Pure ZWJ-only strings still evaluate as empty
+  if (!cleaned.replace(/\u200D/g, "").trim()) return "";
+  return cleaned;
+}
+
+const taskIdempotencyCache = new Map<
+  string,
+  { taskId: string; createdAt: number }
+>();
+const recentTaskFingerprintCache = new Map<
+  string,
+  { taskId: string; createdAt: number }
+>();
+const messageIdempotencyCache = new Map<
+  string,
+  { taskId: string; createdAt: number }
+>();
+const recentMessageFingerprintCache = new Map<
+  string,
+  { taskId: string; createdAt: number }
+>();
+const inFlightMessageKeys = new Set<string>();
+
+function pruneTimedCache<T extends { createdAt: number }>(
+  cache: Map<string, T>,
+  ttlMs: number
+) {
+  const nowMs = Date.now();
+  for (const [k, v] of cache) {
+    if (nowMs - v.createdAt > ttlMs) cache.delete(k);
+  }
+}
+
+function getIdempotencyKey(req: express.Request): string | null {
+  const raw = req.header("idempotency-key");
+  if (!raw || typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 128) return null;
+  return trimmed;
+}
+
+function fingerprintSubmission(parts: string[]): string {
+  return crypto.createHash("sha256").update(parts.join("\u001f")).digest("hex");
 }
 
 app.post("/api/tasks", (req, res) => {
@@ -2183,10 +2241,27 @@ app.post("/api/tasks", (req, res) => {
     res.status(400).json({ error: "Instruction must be a non-empty string." });
     return;
   }
-  const instruction = sanitizeInstructionInput(req.body.instruction);
+  const rawInstruction = req.body.instruction;
+  if (rawInstruction.length > MAX_RAW_PROMPT_LENGTH) {
+    res.status(400).json({
+      error: `Instruction is too long (max ${MAX_PROMPT_LENGTH.toLocaleString()} characters).`,
+      maxLength: MAX_PROMPT_LENGTH,
+      receivedLength: rawInstruction.length,
+    });
+    return;
+  }
+  const instruction = sanitizeInstructionInput(rawInstruction);
   const budgetCapUsd = Number(req.body?.budgetCapUsd ?? 15);
   if (!instruction) {
     res.status(400).json({ error: "Please enter an instruction." });
+    return;
+  }
+  if (instruction.length > MAX_PROMPT_LENGTH) {
+    res.status(400).json({
+      error: `Instruction is too long (max ${MAX_PROMPT_LENGTH.toLocaleString()} characters).`,
+      maxLength: MAX_PROMPT_LENGTH,
+      receivedLength: instruction.length,
+    });
     return;
   }
 
@@ -2198,6 +2273,42 @@ app.post("/api/tasks", (req, res) => {
         ? "existing_local"
         : "new";
 
+  // Idempotency-Key & short-window burst deduplication to prevent double tasks & double Gemini spend
+  pruneTimedCache(taskIdempotencyCache, TASK_IDEMPOTENCY_TTL_MS);
+  pruneTimedCache(recentTaskFingerprintCache, BURST_DEDUP_WINDOW_MS);
+
+  const idempotencyKey = getIdempotencyKey(req);
+  if (idempotencyKey) {
+    const cached = taskIdempotencyCache.get(idempotencyKey);
+    const existing = cached ? tasks.find((t) => t.id === cached.taskId) : null;
+    if (existing) {
+      res.status(200).json({ task: existing, deduplicated: true });
+      return;
+    }
+  }
+
+  const taskFingerprint = fingerprintSubmission([
+    instruction,
+    String(Number.isFinite(budgetCapUsd) ? budgetCapUsd : 15),
+    initialProjectMode,
+    rawProj?.repoUrl || "",
+    rawProj?.localPath || "",
+  ]);
+  const recentDup = recentTaskFingerprintCache.get(taskFingerprint);
+  if (recentDup) {
+    const existing = tasks.find((t) => t.id === recentDup.taskId);
+    if (existing) {
+      if (idempotencyKey) {
+        taskIdempotencyCache.set(idempotencyKey, {
+          taskId: existing.id,
+          createdAt: Date.now(),
+        });
+      }
+      res.status(200).json({ task: existing, deduplicated: true });
+      return;
+    }
+  }
+
   const task = createNewTask(instruction, budgetCapUsd, {
     mode: initialProjectMode,
     repoUrl: rawProj?.repoUrl,
@@ -2205,6 +2316,18 @@ app.post("/api/tasks", (req, res) => {
     localPath: rawProj?.localPath,
     autoSnapshotRequired: initialProjectMode !== "new",
   });
+  const nowMs = Date.now();
+  recentTaskFingerprintCache.set(taskFingerprint, {
+    taskId: task.id,
+    createdAt: nowMs,
+  });
+  if (idempotencyKey) {
+    taskIdempotencyCache.set(idempotencyKey, {
+      taskId: task.id,
+      createdAt: nowMs,
+    });
+  }
+
   task.spriteName = spriteRuntime.spriteName;
   broadcast("task:created", task);
   void runGeminiPmBrainLoop(task, rawProj);
@@ -2221,128 +2344,176 @@ app.post("/api/tasks/:id/message", async (req, res) => {
     res.status(400).json({ error: "Message must be a non-empty string." });
     return;
   }
-  const cleanMessage = sanitizeInstructionInput(req.body.message);
+  const rawMessage = req.body.message;
+  if (rawMessage.length > MAX_RAW_PROMPT_LENGTH) {
+    res.status(400).json({
+      error: `Message is too long (max ${MAX_PROMPT_LENGTH.toLocaleString()} characters).`,
+      maxLength: MAX_PROMPT_LENGTH,
+      receivedLength: rawMessage.length,
+    });
+    return;
+  }
+  const cleanMessage = sanitizeInstructionInput(rawMessage);
   if (!cleanMessage) {
     res.status(400).json({ error: "Please enter a message." });
     return;
   }
+  if (cleanMessage.length > MAX_PROMPT_LENGTH) {
+    res.status(400).json({
+      error: `Message is too long (max ${MAX_PROMPT_LENGTH.toLocaleString()} characters).`,
+      maxLength: MAX_PROMPT_LENGTH,
+      receivedLength: cleanMessage.length,
+    });
+    return;
+  }
 
-  appendChatMessage(task, {
-    role: "user",
-    text: cleanMessage,
-    source: "chat",
-  });
-  broadcast("task:update", task);
+  pruneTimedCache(messageIdempotencyCache, TASK_IDEMPOTENCY_TTL_MS);
+  pruneTimedCache(recentMessageFingerprintCache, BURST_DEDUP_WINDOW_MS);
 
-  // Build crisp Muse-style Live Chat reply streaming token-by-token over WebSocket
-  const streamMessageId = `msg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-  broadcast("chat:stream_start", {
+  const idempotencyKey = getIdempotencyKey(req);
+  const msgFingerprint = fingerprintSubmission([task.id, cleanMessage]);
+  if (
+    (idempotencyKey && messageIdempotencyCache.has(`${task.id}:${idempotencyKey}`)) ||
+    recentMessageFingerprintCache.has(msgFingerprint) ||
+    inFlightMessageKeys.has(msgFingerprint)
+  ) {
+    res.status(200).json({ task, deduplicated: true });
+    return;
+  }
+
+  const nowMs = Date.now();
+  inFlightMessageKeys.add(msgFingerprint);
+  recentMessageFingerprintCache.set(msgFingerprint, {
     taskId: task.id,
-    messageId: streamMessageId,
-    text: "",
+    createdAt: nowMs,
   });
-
-  let replyText = "";
-  let replyOptions: NonNullable<AgentTask["chatMessages"]>[number]["options"];
-
-  const stripChoicesFromLiveText = (raw: string): string =>
-    raw
-      .replace(/(?:^|\n)\s*CHOICES:[\s\S]*$/i, "")
-      .trim()
-      .slice(0, 420);
+  if (idempotencyKey) {
+    messageIdempotencyCache.set(`${task.id}:${idempotencyKey}`, {
+      taskId: task.id,
+      createdAt: nowMs,
+    });
+  }
 
   try {
-    const recentHistory = (task.chatMessages || [])
-      .slice(-8)
-      .map((m) => `${m.role === "user" ? "User" : "Infinite"}: ${m.text}`)
-      .join("\n");
+    appendChatMessage(task, {
+      role: "user",
+      text: cleanMessage,
+      source: "chat",
+    });
+    broadcast("task:update", task);
 
-    const prompt = [
-      `TASK: ${task.title}`,
-      `STATUS: ${task.status} (${task.statusHeadline})`,
-      `BUDGET: $${task.spentUsd.toFixed(2)} / $${task.budgetCapUsd.toFixed(2)}`,
-      task.pendingApproval
-        ? `PENDING APPROVAL: ${task.pendingApproval.title} ($${task.pendingApproval.estimatedCostUsd.toFixed(2)})`
-        : "",
-      "",
-      "CONVERSATION:",
-      recentHistory,
-      "",
-      "Reply directly in plain Muse style: 1 to 3 short crisp sentences (under 45 words total), using **bold** for key facts. No JSON, no headings, no bullet lists.",
-      "Only if you are asking the user to pick between 2-3 clear options, add one final line in the exact format: CHOICES: Option A | Option B",
-    ]
-      .filter(Boolean)
-      .join("\n");
-
-    let rawStreamed = "";
-    const generated = await geminiClient.generate({
-      prompt,
-      systemInstruction:
-        "You are Infinite, a crisp, direct personal AI teammate. Reply like Muse: warm, direct, 1 to 3 short sentences max (under 45 words). Never write essays, headers, JSON, or bullet walls. Bold key facts with **...**.",
-      responseMimeType: "text/plain",
-      maxOutputTokens: 200,
-      temperature: 0.3,
-      disableThinking: true,
-      onChunk: (chunk) => {
-        rawStreamed += chunk;
-        const visible = stripChoicesFromLiveText(rawStreamed);
-        if (visible) {
-          broadcast("chat:stream_delta", {
-            taskId: task.id,
-            messageId: streamMessageId,
-            delta: chunk,
-            text: visible,
-          });
-        }
-      },
+    // Build crisp Muse-style Live Chat reply streaming token-by-token over WebSocket
+    const streamMessageId = `msg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    broadcast("chat:stream_start", {
+      taskId: task.id,
+      messageId: streamMessageId,
+      text: "",
     });
 
-    const fullOutput = (generated.text || rawStreamed).trim();
-    const choicesMatch = fullOutput.match(/(?:^|\n)\s*CHOICES:\s*(.+)$/i);
-    if (choicesMatch?.[1]) {
-      const cleanChoices = choicesMatch[1]
-        .split("|")
-        .map((c) => c.trim().replace(/^["'`]+|["'`]+$/g, ""))
-        .filter((c) => c.length > 0)
-        .slice(0, 3);
-      if (cleanChoices.length > 0) {
-        replyOptions = cleanChoices.map((label, idx) => ({
-          id: `opt_r_${Date.now()}_${idx}`,
-          label: label.slice(0, 80),
-          action: "reply" as const,
-          replyText: label.slice(0, 80),
-        }));
+    let replyText = "";
+    let replyOptions: NonNullable<AgentTask["chatMessages"]>[number]["options"];
+
+    const stripChoicesFromLiveText = (raw: string): string =>
+      raw
+        .replace(/(?:^|\n)\s*CHOICES:[\s\S]*$/i, "")
+        .trim()
+        .slice(0, 420);
+
+    try {
+      const recentHistory = (task.chatMessages || [])
+        .slice(-8)
+        .map((m) => `${m.role === "user" ? "User" : "Infinite"}: ${m.text}`)
+        .join("\n");
+
+      const prompt = [
+        `TASK: ${task.title}`,
+        `STATUS: ${task.status} (${task.statusHeadline})`,
+        `BUDGET: $${task.spentUsd.toFixed(2)} / $${task.budgetCapUsd.toFixed(2)}`,
+        task.pendingApproval
+          ? `PENDING APPROVAL: ${task.pendingApproval.title} ($${task.pendingApproval.estimatedCostUsd.toFixed(2)})`
+          : "",
+        "",
+        "CONVERSATION:",
+        recentHistory,
+        "",
+        "Reply directly in plain Muse style: 1 to 3 short crisp sentences (under 45 words total), using **bold** for key facts. No JSON, no headings, no bullet lists.",
+        "Only if you are asking the user to pick between 2-3 clear options, add one final line in the exact format: CHOICES: Option A | Option B",
+      ]
+        .filter(Boolean)
+        .join("\n");
+
+      let rawStreamed = "";
+      const generated = await geminiClient.generate({
+        prompt,
+        systemInstruction:
+          "You are Infinite, a crisp, direct personal AI teammate. Reply like Muse: warm, direct, 1 to 3 short sentences max (under 45 words). Never write essays, headers, JSON, or bullet walls. Bold key facts with **...**.",
+        responseMimeType: "text/plain",
+        maxOutputTokens: 200,
+        temperature: 0.3,
+        disableThinking: true,
+        onChunk: (chunk) => {
+          rawStreamed += chunk;
+          const visible = stripChoicesFromLiveText(rawStreamed);
+          if (visible) {
+            broadcast("chat:stream_delta", {
+              taskId: task.id,
+              messageId: streamMessageId,
+              delta: chunk,
+              text: visible,
+            });
+          }
+        },
+      });
+
+      const fullOutput = (generated.text || rawStreamed).trim();
+      const choicesMatch = fullOutput.match(/(?:^|\n)\s*CHOICES:\s*(.+)$/i);
+      if (choicesMatch?.[1]) {
+        const cleanChoices = choicesMatch[1]
+          .split("|")
+          .map((c) => c.trim().replace(/^["'`]+|["'`]+$/g, ""))
+          .filter((c) => c.length > 0)
+          .slice(0, 3);
+        if (cleanChoices.length > 0) {
+          replyOptions = cleanChoices.map((label, idx) => ({
+            id: `opt_r_${Date.now()}_${idx}`,
+            label: label.slice(0, 80),
+            action: "reply" as const,
+            replyText: label.slice(0, 80),
+          }));
+        }
       }
+
+      replyText = stripChoicesFromLiveText(fullOutput);
+    } catch {
+      // Concise deterministic fallback if Gemini is unreachable
+      replyText = task.pendingApproval
+        ? `Got it. **${task.pendingApproval.title}** is paused at Approval Firewall — approve or undo when ready.`
+        : `Noted. **${task.title}** is ${task.status.replace(/_/g, " ")} (**$${task.spentUsd.toFixed(2)}** / $${task.budgetCapUsd.toFixed(0)}).`;
     }
 
-    replyText = stripChoicesFromLiveText(fullOutput);
-  } catch {
-    // Concise deterministic fallback if Gemini is unreachable
-    replyText = task.pendingApproval
-      ? `Got it. **${task.pendingApproval.title}** is paused at Approval Firewall — approve or undo when ready.`
-      : `Noted. **${task.title}** is ${task.status.replace(/_/g, " ")} (**$${task.spentUsd.toFixed(2)}** / $${task.budgetCapUsd.toFixed(0)}).`;
-  }
+    if (!replyText) {
+      replyText = `Got it — noted on **${task.title}**.`;
+    }
 
-  if (!replyText) {
-    replyText = `Got it — noted on **${task.title}**.`;
+    appendChatMessage(task, {
+      id: streamMessageId,
+      role: "assistant",
+      text: replyText,
+      source: "chat",
+      options: replyOptions,
+    });
+    await persistTaskState(task, { mirrorToSprite: false }).catch(() => undefined);
+    broadcast("chat:stream_done", {
+      taskId: task.id,
+      messageId: streamMessageId,
+      text: replyText,
+      done: true,
+    });
+    broadcast("task:update", task);
+    res.json({ task });
+  } finally {
+    inFlightMessageKeys.delete(msgFingerprint);
   }
-
-  appendChatMessage(task, {
-    id: streamMessageId,
-    role: "assistant",
-    text: replyText,
-    source: "chat",
-    options: replyOptions,
-  });
-  await persistTaskState(task, { mirrorToSprite: false }).catch(() => undefined);
-  broadcast("chat:stream_done", {
-    taskId: task.id,
-    messageId: streamMessageId,
-    text: replyText,
-    done: true,
-  });
-  broadcast("task:update", task);
-  res.json({ task });
 });
 
 // === Approval Firewall Engine Endpoints ===
@@ -3064,6 +3235,35 @@ liveCallWss.on("connection", (ws, req) => {
     },
   });
 });
+
+app.use(
+  (
+    err: { type?: string; status?: number; message?: string },
+    _req: express.Request,
+    res: express.Response,
+    next: express.NextFunction
+  ) => {
+    if (!err) {
+      next();
+      return;
+    }
+    if (err.type === "entity.too.large" || err.status === 413) {
+      res.status(413).json({
+        error: "Request payload too large (max 256 KB).",
+      });
+      return;
+    }
+    if (err.type === "entity.parse.failed" || err.status === 400) {
+      res.status(400).json({
+        error: "Malformed JSON request body.",
+      });
+      return;
+    }
+    res.status(err.status && err.status >= 400 ? err.status : 500).json({
+      error: "Internal Control Plane error.",
+    });
+  }
+);
 
 const port = Number(process.env.PORT || 4000);
 server.listen(port, () => {

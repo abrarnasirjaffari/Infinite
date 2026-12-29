@@ -486,18 +486,31 @@ export function InfiniteWorkspace() {
     }
   }
 
+  const submitInFlightRef = useRef(false);
+
   async function handleStartGoal(
     instruction: string,
     budgetCap: number,
-    projectContext?: TaskProjectInput
+    projectContext?: TaskProjectInput,
+    idempotencyKey?: string
   ) {
     if (!apiConnected) {
       showToast("Control Plane API is offline — start `pnpm dev:api` first.");
       return;
     }
+    if (submitInFlightRef.current) return;
+    submitInFlightRef.current = true;
     setSubmitting(true);
     try {
-      const created = await createTask(instruction, budgetCap, projectContext);
+      const key =
+        idempotencyKey ||
+        `goal_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+      const created = await createTask(
+        instruction,
+        budgetCap,
+        projectContext,
+        key
+      );
       setTasks((prev) => {
         const exists = prev.some((t) => t.id === created.id);
         return exists ? prev : [created, ...prev];
@@ -515,18 +528,28 @@ export function InfiniteWorkspace() {
           : "Failed to start goal — check Control Plane API."
       );
     } finally {
+      submitInFlightRef.current = false;
       setSubmitting(false);
     }
   }
 
-  async function handleSendChatMessage(taskId: string, message: string) {
+  async function handleSendChatMessage(
+    taskId: string,
+    message: string,
+    idempotencyKey?: string
+  ) {
     if (!apiConnected) {
       showToast("Control Plane API is offline — start `pnpm dev:api` first.");
       return;
     }
+    if (submitInFlightRef.current) return;
+    submitInFlightRef.current = true;
     setSubmitting(true);
     try {
-      const updated = await sendTaskChatMessage(taskId, message);
+      const key =
+        idempotencyKey ||
+        `msg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+      const updated = await sendTaskChatMessage(taskId, message, key);
       setTasks((prev) =>
         prev.map((t) => (t.id === updated.id ? updated : t))
       );
@@ -535,6 +558,7 @@ export function InfiniteWorkspace() {
         err instanceof Error ? err.message : "Failed to send message."
       );
     } finally {
+      submitInFlightRef.current = false;
       setSubmitting(false);
     }
   }

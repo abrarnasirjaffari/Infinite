@@ -49,9 +49,14 @@ interface ChatViewProps {
   onStartGoal: (
     instruction: string,
     budgetCap: number,
-    projectContext?: TaskProjectInput
+    projectContext?: TaskProjectInput,
+    idempotencyKey?: string
   ) => Promise<void>;
-  onSendMessage: (taskId: string, message: string) => Promise<void>;
+  onSendMessage: (
+    taskId: string,
+    message: string,
+    idempotencyKey?: string
+  ) => Promise<void>;
   onInspectProject: (input: TaskProjectInput) => Promise<ProjectContext | null>;
   onDecideApproval: (
     decision: "approve" | "reject",
@@ -72,11 +77,185 @@ interface ChatViewProps {
   streamingMessage?: ChatStreamDeltaEvent | null;
 }
 
+const MAX_PROMPT_LENGTH = 4000;
+
+// Strips null bytes, C0/C1 control chars, BiDi override/isolate spoofing controls,
+// and zero-width filler chars while preserving ZWJ (\u200D) inside compound emoji.
 const INVISIBLE_PROMPT_CHARS_RE =
-  /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF\u00AD\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
+  /[\u200B\u200C\u200E\u200F\u061C\u202A-\u202E\u2060-\u206F\uFEFF\u00AD\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g;
+
+function sanitizeComposerInput(raw: string): {
+  value: string;
+  strippedControl: boolean;
+  truncated: boolean;
+} {
+  // Fast pre-slice before regex so a 50KB-5MB paste never blocks the UI thread
+  const rawTooLong = raw.length > MAX_PROMPT_LENGTH;
+  const preWindow = raw.length > MAX_PROMPT_LENGTH * 3
+    ? raw.slice(0, MAX_PROMPT_LENGTH * 3)
+    : raw;
+  const withoutControls = preWindow
+    .replace(INVISIBLE_PROMPT_CHARS_RE, "")
+    .replace(/\u200D{2,}/g, "\u200D");
+  const strippedControl = withoutControls.length !== preWindow.length;
+  const truncated = rawTooLong || withoutControls.length > MAX_PROMPT_LENGTH;
+  // Avoid splitting a UTF-16 surrogate pair (e.g. emoji) at the boundary
+  let value =
+    withoutControls.length > MAX_PROMPT_LENGTH
+      ? withoutControls.slice(0, MAX_PROMPT_LENGTH)
+      : withoutControls;
+  if (value.length > 0) {
+    const lastCode = value.charCodeAt(value.length - 1);
+    if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+      value = value.slice(0, -1);
+    }
+  }
+  return { value, strippedControl, truncated };
+}
 
 function cleanPromptText(raw: string): string {
-  return raw.replace(INVISIBLE_PROMPT_CHARS_RE, "").trim();
+  const cleaned = sanitizeComposerInput(raw)
+    .value.replace(/^\u200D+|\u200D+$/g, "")
+    .trim();
+  if (!cleaned.replace(/\u200D/g, "").trim()) return "";
+  return cleaned;
+}
+
+interface AgentStatusMeta {
+  label:
+    | "Idle"
+    | "Planning"
+    | "Working"
+    | "Fixing"
+    | "Approval"
+    | "Paused"
+    | "Stopped"
+    | "Done"
+    | "Live Call";
+  detail: string;
+  dotClass: string;
+  pillClass: string;
+  textClass: string;
+  pulse?: boolean;
+}
+
+function getAgentStatusMeta(
+  task: AgentTask | null,
+  allTasks: AgentTask[],
+  liveCallActive: boolean
+): AgentStatusMeta {
+  if (liveCallActive) {
+    return {
+      label: "Live Call",
+      detail: "Voice session active",
+      dotClass: "bg-[var(--accent-green)]",
+      pillClass: "bg-[var(--accent-green)]/12 text-[var(--accent-green)]",
+      textClass: "text-[var(--accent-green)]",
+      pulse: true,
+    };
+  }
+
+  // If no chat is open, surface any actively running background task; otherwise Idle
+  const effectiveTask =
+    task ||
+    allTasks.find(
+      (t) =>
+        !t.paused &&
+        (t.status === "working" ||
+          t.status === "planning" ||
+          t.status === "quality_fixing" ||
+          t.status === "awaiting_approval")
+    ) ||
+    null;
+
+  if (!effectiveTask) {
+    return {
+      label: "Idle",
+      detail: "Ready for a new goal",
+      dotClass: "bg-[var(--ink-secondary)]/55",
+      pillClass: "bg-[var(--bg-subtle)] text-[var(--ink-secondary)]",
+      textClass: "text-[var(--ink-secondary)]",
+    };
+  }
+
+  if (effectiveTask.status === "stopped") {
+    return {
+      label: "Stopped",
+      detail: "Workers halted · spend frozen",
+      dotClass: "bg-[var(--accent-red)]",
+      pillClass: "bg-[var(--bg-danger-soft)] text-[var(--accent-red)]",
+      textClass: "text-[var(--accent-red)]",
+    };
+  }
+
+  if (effectiveTask.paused) {
+    return {
+      label: "Paused",
+      detail: "Checkpoint saved · ready to resume",
+      dotClass: "bg-amber-500",
+      pillClass: "bg-amber-500/15 text-amber-600 dark:text-amber-400",
+      textClass: "text-amber-600 dark:text-amber-400",
+    };
+  }
+
+  if (effectiveTask.status === "awaiting_approval") {
+    return {
+      label: "Approval",
+      detail: "Waiting for your sign-off",
+      dotClass: "bg-amber-500",
+      pillClass: "bg-amber-500/15 text-amber-600 dark:text-amber-400",
+      textClass: "text-amber-600 dark:text-amber-400",
+      pulse: true,
+    };
+  }
+
+  if (effectiveTask.status === "planning") {
+    return {
+      label: "Planning",
+      detail: "Streaming plan & roles...",
+      dotClass: "bg-[var(--accent-blue)]",
+      pillClass: "bg-[var(--accent-blue)]/12 text-[var(--accent-blue)]",
+      textClass: "text-[var(--accent-blue)]",
+      pulse: true,
+    };
+  }
+
+  if (effectiveTask.status === "quality_fixing") {
+    return {
+      label: "Fixing",
+      detail: "Quality Gate fixing defects...",
+      dotClass: "bg-amber-500",
+      pillClass: "bg-amber-500/15 text-amber-600 dark:text-amber-400",
+      textClass: "text-amber-600 dark:text-amber-400",
+      pulse: true,
+    };
+  }
+
+  if (effectiveTask.status === "completed") {
+    return {
+      label: "Done",
+      detail: "Completed · Proof saved",
+      dotClass: "bg-[var(--accent-green)]",
+      pillClass: "bg-[var(--accent-green)]/12 text-[var(--accent-green)]",
+      textClass: "text-[var(--accent-green)]",
+    };
+  }
+
+  return {
+    label: "Working",
+    detail: `Running on ${effectiveTask.spriteName || "Sprite"}...`,
+    dotClass: "bg-[var(--accent-blue)]",
+    pillClass: "bg-[var(--accent-blue)]/12 text-[var(--accent-blue)]",
+    textClass: "text-[var(--accent-blue)]",
+    pulse: true,
+  };
+}
+
+function makeSubmitIdempotencyKey(prefix: string): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `${prefix}_${crypto.randomUUID()}`;
+  }
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
 function isSafeHttpUrl(url: string | undefined): url is string {
@@ -146,6 +325,7 @@ export function ChatView({
   const [showDetails, setShowDetails] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [prompt, setPrompt] = useState("");
+  const [promptNotice, setPromptNotice] = useState<string | null>(null);
   const [budgetCap, setBudgetCap] = useState<number>(
     selectedTask?.budgetCapUsd || 15
   );
@@ -156,6 +336,8 @@ export function ChatView({
     useState<ProjectContext | null>(null);
   const [inspecting, setInspecting] = useState(false);
   const threadEndRef = useRef<HTMLDivElement | null>(null);
+  const submitLockRef = useRef(false);
+  const lastSubmitAtRef = useRef(0);
 
   const threadMessages = useMemo<ChatMessage[]>(() => {
     if (!selectedTask) return [];
@@ -252,11 +434,17 @@ export function ChatView({
       subtitle:
         t.status === "completed"
           ? `Done · $${t.spentUsd.toFixed(2)}`
-          : t.status === "awaiting_approval"
-            ? `Needs approval · $${t.spentUsd.toFixed(2)}`
-            : t.status === "stopped"
-              ? `Stopped · $${t.spentUsd.toFixed(2)}`
-              : `Working · $${t.spentUsd.toFixed(2)}`,
+          : t.status === "stopped"
+            ? `Stopped · $${t.spentUsd.toFixed(2)}`
+            : t.paused
+              ? `Paused · $${t.spentUsd.toFixed(2)}`
+              : t.status === "awaiting_approval"
+                ? `Approval · $${t.spentUsd.toFixed(2)}`
+                : t.status === "planning"
+                  ? `Planning · $${t.spentUsd.toFixed(2)}`
+                  : t.status === "quality_fixing"
+                    ? `Fixing · $${t.spentUsd.toFixed(2)}`
+                    : `Working · $${t.spentUsd.toFixed(2)}`,
       time: t.createdAt,
       taskId: t.id,
     }));
@@ -270,59 +458,100 @@ export function ChatView({
     );
   }, [tasks, searchQuery]);
 
+  function applyComposerText(raw: string) {
+    const { value, strippedControl, truncated } = sanitizeComposerInput(raw);
+    setPrompt(value);
+    if (truncated && strippedControl) {
+      setPromptNotice(
+        `Trimmed to ${MAX_PROMPT_LENGTH.toLocaleString()} characters and removed hidden/control characters.`
+      );
+    } else if (truncated) {
+      setPromptNotice(
+        `Trimmed to the ${MAX_PROMPT_LENGTH.toLocaleString()}-character limit.`
+      );
+    } else if (strippedControl && raw.length > 0 && value.length === 0) {
+      setPromptNotice("Removed invisible/control characters — enter a message to send.");
+    } else if (promptNotice) {
+      setPromptNotice(null);
+    }
+  }
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    const nowMs = Date.now();
+    // Synchronous ref lock + brief cooldown prevents 10x Enter/Send spam before React re-renders
+    if (submitLockRef.current || submitting || nowMs - lastSubmitAtRef.current < 350) {
+      return;
+    }
+
     const text = cleanPromptText(prompt);
-    if (!text || submitting) {
-      if (!text && prompt.length > 0) setPrompt("");
+    if (!text) {
+      if (prompt.length > 0) setPrompt("");
       return;
     }
 
-    // Freefall-style instant zero-AI commands ($0.00 cost)
-    const cmdLower = text.toLowerCase();
-    const instantMap: Record<string, InstantCommandAction> = {
-      stop: "stop",
-      "/stop": "stop",
-      abort: "stop",
-      pause: "pause",
-      "/pause": "pause",
-      resume: "resume",
-      "/resume": "resume",
-      undo: "undo",
-      "/undo": "undo",
-      rollback: "undo",
-      "/approve": "approve",
-    };
-    if (instantMap[cmdLower]) {
+    submitLockRef.current = true;
+    lastSubmitAtRef.current = nowMs;
+    setPromptNotice(null);
+
+    try {
+      // Freefall-style instant zero-AI commands ($0.00 cost)
+      const cmdLower = text.toLowerCase();
+      const instantMap: Record<string, InstantCommandAction> = {
+        stop: "stop",
+        "/stop": "stop",
+        abort: "stop",
+        pause: "pause",
+        "/pause": "pause",
+        resume: "resume",
+        "/resume": "resume",
+        undo: "undo",
+        "/undo": "undo",
+        rollback: "undo",
+        "/approve": "approve",
+      };
+      if (instantMap[cmdLower]) {
+        setPrompt("");
+        await onInstantCommand(instantMap[cmdLower], "chat-command");
+        return;
+      }
+
       setPrompt("");
-      await onInstantCommand(instantMap[cmdLower], "chat-command");
-      return;
-    }
 
-    setPrompt("");
+      // Multi-turn reply inside the open conversation, or start a new goal if none selected
+      if (selectedTask) {
+        await onSendMessage(
+          selectedTask.id,
+          text,
+          makeSubmitIdempotencyKey("msg")
+        );
+        return;
+      }
 
-    // Multi-turn reply inside the open conversation, or start a new goal if none selected
-    if (selectedTask) {
-      await onSendMessage(selectedTask.id, text);
-      return;
-    }
-
-    const projectContext: TaskProjectInput =
-      projectMode === "existing_github"
-        ? {
-            mode: "existing_github",
-            repoUrl:
-              repoOrPath.trim() ||
-              "https://github.com/abrarnasirjaffari/Infinite",
-          }
-        : projectMode === "existing_local"
+      const projectContext: TaskProjectInput =
+        projectMode === "existing_github"
           ? {
-              mode: "existing_local",
-              localPath: repoOrPath.trim() || "F:\\HackMas",
+              mode: "existing_github",
+              repoUrl:
+                repoOrPath.trim() ||
+                "https://github.com/abrarnasirjaffari/Infinite",
             }
-          : { mode: "new" };
+          : projectMode === "existing_local"
+            ? {
+                mode: "existing_local",
+                localPath: repoOrPath.trim() || "F:\\HackMas",
+              }
+            : { mode: "new" };
 
-    await onStartGoal(text, budgetCap, projectContext);
+      await onStartGoal(
+        text,
+        budgetCap,
+        projectContext,
+        makeSubmitIdempotencyKey("goal")
+      );
+    } finally {
+      submitLockRef.current = false;
+    }
   }
 
   async function handleOptionClick(opt: ChatMessageOption) {
@@ -384,6 +613,10 @@ export function ChatView({
 
   const latestQaScore = selectedTask?.qualityReports?.[0]?.finalScore;
   const roleCount = selectedTask?.plan?.activeRoles.length ?? 0;
+  const agentStatus = useMemo(
+    () => getAgentStatusMeta(selectedTask, tasks, liveCallActive),
+    [selectedTask, tasks, liveCallActive]
+  );
 
   return (
     <div className="flex h-full min-w-0 flex-1 overflow-hidden">
@@ -427,6 +660,7 @@ export function ChatView({
         <button
           type="button"
           onClick={() => onSelectTask(tasks[0]?.id ?? null)}
+          data-agent-status={agentStatus.label.toLowerCase()}
           className="flex w-full cursor-pointer items-center gap-[11px] rounded-[14px] border border-[var(--border-subtle)] bg-[var(--bg-card)] p-[10px] text-left transition-colors hover:border-[var(--accent-blue)]/40"
         >
           <AppLogoOrb size={38} />
@@ -436,20 +670,17 @@ export function ChatView({
                 Infinite
               </span>
               <span
-                className="size-[8px] shrink-0 rounded-full bg-[var(--accent-blue)]"
-                aria-hidden="true"
-              />
+                className={`inline-flex shrink-0 items-center gap-[5px] rounded-full px-[7px] py-[2px] text-[10.5px] font-semibold ${agentStatus.pillClass}`}
+              >
+                <span
+                  className={`size-[6px] shrink-0 rounded-full ${agentStatus.dotClass} ${agentStatus.pulse ? "animate-pulse" : ""}`}
+                  aria-hidden="true"
+                />
+                {agentStatus.label}
+              </span>
             </div>
-            <div className="truncate text-[12px] font-medium text-[var(--accent-blue)]">
-              {!selectedTask
-                ? "Ready for your first goal"
-                : selectedTask.status === "completed"
-                  ? "Done · Proof saved"
-                  : selectedTask.status === "stopped"
-                    ? "Stopped"
-                    : selectedTask.status === "awaiting_approval"
-                      ? "Waiting for approval"
-                      : "Working..."}
+            <div className={`mt-[2px] truncate text-[12px] font-medium ${agentStatus.textClass}`}>
+              {agentStatus.detail}
             </div>
           </div>
         </button>
@@ -482,9 +713,11 @@ export function ChatView({
                       : "hover:bg-[var(--bg-active-row)]/50"
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center justify-between gap-2">
                     <span
-                      className={`truncate text-[13.5px] text-[var(--ink-primary)] ${
+                      dir="auto"
+                      style={{ unicodeBidi: "plaintext" }}
+                      className={`min-w-0 truncate text-[13.5px] text-[var(--ink-primary)] ${
                         isSelected ? "font-semibold" : "font-medium"
                       }`}
                     >
@@ -516,11 +749,11 @@ export function ChatView({
               </div>
               <div className="mt-[2px] flex items-center gap-[6px]">
                 <span
-                  className="size-[7px] shrink-0 rounded-full bg-[var(--accent-blue)]"
+                  className={`size-[7px] shrink-0 rounded-full ${agentStatus.dotClass} ${agentStatus.pulse ? "animate-pulse" : ""}`}
                   aria-hidden="true"
                 />
                 <span className="truncate text-[12px] text-[var(--ink-secondary)]">
-                  {selectedTask?.statusHeadline || "Ready"}
+                  {selectedTask?.statusHeadline || `${agentStatus.label} · ${agentStatus.detail}`}
                 </span>
               </div>
             </div>
@@ -607,15 +840,21 @@ export function ChatView({
 
                 if (isUser) {
                   return (
-                    <div key={msg.id} className="flex justify-end">
-                      <div className="max-w-[78%] break-words rounded-[20px] rounded-br-[6px] bg-[var(--bg-user-bubble)] px-[16px] py-[10px] text-[14.5px] leading-[1.45] text-[var(--ink-bubble-user)] sm:max-w-[520px]">
+                    <div key={msg.id} className="flex min-w-0 justify-end">
+                      <div className="min-w-0 max-w-[78%] break-words [overflow-wrap:anywhere] rounded-[20px] rounded-br-[6px] bg-[var(--bg-user-bubble)] px-[16px] py-[10px] text-[14.5px] leading-[1.45] text-[var(--ink-bubble-user)] sm:max-w-[520px]">
                         {msg.source === "live_call" && (
                           <span className="mb-1 inline-flex items-center gap-1 rounded-full bg-white/15 px-1.5 py-0.5 text-[10px] font-medium">
                             <Phone className="size-2.5" />
                             Live Call
                           </span>
                         )}
-                        <div>{msg.text}</div>
+                        <div
+                          dir="auto"
+                          style={{ unicodeBidi: "plaintext" }}
+                          className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+                        >
+                          {msg.text}
+                        </div>
                       </div>
                     </div>
                   );
@@ -624,10 +863,14 @@ export function ChatView({
                 return (
                   <div
                     key={msg.id}
-                    className="group flex flex-col items-start gap-[8px]"
+                    className="group flex min-w-0 flex-col items-start gap-[8px]"
                   >
-                    <div className="flex max-w-[88%] items-end gap-[8px] sm:max-w-[580px]">
-                      <div className="w-full break-words rounded-[20px] rounded-bl-[6px] bg-[var(--bg-agent-bubble)] px-[16px] py-[12px] text-[14.5px] leading-[1.52] text-[var(--ink-bubble-agent)]">
+                    <div className="flex min-w-0 max-w-[88%] items-end gap-[8px] sm:max-w-[580px]">
+                      <div
+                        dir="auto"
+                        style={{ unicodeBidi: "plaintext" }}
+                        className="min-w-0 w-full break-words [overflow-wrap:anywhere] rounded-[20px] rounded-bl-[6px] bg-[var(--bg-agent-bubble)] px-[16px] py-[12px] text-[14.5px] leading-[1.52] text-[var(--ink-bubble-agent)]"
+                      >
                         {msg.source === "live_call" && (
                           <div className="mb-1 inline-flex items-center gap-1 rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent-green)]">
                             <Phone className="size-2.5" />
@@ -927,6 +1170,22 @@ export function ChatView({
             </>
           )}
 
+          {(promptNotice || prompt.length >= 3200) && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="mb-[6px] flex items-center justify-between gap-2 px-[12px] text-[11.5px] text-[var(--ink-secondary)]"
+            >
+              <span className="truncate text-amber-600 dark:text-amber-400">
+                {promptNotice || "Approaching prompt length limit."}
+              </span>
+              <span className="shrink-0 tabular-nums">
+                {prompt.length.toLocaleString()} /{" "}
+                {MAX_PROMPT_LENGTH.toLocaleString()}
+              </span>
+            </div>
+          )}
+
           <div className="flex h-[56px] items-center justify-between gap-3 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-[12px]">
             <div className="flex min-w-0 flex-1 items-center gap-[12px]">
               <button
@@ -934,6 +1193,7 @@ export function ChatView({
                 onClick={() => {
                   onSelectTask(null);
                   setPrompt("");
+                  setPromptNotice(null);
                   setShowDetails(false);
                   document.getElementById("infinite-composer-input")?.focus();
                 }}
@@ -946,8 +1206,37 @@ export function ChatView({
               <input
                 id="infinite-composer-input"
                 type="text"
+                dir="auto"
+                maxLength={MAX_PROMPT_LENGTH}
                 value={prompt}
-                onChange={(e) => setPrompt(e.target.value)}
+                onChange={(e) => applyComposerText(e.target.value)}
+                onPaste={(e) => {
+                  const pasted = e.clipboardData?.getData("text");
+                  if (!pasted) return;
+                  if (
+                    pasted.length + prompt.length > MAX_PROMPT_LENGTH ||
+                    INVISIBLE_PROMPT_CHARS_RE.test(pasted)
+                  ) {
+                    e.preventDefault();
+                    INVISIBLE_PROMPT_CHARS_RE.lastIndex = 0;
+                    const input = e.currentTarget;
+                    const start = input.selectionStart ?? prompt.length;
+                    const end = input.selectionEnd ?? prompt.length;
+                    const nextRaw =
+                      prompt.slice(0, start) + pasted + prompt.slice(end);
+                    applyComposerText(nextRaw);
+                  } else {
+                    INVISIBLE_PROMPT_CHARS_RE.lastIndex = 0;
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (
+                    e.key === "Enter" &&
+                    (e.repeat || submitLockRef.current || submitting)
+                  ) {
+                    e.preventDefault();
+                  }
+                }}
                 placeholder={
                   selectedTask
                     ? "Reply to Infinite..."

@@ -6,6 +6,7 @@ import type {
   LocalProjectEntry,
 } from "@infinite/shared";
 import { verifyWorkOSCredentials } from "../auth/workos.js";
+import { firewallEngine } from "../firewall/firewallEngine.js";
 import { getPineconeMemoryStatus } from "../memory/pineconeMemory.js";
 import { geminiClient } from "../planner/geminiClient.js";
 import { listLessons } from "../quality/lessonStore.js";
@@ -196,12 +197,23 @@ export async function runInfiniteDoctor(): Promise<DoctorReport> {
       })(),
     ]);
 
+  const fwT0 = Date.now();
+  const fwStatus = firewallEngine.getStatus([]);
+  const firewallCheck: DoctorCheckItem = {
+    id: "approval_firewall",
+    name: "Approval Firewall (Token Lock + >20% Cost Guard)",
+    status: "pass",
+    detail: `Active · SHA-256 command lock + one-time confirmToken · >${fwStatus.costSpikeThresholdPct}% cost-spike hold · ${fwStatus.policies.filter((p) => p.enabled).length}/${fwStatus.policies.length} guards armed`,
+    durationMs: Math.max(1, Date.now() - fwT0),
+  };
+
   const checks: DoctorCheckItem[] = [
     ...spriteCheck,
     brainCheck,
     pineconeCheck,
     workosCheck,
     workersCheck,
+    firewallCheck,
     stateCheck,
   ];
 

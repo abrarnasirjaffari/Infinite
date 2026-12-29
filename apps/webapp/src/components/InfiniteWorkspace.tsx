@@ -6,10 +6,12 @@ import type {
   AgentProfile,
   AgentTask,
   ApprovalRequest,
+  ApprovalScope,
   BrainStatusInfo,
   BugFixLesson,
   DedicatedAgentIdentity,
   DoctorReport,
+  FirewallStatusSummary,
   InstantCommandAction,
   LocalProjectEntry,
   MemoryCategory,
@@ -17,6 +19,7 @@ import type {
   PermissionMode,
   PineconeMemoryStatus,
   ProjectContext,
+  RiskyActionType,
   SpeedClockSummary,
   SpriteCheckpointTestResult,
   SpriteStatusInfo,
@@ -39,6 +42,7 @@ import {
   fetchBrainStatus,
   fetchBugFixLessons,
   fetchDoctorReport,
+  fetchFirewallStatus,
   fetchMemories,
   fetchMemoryStatus,
   fetchProfile,
@@ -52,6 +56,7 @@ import {
   recallMemoryEntries,
   restoreCheckpoint,
   revokeAgentIdentity,
+  revokeFirewallGrant,
   saveMilestoneCheckpointState,
   saveTeachPlaybook,
   sendInstantCommand,
@@ -59,6 +64,7 @@ import {
   testSpriteCheckpointRestore,
   triggerTaskRecovery,
   updateAgentIdentity,
+  updateFirewallPolicy,
   updateMemoryEntry,
   updateScopedPermission,
   type TaskProjectInput,
@@ -99,6 +105,8 @@ export function InfiniteWorkspace() {
     null
   );
   const [doctorReport, setDoctorReport] = useState<DoctorReport | null>(null);
+  const [firewallStatus, setFirewallStatus] =
+    useState<FirewallStatusSummary | null>(null);
   const lastEscPressRef = useRef<number>(0);
   const [authSession, setAuthSession] = useState<WorkOSAuthSession | null>(
     null
@@ -149,6 +157,7 @@ export function InfiniteWorkspace() {
           loadedSpeed,
           loadedAuth,
           loadedIdentity,
+          loadedFirewall,
         ] = await Promise.all([
           fetchTasks(),
           fetchProfile(),
@@ -162,6 +171,7 @@ export function InfiniteWorkspace() {
           fetchSpeedMetrics().catch(() => null),
           fetchAuthSession().catch(() => null),
           fetchAgentIdentity().catch(() => null),
+          fetchFirewallStatus().catch(() => null),
         ]);
         if (!active) return;
         if (loadedTasks.length > 0) {
@@ -180,6 +190,7 @@ export function InfiniteWorkspace() {
         if (loadedSpeed) setSpeedClocks(loadedSpeed);
         if (loadedAuth) setAuthSession(loadedAuth);
         if (loadedIdentity) setAgentIdentity(loadedIdentity);
+        if (loadedFirewall) setFirewallStatus(loadedFirewall);
         setApiConnected(true);
       } catch {
         // Stay cleanly on seeded Figma workspace state if API isn't running yet
@@ -219,6 +230,8 @@ export function InfiniteWorkspace() {
             setLessons(msg.payload);
           } else if (msg.event === "memory:update") {
             setMemories(msg.payload);
+          } else if (msg.event === "firewall:update") {
+            setFirewallStatus(msg.payload);
           } else if (msg.event === "worker:run") {
             setWorkerStatus((prev) =>
               prev
@@ -327,33 +340,54 @@ export function InfiniteWorkspace() {
 
   async function handleDecideApproval(
     decision: "approve" | "reject",
-    via: "web" | "voice" = "web"
+    via: "web" | "voice" = "web",
+    scope: ApprovalScope = "once"
   ) {
     if (!selectedTask.pendingApproval) return;
+    const pending = selectedTask.pendingApproval;
 
     if (apiConnected) {
       try {
-        const updated = await decideApproval(selectedTask.id, decision, via);
+        const { task: updated, firewall } = await decideApproval(
+          selectedTask.id,
+          decision,
+          via,
+          {
+            scope,
+            confirmToken: pending.confirmToken,
+            commandHash: pending.commandHash,
+            commandPreview: pending.commandPreview,
+          }
+        );
         setTasks((prev) =>
           prev.map((t) => (t.id === updated.id ? updated : t))
         );
+        if (firewall) setFirewallStatus(firewall);
         showToast(
           decision === "approve"
             ? via === "voice"
-              ? "Voice approved — published live and saved Proof Receipt in Box."
-              : "Approved — published live and saved Proof Receipt in Box."
-            : "Rejected — Fly.io Sprite restored to Snapshot #14."
+              ? `Voice approved (${scope === "for_task" ? "for task" : "once"}) — published live and saved Proof Receipt in Box.`
+              : scope === "for_task"
+                ? "Approved for task — one-time token consumed & grant saved."
+                : "Approved once — one-time token consumed & Proof Receipt saved in Box."
+            : `Rejected — Fly.io Sprite restored to ${pending.snapshotId}.`
         );
         return;
-      } catch {
-        // fallback locally
+      } catch (err) {
+        showToast(
+          err instanceof Error
+            ? err.message
+            : "Approval Firewall rejected request."
+        );
+        return;
       }
     }
 
-    const pending = selectedTask.pendingApproval;
     const finalized: ApprovalRequest = {
       ...pending,
       status: decision === "approve" ? "approved" : "rejected",
+      approvalScope: decision === "approve" ? scope : undefined,
+      tokenConsumed: true,
       decidedBy: "Abrar",
       decidedVia: via,
       decidedAt: "Just now",
@@ -371,7 +405,7 @@ export function InfiniteWorkspace() {
       statusHeadline:
         decision === "approve"
           ? "Published & verified — Proof Receipt saved in Box"
-          : "Rolled back cleanly to Snapshot #14",
+          : `Rolled back cleanly to ${pending.snapshotId}`,
       checklist:
         decision === "approve"
           ? selectedTask.checklist.map((item) => ({
@@ -386,9 +420,53 @@ export function InfiniteWorkspace() {
     );
     showToast(
       decision === "approve"
-        ? "Approved — published live and archived Proof Receipt in Box."
-        : "Undone — Fly.io Sprite restored cleanly to Snapshot #14."
+        ? `Approved (${scope === "for_task" ? "for task" : "once"}) — published live and archived Proof Receipt in Box.`
+        : `Undone — Fly.io Sprite restored cleanly to ${pending.snapshotId}.`
     );
+  }
+
+  async function handleToggleFirewallPolicy(
+    type: RiskyActionType,
+    enabled: boolean
+  ) {
+    if (!apiConnected) {
+      setFirewallStatus((prev) =>
+        prev
+          ? {
+              ...prev,
+              policies: prev.policies.map((p) =>
+                p.type === type ? { ...p, enabled } : p
+              ),
+            }
+          : prev
+      );
+      showToast(`Firewall guard "${type}" ${enabled ? "enabled" : "disabled"}.`);
+      return;
+    }
+    try {
+      const updated = await updateFirewallPolicy(type, enabled);
+      setFirewallStatus(updated);
+      showToast(
+        `Approval Firewall "${type}" guard ${enabled ? "armed" : "relaxed"}.`
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Failed to update Firewall policy."
+      );
+    }
+  }
+
+  async function handleRevokeFirewallGrant(taskId: string, grantId?: string) {
+    if (!apiConnected) return;
+    try {
+      const updated = await revokeFirewallGrant(taskId, grantId);
+      setFirewallStatus(updated);
+      showToast("Revoked task-scoped Firewall grant.");
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Failed to revoke Firewall grant."
+      );
+    }
   }
 
   async function handleSaveCheckpoint() {
@@ -929,7 +1007,10 @@ export function InfiniteWorkspace() {
           <ApprovalsView
             task={selectedTask}
             history={mergedHistory}
+            firewallStatus={firewallStatus}
             onDecideApproval={handleDecideApproval}
+            onTogglePolicy={handleToggleFirewallPolicy}
+            onRevokeGrant={handleRevokeFirewallGrant}
           />
         )}
 

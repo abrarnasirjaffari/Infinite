@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import type {
   AgentTask,
+  ApprovalScope,
   BrainStatusInfo,
   InstantCommandAction,
   LocalProjectEntry,
@@ -45,7 +46,8 @@ interface ChatViewProps {
   onInspectProject: (input: TaskProjectInput) => Promise<ProjectContext | null>;
   onDecideApproval: (
     decision: "approve" | "reject",
-    via?: "web" | "voice"
+    via?: "web" | "voice",
+    scope?: ApprovalScope
   ) => Promise<void>;
   onInstantCommand: (
     action: InstantCommandAction,
@@ -695,9 +697,20 @@ export function ChatView({
                 <div className="flex items-center justify-between gap-4">
                   <span className="text-[var(--ink-secondary)]">Safety</span>
                   <span className="font-medium text-[var(--ink-primary)]">
-                    Keys stay outside computer · 1-click undo
+                    {selectedTask.pendingApproval.commandHash
+                      ? `${selectedTask.pendingApproval.commandHash.slice(0, 15)} · 1-time token · 1-click undo`
+                      : "Keys stay outside computer · 1-click undo"}
                   </span>
                 </div>
+                {selectedTask.pendingApproval.costSpikeTriggered && (
+                  <div className="flex items-center justify-between gap-4 text-[var(--accent-red)]">
+                    <span>Cost-Spike Guard</span>
+                    <span className="font-semibold">
+                      +{selectedTask.pendingApproval.costSpikePct}% above
+                      baseline (&gt;20% hold)
+                    </span>
+                  </div>
+                )}
                 <div className="flex items-center justify-between gap-4">
                   <span className="text-[var(--ink-secondary)]">Receipt</span>
                   <span className="font-medium text-[var(--ink-primary)]">
@@ -709,22 +722,35 @@ export function ChatView({
               <div className="flex flex-wrap items-center gap-[10px]">
                 <button
                   type="button"
-                  onClick={() => onDecideApproval("approve", "web")}
-                  className="cursor-pointer rounded-full bg-[var(--accent-blue)] px-[22px] py-[10px] text-[14px] font-semibold text-white transition-colors hover:bg-[var(--accent-blue-hover)]"
+                  onClick={() => onDecideApproval("approve", "web", "once")}
+                  className="cursor-pointer rounded-full bg-[var(--accent-blue)] px-[20px] py-[10px] text-[13.5px] font-semibold text-white transition-colors hover:bg-[var(--accent-blue-hover)]"
                 >
-                  Approve
+                  Approve Once
                 </button>
+                {selectedTask.pendingApproval.allowForTaskScope !== false &&
+                  selectedTask.pendingApproval.type !== "delete" &&
+                  !selectedTask.pendingApproval.costSpikeTriggered && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onDecideApproval("approve", "web", "for_task")
+                      }
+                      className="cursor-pointer rounded-full border border-[var(--border-card)] bg-[var(--bg-subtle)] px-[16px] py-[10px] text-[13.5px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)]"
+                    >
+                      Approve for Task
+                    </button>
+                  )}
                 <button
                   type="button"
-                  onClick={() => onDecideApproval("reject", "web")}
-                  className="cursor-pointer rounded-full bg-[var(--bg-subtle)] px-[20px] py-[10px] text-[14px] font-medium text-[var(--accent-red)] transition-colors hover:bg-[var(--bg-active-row)]"
+                  onClick={() => onDecideApproval("reject", "web", "once")}
+                  className="cursor-pointer rounded-full bg-[var(--bg-subtle)] px-[18px] py-[10px] text-[13.5px] font-medium text-[var(--accent-red)] transition-colors hover:bg-[var(--bg-active-row)]"
                 >
                   Undo
                 </button>
                 <button
                   type="button"
-                  onClick={() => onDecideApproval("approve", "voice")}
-                  className="inline-flex cursor-pointer items-center gap-[6px] rounded-full bg-[var(--bg-subtle)] px-[18px] py-[10px] text-[14px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)]"
+                  onClick={() => onDecideApproval("approve", "voice", "once")}
+                  className="inline-flex cursor-pointer items-center gap-[6px] rounded-full bg-[var(--bg-subtle)] px-[16px] py-[10px] text-[13.5px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)]"
                 >
                   <Mic className="size-[15px]" />
                   Voice

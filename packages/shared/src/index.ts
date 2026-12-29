@@ -394,6 +394,99 @@ export interface SpecialistWorker {
   budgetUsd?: number;
 }
 
+export type ApprovalScope = "once" | "for_task";
+
+export type FirewallHoldReason =
+  | "policy_ask_first"
+  | "cost_spike"
+  | "existing_repo_edit"
+  | "live_deploy"
+  | "destructive_blocked"
+  | "crash_recovery_hold";
+
+export interface FirewallActionCard {
+  approvalId: string;
+  taskId: string;
+  title: string;
+  summary: string;
+  commandPreview: string;
+  commandHash: string;
+  confirmToken: string;
+  snapshotId: string;
+  estimatedCostUsd: number;
+  costSpikePct?: number;
+  channels: Array<"web" | "desktop" | "telegram" | "slack">;
+  actions: Array<{
+    id: "approve_once" | "approve_for_task" | "reject_undo";
+    label: string;
+    callbackPayload: string;
+    disabled?: boolean;
+  }>;
+  dispatchedAt: string;
+}
+
+export interface FirewallPolicyToggle {
+  type: RiskyActionType;
+  title: string;
+  subtitle: string;
+  enabled: boolean;
+  permissionTool: string;
+}
+
+export interface FirewallTaskGrant {
+  id: string;
+  taskId: string;
+  actionType: RiskyActionType;
+  connectorName: string;
+  grantedBy: string;
+  grantedVia: "web" | "desktop" | "telegram" | "slack" | "voice";
+  grantedAt: string;
+  usesCount: number;
+}
+
+export interface FirewallAuditEvent {
+  id: string;
+  taskId: string;
+  approvalId?: string;
+  actionType: RiskyActionType;
+  outcome:
+    | "held"
+    | "approved_once"
+    | "approved_for_task"
+    | "auto_allowed_by_grant"
+    | "rejected_rolled_back"
+    | "blocked_policy"
+    | "blocked_replay"
+    | "blocked_tamper"
+    | "blocked_expired"
+    | "cost_spike_hold";
+  commandPreview: string;
+  commandHash?: string;
+  snapshotId?: string;
+  actor: string;
+  detail: string;
+  recordedAt: string;
+}
+
+export interface FirewallStatusSummary {
+  active: true;
+  costSpikeThresholdPct: number;
+  policies: FirewallPolicyToggle[];
+  pendingCount: number;
+  activeGrants: FirewallTaskGrant[];
+  stats: {
+    totalIntercepted: number;
+    approvedCount: number;
+    rejectedCount: number;
+    costSpikeHolds: number;
+    replayBlocks: number;
+    tamperBlocks: number;
+    policyBlocks: number;
+  };
+  recentAudit: FirewallAuditEvent[];
+  checkedAt: string;
+}
+
 export interface ApprovalRequest {
   id: string;
   taskId: string;
@@ -402,11 +495,22 @@ export interface ApprovalRequest {
   title: string;
   plainSummary: string;
   commandPreview: string;
+  commandHash?: string;
+  confirmToken?: string;
+  tokenConsumed?: boolean;
+  expiresAt?: string;
+  baselineCostUsd?: number;
+  costSpikePct?: number;
+  costSpikeTriggered?: boolean;
+  holdReason?: FirewallHoldReason;
+  allowForTaskScope?: boolean;
+  approvalScope?: ApprovalScope;
   targetUrl?: string;
   connectorName: string;
   snapshotId: string;
   estimatedCostUsd: number;
   channelsNotified: Array<"web" | "desktop" | "telegram" | "slack">;
+  channelCard?: FirewallActionCard;
   status: "pending" | "approved" | "rejected";
   decidedBy?: string;
   decidedVia?: "web" | "desktop" | "telegram" | "slack" | "voice";

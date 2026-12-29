@@ -1,44 +1,82 @@
 "use client";
 
 import { useState } from "react";
-import type { AgentTask, ApprovalRequest } from "@infinite/shared";
-import { CheckCircle2, Mic, Shield } from "lucide-react";
+import type {
+  AgentTask,
+  ApprovalRequest,
+  ApprovalScope,
+  FirewallPolicyToggle,
+  FirewallStatusSummary,
+  RiskyActionType,
+} from "@infinite/shared";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  KeyRound,
+  Lock,
+  Mic,
+  Shield,
+  ShieldAlert,
+  Trash2,
+} from "lucide-react";
 
 interface ApprovalsViewProps {
   task: AgentTask;
   history: ApprovalRequest[];
+  firewallStatus: FirewallStatusSummary | null;
   onDecideApproval: (
     decision: "approve" | "reject",
-    via?: "web" | "voice"
+    via?: "web" | "voice",
+    scope?: ApprovalScope
   ) => Promise<void>;
+  onTogglePolicy: (type: RiskyActionType, enabled: boolean) => Promise<void>;
+  onRevokeGrant: (taskId: string, grantId?: string) => Promise<void>;
 }
 
-const DEFAULT_POLICIES = [
-  { id: "publishing", title: "Publishing", sub: "Live deploys", enabled: true },
+const FALLBACK_POLICIES: FirewallPolicyToggle[] = [
   {
-    id: "sending",
-    title: "Sending",
-    sub: "Emails, Slack & posts",
+    type: "deploy",
+    title: "Publishing",
+    subtitle: "Live deploys & rollouts",
     enabled: true,
+    permissionTool: "fly.deploy",
   },
-  { id: "paying", title: "Paying", sub: "Purchases & billing", enabled: true },
   {
-    id: "deleting",
-    title: "Deleting",
-    sub: "Files & databases",
+    type: "send",
+    title: "Sending",
+    subtitle: "Emails, Slack & X posts",
     enabled: true,
+    permissionTool: "email.send",
+  },
+  {
+    type: "pay",
+    title: "Paying",
+    subtitle: "Billing & >20% spikes",
+    enabled: true,
+    permissionTool: "billing.spend",
+  },
+  {
+    type: "delete",
+    title: "Deleting",
+    subtitle: "Files & databases",
+    enabled: true,
+    permissionTool: "destructive.delete",
   },
 ];
 
 export function ApprovalsView({
   task,
   history,
+  firewallStatus,
   onDecideApproval,
+  onTogglePolicy,
+  onRevokeGrant,
 }: ApprovalsViewProps) {
   const [selectedId, setSelectedId] = useState<string>(
     task.pendingApproval?.id || history[0]?.id || ""
   );
-  const [policies, setPolicies] = useState(DEFAULT_POLICIES);
+  const [localPolicies, setLocalPolicies] =
+    useState<FirewallPolicyToggle[]>(FALLBACK_POLICIES);
 
   const pending = task.pendingApproval;
   const activeItem: ApprovalRequest | null =
@@ -48,11 +86,24 @@ export function ApprovalsView({
     history[0] ||
     null;
 
-  function togglePolicy(id: string) {
-    setPolicies((prev) =>
-      prev.map((p) => (p.id === id ? { ...p, enabled: !p.enabled } : p))
+  const policies = firewallStatus?.policies?.length
+    ? firewallStatus.policies
+    : localPolicies;
+
+  async function handleToggle(pol: FirewallPolicyToggle) {
+    const next = !pol.enabled;
+    setLocalPolicies((prev) =>
+      prev.map((p) => (p.type === pol.type ? { ...p, enabled: next } : p))
     );
+    await onTogglePolicy(pol.type, next);
   }
+
+  const canApproveForTask = Boolean(
+    activeItem &&
+      activeItem.allowForTaskScope !== false &&
+      activeItem.type !== "delete" &&
+      !activeItem.costSpikeTriggered
+  );
 
   return (
     <div className="flex h-full min-w-0 flex-1 overflow-hidden">
@@ -61,9 +112,14 @@ export function ApprovalsView({
         aria-label="Approvals queue"
         className="hidden h-full w-[300px] shrink-0 flex-col gap-[16px] overflow-y-auto border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-[20px] md:flex"
       >
-        <h1 className="text-[20px] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
-          Approvals
-        </h1>
+        <div className="flex items-center justify-between gap-2">
+          <h1 className="text-[20px] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
+            Approvals
+          </h1>
+          <span className="rounded-full bg-[var(--bg-subtle)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent-blue)]">
+            Esc Esc stop
+          </span>
+        </div>
 
         <span className="text-[12px] font-medium text-[var(--accent-blue)]">
           Waiting for you
@@ -79,16 +135,29 @@ export function ApprovalsView({
                 : "border-[var(--border-subtle)]"
             }`}
           >
-            <span className="text-[14px] font-semibold text-[var(--ink-primary)]">
-              Publish website live
-            </span>
+            <div className="flex items-center justify-between gap-2">
+              <span className="truncate text-[14px] font-semibold text-[var(--ink-primary)]">
+                {pending.title}
+              </span>
+            </div>
             <span className="text-[12px] text-[var(--ink-secondary)]">
-              {(pending.targetUrl || "acme-cloud.fly.dev").replace(
+              {(pending.targetUrl || pending.connectorName).replace(
                 /^https?:\/\//,
                 ""
               )}{" "}
               · ${pending.estimatedCostUsd.toFixed(2)}
             </span>
+            {pending.costSpikeTriggered ? (
+              <span className="mt-1 inline-flex w-fit items-center gap-1 rounded-full bg-[var(--bg-danger-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--accent-red)]">
+                <AlertTriangle className="size-3" />+{pending.costSpikePct}% cost
+                spike hold
+              </span>
+            ) : (
+              <span className="mt-1 inline-flex w-fit items-center gap-1 font-mono text-[10.5px] text-[var(--ink-secondary)]">
+                <Lock className="size-3 text-[var(--accent-blue)]" />
+                {pending.commandHash?.slice(0, 16) || "sha256:locked"}
+              </span>
+            )}
           </button>
         ) : (
           <div className="rounded-[14px] border border-[var(--border-subtle)] bg-[var(--bg-card)] p-[14px] text-[12.5px] text-[var(--ink-secondary)]">
@@ -126,7 +195,7 @@ export function ApprovalsView({
                   }`}
                 >
                   {approved
-                    ? `Approved · ${(item.decidedVia || "web").replace(/^./, (c) => c.toUpperCase())}`
+                    ? `Approved${item.approvalScope === "for_task" ? " (task)" : ""} · ${(item.decidedVia || "web").replace(/^./, (c) => c.toUpperCase())}`
                     : `Undone · ${item.snapshotId}`}
                 </span>
               </button>
@@ -136,10 +205,10 @@ export function ApprovalsView({
       </section>
 
       {/* Main Approval Detail Panel */}
-      <section className="flex h-full min-w-0 flex-1 flex-col gap-[32px] overflow-y-auto bg-[var(--bg-app)] px-6 py-8 lg:px-[72px] lg:py-[48px]">
+      <section className="flex h-full min-w-0 flex-1 flex-col gap-[28px] overflow-y-auto bg-[var(--bg-app)] px-6 py-8 lg:px-[72px] lg:py-[48px]">
         {activeItem && (
           <div
-            className="flex flex-col gap-[22px] rounded-[24px] border border-[var(--border-card)] bg-[var(--bg-card)] p-6 sm:p-[32px]"
+            className="flex flex-col gap-[20px] rounded-[24px] border border-[var(--border-card)] bg-[var(--bg-card)] p-6 sm:p-[32px]"
             style={{ boxShadow: "var(--shadow-soft)" }}
           >
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -149,22 +218,52 @@ export function ApprovalsView({
                   {activeItem.title}
                 </h2>
               </div>
-              <span className="text-[13px] font-medium text-[var(--accent-blue)]">
-                {activeItem.snapshotId.startsWith("Snapshot")
-                  ? `${activeItem.snapshotId} saved`
-                  : "Snapshot #14 saved"}
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                {activeItem.costSpikeTriggered && (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--bg-danger-soft)] px-3 py-1 text-[12px] font-semibold text-[var(--accent-red)]">
+                    <AlertTriangle className="size-3.5" />+
+                    {activeItem.costSpikePct}% cost spike (&gt;20% guard)
+                  </span>
+                )}
+                <span className="text-[13px] font-medium text-[var(--accent-blue)]">
+                  {activeItem.snapshotId} saved
+                </span>
+              </div>
             </div>
 
             <p className="max-w-[780px] text-[15px] leading-[1.55] text-[var(--ink-secondary)]">
               {activeItem.plainSummary}
             </p>
 
+            {/* Cryptographic Command Lock & One-Time Token Strip */}
+            <div className="flex flex-wrap items-center gap-2 rounded-[14px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-[12px]">
+              <span className="inline-flex items-center gap-1.5 font-mono text-[var(--ink-primary)]">
+                <Lock className="size-3.5 text-[var(--accent-blue)]" />
+                {activeItem.commandHash || "sha256:locked"}
+              </span>
+              <span className="text-[var(--ink-secondary)]">·</span>
+              <span className="inline-flex items-center gap-1.5 font-mono text-[var(--ink-secondary)]">
+                <KeyRound className="size-3.5 text-[var(--accent-blue)]" />
+                {activeItem.tokenConsumed
+                  ? "confirmToken consumed (replay blocked)"
+                  : activeItem.confirmToken
+                    ? `${activeItem.confirmToken.slice(0, 14)}… (1-time)`
+                    : "1-time confirmToken armed"}
+              </span>
+              <span className="text-[var(--ink-secondary)]">·</span>
+              <span className="text-[var(--ink-secondary)]">
+                Cards sent:{" "}
+                <strong className="font-medium text-[var(--ink-primary)]">
+                  {activeItem.channelsNotified.join(", ")}
+                </strong>
+              </span>
+            </div>
+
             <div className="flex flex-col gap-[12px] border-y border-[var(--border-subtle)] py-[16px] text-[14px]">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[var(--ink-secondary)]">Destination</span>
                 <span className="font-medium text-[var(--ink-primary)]">
-                  {activeItem.targetUrl || "https://acme-cloud.fly.dev"}
+                  {activeItem.targetUrl || activeItem.connectorName}
                 </span>
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -183,16 +282,23 @@ export function ApprovalsView({
                   ${activeItem.estimatedCostUsd.toFixed(2)} ($
                   {(task.spentUsd + activeItem.estimatedCostUsd).toFixed(2)} of
                   ${task.budgetCapUsd.toFixed(2)} budget)
+                  {activeItem.baselineCostUsd &&
+                  activeItem.costSpikePct &&
+                  activeItem.costSpikePct > 0
+                    ? ` · baseline $${activeItem.baselineCostUsd.toFixed(2)}`
+                    : ""}
                 </span>
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[var(--ink-secondary)]">Undo safety</span>
                 <span className="font-medium text-[var(--ink-primary)]">
-                  Snapshot #14 armed — 1-click OS rollback
+                  {activeItem.snapshotId} armed — 1-click OS rollback
                 </span>
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[var(--ink-secondary)]">Command</span>
+                <span className="text-[var(--ink-secondary)]">
+                  Locked command
+                </span>
                 <code className="font-mono text-[12.5px] font-medium text-[var(--ink-primary)]">
                   {activeItem.commandPreview}
                 </code>
@@ -200,25 +306,42 @@ export function ApprovalsView({
             </div>
 
             {activeItem.status === "pending" ? (
-              <div className="flex flex-wrap items-center gap-[12px]">
+              <div className="flex flex-wrap items-center gap-[10px]">
                 <button
                   type="button"
-                  onClick={() => onDecideApproval("approve", "web")}
-                  className="cursor-pointer rounded-full bg-[var(--accent-blue)] px-[28px] py-[12px] text-[14.5px] font-semibold text-white transition-colors hover:bg-[var(--accent-blue-hover)]"
+                  onClick={() => onDecideApproval("approve", "web", "once")}
+                  className="cursor-pointer rounded-full bg-[var(--accent-blue)] px-[24px] py-[11px] text-[14px] font-semibold text-white transition-colors hover:bg-[var(--accent-blue-hover)]"
                 >
-                  Approve
+                  Approve Once
                 </button>
                 <button
                   type="button"
-                  onClick={() => onDecideApproval("reject", "web")}
-                  className="cursor-pointer rounded-full bg-[var(--bg-danger-soft)] px-[24px] py-[12px] text-[14.5px] font-semibold text-[var(--accent-red)] transition-opacity hover:opacity-85"
+                  disabled={!canApproveForTask}
+                  title={
+                    canApproveForTask
+                      ? "Approve this connector action for the remainder of this task (cost spikes >20% still hold)"
+                      : "Disabled for destructive actions or >20% cost spikes"
+                  }
+                  onClick={() => onDecideApproval("approve", "web", "for_task")}
+                  className={`rounded-full px-[20px] py-[11px] text-[14px] font-semibold transition-colors ${
+                    canApproveForTask
+                      ? "cursor-pointer border border-[var(--border-card)] bg-[var(--bg-subtle)] text-[var(--ink-primary)] hover:bg-[var(--bg-active-row)]"
+                      : "cursor-not-allowed bg-[var(--bg-subtle)] text-[var(--ink-secondary)] opacity-50"
+                  }`}
+                >
+                  Approve for Task
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onDecideApproval("reject", "web", "once")}
+                  className="cursor-pointer rounded-full bg-[var(--bg-danger-soft)] px-[22px] py-[11px] text-[14px] font-semibold text-[var(--accent-red)] transition-opacity hover:opacity-85"
                 >
                   Reject &amp; Undo
                 </button>
                 <button
                   type="button"
-                  onClick={() => onDecideApproval("approve", "voice")}
-                  className="inline-flex cursor-pointer items-center gap-[7px] rounded-full bg-[var(--bg-subtle)] px-[20px] py-[12px] text-[14px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)]"
+                  onClick={() => onDecideApproval("approve", "voice", "once")}
+                  className="inline-flex cursor-pointer items-center gap-[7px] rounded-full bg-[var(--bg-subtle)] px-[18px] py-[11px] text-[14px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)]"
                 >
                   <Mic className="size-[16px]" />
                   Voice
@@ -234,22 +357,28 @@ export function ApprovalsView({
               >
                 <CheckCircle2 className="size-4" />
                 {activeItem.status === "approved"
-                  ? `Approved via ${activeItem.decidedVia || "web"} (${activeItem.decidedAt || "today"})`
+                  ? `Approved (${activeItem.approvalScope === "for_task" ? "for task" : "once"}) via ${activeItem.decidedVia || "web"} (${activeItem.decidedAt || "today"})`
                   : `Undone and rolled back to ${activeItem.snapshotId}`}
               </div>
             )}
           </div>
         )}
 
-        {/* Always ask me before */}
+        {/* Always ask me before (Live Firewall Policy Switches) */}
         <div className="flex flex-col gap-[14px]">
-          <h3 className="text-[16px] font-semibold text-[var(--ink-primary)]">
-            Always ask me before
-          </h3>
-          <div className="grid grid-cols-1 gap-[14px] sm:grid-cols-2 xl:grid-cols-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-[16px] font-semibold text-[var(--ink-primary)]">
+              Always ask me before
+            </h3>
+            <span className="text-[12px] text-[var(--ink-secondary)]">
+              &gt;{firewallStatus?.costSpikeThresholdPct ?? 20}% cost spikes
+              always hold automatically
+            </span>
+          </div>
+          <div className="grid grid-cols-1 gap-[14px] sm:grid-cols-2 xl:grid-cols-5">
             {policies.map((pol) => (
               <div
-                key={pol.id}
+                key={pol.type}
                 className="flex items-center justify-between gap-3 rounded-[16px] border border-[var(--border-card)] bg-[var(--bg-card)] p-[16px]"
               >
                 <div>
@@ -257,7 +386,7 @@ export function ApprovalsView({
                     {pol.title}
                   </div>
                   <div className="text-[12px] text-[var(--ink-secondary)]">
-                    {pol.sub}
+                    {pol.subtitle}
                   </div>
                 </div>
                 <button
@@ -265,7 +394,7 @@ export function ApprovalsView({
                   role="switch"
                   aria-checked={pol.enabled}
                   aria-label={`Always ask before ${pol.title}`}
-                  onClick={() => togglePolicy(pol.id)}
+                  onClick={() => void handleToggle(pol)}
                   className={`relative h-[24px] w-[40px] shrink-0 cursor-pointer rounded-full transition-colors ${
                     pol.enabled
                       ? "bg-[var(--accent-blue)]"
@@ -282,6 +411,130 @@ export function ApprovalsView({
             ))}
           </div>
         </div>
+
+        {/* Active Task Grants & Security Telemetry */}
+        {firewallStatus && (
+          <div className="grid grid-cols-1 gap-[16px] lg:grid-cols-2">
+            {/* Active Approve-for-Task Grants */}
+            <div className="flex flex-col gap-[12px] rounded-[20px] border border-[var(--border-card)] bg-[var(--bg-card)] p-[20px]">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <KeyRound className="size-4 text-[var(--accent-blue)]" />
+                  <h3 className="text-[14.5px] font-semibold text-[var(--ink-primary)]">
+                    Active Task Grants ({firewallStatus.activeGrants.length})
+                  </h3>
+                </div>
+                <span className="text-[11.5px] text-[var(--ink-secondary)]">
+                  Never bypasses deletes or &gt;20% spikes
+                </span>
+              </div>
+
+              {firewallStatus.activeGrants.length === 0 ? (
+                <p className="text-[13px] text-[var(--ink-secondary)]">
+                  No active &ldquo;Approve for Task&rdquo; grants. Every risky
+                  action requires fresh one-time sign-off.
+                </p>
+              ) : (
+                <div className="flex flex-col gap-2">
+                  {firewallStatus.activeGrants.map((grant) => (
+                    <div
+                      key={grant.id}
+                      className="flex items-center justify-between gap-3 rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2 text-[12.5px]"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-medium text-[var(--ink-primary)]">
+                          {grant.actionType} · {grant.connectorName}
+                        </div>
+                        <div className="text-[11.5px] text-[var(--ink-secondary)]">
+                          Task {grant.taskId} · used {grant.usesCount}x · by{" "}
+                          {grant.grantedBy}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void onRevokeGrant(grant.taskId, grant.id)
+                        }
+                        className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full bg-[var(--bg-danger-soft)] px-2.5 py-1 text-[11.5px] font-semibold text-[var(--accent-red)] hover:opacity-85"
+                      >
+                        <Trash2 className="size-3" />
+                        Revoke
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Firewall Security Telemetry & Scrubbed Audit */}
+            <div className="flex flex-col gap-[12px] rounded-[20px] border border-[var(--border-card)] bg-[var(--bg-card)] p-[20px]">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <ShieldAlert className="size-4 text-[var(--accent-blue)]" />
+                  <h3 className="text-[14.5px] font-semibold text-[var(--ink-primary)]">
+                    Firewall Defenses &amp; Scrubbed Audit
+                  </h3>
+                </div>
+                <span className="rounded-full bg-[var(--bg-success-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--accent-green)]">
+                  Active
+                </span>
+              </div>
+
+              <div className="grid grid-cols-4 gap-2 text-center">
+                <div className="rounded-[12px] bg-[var(--bg-subtle)] p-2">
+                  <div className="text-[15px] font-semibold text-[var(--ink-primary)]">
+                    {firewallStatus.stats.totalIntercepted}
+                  </div>
+                  <div className="text-[10.5px] text-[var(--ink-secondary)]">
+                    Checked
+                  </div>
+                </div>
+                <div className="rounded-[12px] bg-[var(--bg-subtle)] p-2">
+                  <div className="text-[15px] font-semibold text-[var(--ink-primary)]">
+                    {firewallStatus.stats.costSpikeHolds}
+                  </div>
+                  <div className="text-[10.5px] text-[var(--ink-secondary)]">
+                    Spike Holds
+                  </div>
+                </div>
+                <div className="rounded-[12px] bg-[var(--bg-subtle)] p-2">
+                  <div className="text-[15px] font-semibold text-[var(--ink-primary)]">
+                    {firewallStatus.stats.replayBlocks}
+                  </div>
+                  <div className="text-[10.5px] text-[var(--ink-secondary)]">
+                    Replay Blks
+                  </div>
+                </div>
+                <div className="rounded-[12px] bg-[var(--bg-subtle)] p-2">
+                  <div className="text-[15px] font-semibold text-[var(--ink-primary)]">
+                    {firewallStatus.stats.tamperBlocks}
+                  </div>
+                  <div className="text-[10.5px] text-[var(--ink-secondary)]">
+                    Tamper Blks
+                  </div>
+                </div>
+              </div>
+
+              {firewallStatus.recentAudit.length > 0 && (
+                <div className="flex max-h-[120px] flex-col gap-1.5 overflow-y-auto pt-1">
+                  {firewallStatus.recentAudit.slice(0, 5).map((ev) => (
+                    <div
+                      key={ev.id}
+                      className="flex items-center justify-between gap-2 text-[11.5px]"
+                    >
+                      <span className="truncate text-[var(--ink-secondary)]">
+                        <strong className="font-medium text-[var(--ink-primary)]">
+                          {ev.outcome.replace(/_/g, " ")}
+                        </strong>{" "}
+                        — {ev.detail}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </section>
     </div>
   );

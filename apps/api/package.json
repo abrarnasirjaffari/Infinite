@@ -17,6 +17,7 @@
     "quality:verify": "tsx src/quality/verify-quality-cli.ts",
     "resilience:verify": "tsx src/resilience/verify-resilience-cli.ts",
     "memory:verify": "tsx src/memory/verify-memory-cli.ts",
+    "firewall:verify": "tsx src/firewall/verify-firewall-cli.ts",
     "doctor": "tsx src/speed/doctor-cli.ts"
   },
   "dependencies": {

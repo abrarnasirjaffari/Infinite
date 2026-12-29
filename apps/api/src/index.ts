@@ -83,15 +83,18 @@ import {
   syncStarterMemoriesToPinecone,
   updateMemory,
 } from "./memory/pineconeMemory.js";
+import { firewallEngine } from "./firewall/firewallEngine.js";
 import type {
   AgentIdentityId,
   AgentTask,
+  ApprovalScope,
   ChecklistItem,
   ExecutiveRole,
   InstantCommandAction,
   MemoryCategory,
   PermissionMode,
   ProjectMode,
+  RiskyActionType,
   WorkerCliEngine,
 } from "@infinite/shared";
 
@@ -439,11 +442,60 @@ async function runTaskMilestonesFromIndex(
   }
   broadcast("brain:fast_check", { taskId: task.id, check: riskCheck });
 
-  // Capture Fly.io Sprite checkpoint right before Approval Firewall pause
-  const ckpt = await captureCheckpointForTask(
+  // Route risky action through the Approval Firewall Engine
+  // (WorkOS 3-way policy, >20% cost-spike hold, live Fly.io Sprite auto-snapshot,
+  // locked SHA-256 commandHash, one-time confirmToken & 1-tap Web/Telegram/Slack card)
+  const intercepted = await firewallEngine.interceptAction({
     task,
-    "Auto-saved right before Approval Firewall pause"
-  );
+    type: approvalSpec.type,
+    title: approvalSpec.title,
+    plainSummary: approvalSpec.plainSummary,
+    commandPreview: approvalSpec.commandPreview,
+    targetUrl: approvalSpec.targetUrl,
+    connectorName: approvalSpec.connectorName,
+    estimatedCostUsd: approvalSpec.estimatedCostUsd,
+    baselineCostUsd: approvalStep?.estimatedCostUsd ?? approvalSpec.estimatedCostUsd,
+    existingRepoEdit: Boolean(task.projectContext && task.projectContext.mode !== "new"),
+    channels: ["web", "desktop", "telegram", "slack"],
+  });
+
+  if (intercepted.verdict === "blocked_policy") {
+    task.status = "stopped";
+    task.statusHeadline = `Blocked by Approval Firewall — ${intercepted.reason}`;
+    task.logs.push({
+      id: `l_${Date.now()}_fwblk`,
+      timestamp: tsNow(),
+      actor: "Approval Firewall",
+      level: "warn",
+      message: intercepted.reason,
+    });
+    await persistTaskState(task, { mirrorToSprite: true });
+    broadcast("firewall:update", firewallEngine.getStatus(tasks));
+    broadcast("task:update", task);
+    return;
+  }
+
+  if (intercepted.verdict === "auto_allowed") {
+    if (approvalStep) {
+      approvalStep.status = "done";
+      approvalStep.updatedAt = tsNow();
+    }
+    task.status = "completed";
+    task.statusHeadline = `Auto-approved by task grant — ${intercepted.reason}`;
+    task.logs.push({
+      id: `l_${Date.now()}_fwauto`,
+      timestamp: tsNow(),
+      actor: "Approval Firewall",
+      level: "success",
+      message: intercepted.reason,
+    });
+    await persistTaskState(task, { mirrorToSprite: true });
+    broadcast("firewall:update", firewallEngine.getStatus(tasks));
+    broadcast("task:update", task);
+    return;
+  }
+
+  const ckpt = intercepted.checkpoint;
 
   if (approvalStep) {
     approvalStep.status = "waiting_approval";
@@ -452,37 +504,29 @@ async function runTaskMilestonesFromIndex(
   for (const w of task.workers) {
     if (w.executiveRole === "CFO") {
       w.status = "working";
-      w.currentAction = "Holding action at Approval Firewall";
+      w.currentAction = intercepted.costSpikeTriggered
+        ? `Cost-spike hold (+${intercepted.costSpikePct}%) at Approval Firewall`
+        : "Holding action at Approval Firewall";
     } else if (w.status === "working") {
       w.status = "done";
     }
   }
 
   task.status = "awaiting_approval";
-  task.statusHeadline = "Checks passed — waiting for your approval at Firewall";
-  task.pendingApproval = {
-    id: `apr_${Date.now()}`,
-    taskId: task.id,
-    type: approvalSpec.type,
-    risk: "high",
-    title: approvalSpec.title,
-    plainSummary: approvalSpec.plainSummary,
-    commandPreview: approvalSpec.commandPreview,
-    targetUrl: approvalSpec.targetUrl,
-    connectorName: approvalSpec.connectorName,
-    snapshotId: ckpt.id,
-    estimatedCostUsd: approvalSpec.estimatedCostUsd,
-    channelsNotified: ["web", "desktop", "telegram", "slack"],
-    status: "pending",
-  };
+  task.statusHeadline = intercepted.costSpikeTriggered
+    ? `Cost-spike hold (+${intercepted.costSpikePct}% > 20%) — waiting for your approval`
+    : "Checks passed — waiting for your approval at Firewall";
+  task.pendingApproval = intercepted.approval;
   task.logs.push({
     id: `l_${Date.now()}_fw`,
     timestamp: tsNow(),
     actor: "Approval Firewall",
     level: "firewall",
-    message: `[${riskCheck.model} · ${riskCheck.latencyMs}ms] Saved ${ckpt.id} and paused "${approvalSpec.title}" for your sign-off`,
+    message: `[${riskCheck.model} · ${riskCheck.latencyMs}ms] Saved ${ckpt.id}, locked ${intercepted.approval.commandHash} & dispatched 1-tap cards to Web/Telegram/Slack`,
   });
   await persistTaskState(task, { checkpointId: ckpt.id, mirrorToSprite: true });
+  broadcast("firewall:card", intercepted.approval.channelCard);
+  broadcast("firewall:update", firewallEngine.getStatus(tasks));
   broadcast("task:update", task);
 }
 
@@ -1433,6 +1477,9 @@ app.post("/api/tasks/:id/recover", async (req, res) => {
 // === Task Control Plane Endpoints ===
 
 app.get("/api/tasks", (_req, res) => {
+  for (const t of tasks) {
+    if (t.pendingApproval) firewallEngine.hydrateApprovalLock(t.pendingApproval);
+  }
   res.json({ tasks });
 });
 
@@ -1465,7 +1512,125 @@ app.post("/api/tasks", (req, res) => {
   res.status(201).json({ task });
 });
 
-app.post("/api/tasks/:id/approval", async (req, res) => {
+// === Approval Firewall Engine Endpoints ===
+
+app.get("/api/firewall/status", (_req, res) => {
+  for (const t of tasks) {
+    if (t.pendingApproval) firewallEngine.hydrateApprovalLock(t.pendingApproval);
+  }
+  res.json(firewallEngine.getStatus(tasks));
+});
+
+app.put("/api/firewall/policies/:type", (req, res) => {
+  const session = getAuthSessionFromRequest(req);
+  if (session.workosConfigured && !session.authenticated) {
+    res.status(401).json({ error: "Sign in with WorkOS to change Firewall rules." });
+    return;
+  }
+  if (session.user && !roleAllows(session.user.role, "owner")) {
+    res.status(403).json({ error: "Owner role required to update Firewall rules." });
+    return;
+  }
+  const type = req.params.type as RiskyActionType;
+  if (!["deploy", "send", "pay", "delete", "submit"].includes(type)) {
+    res.status(400).json({ error: "Invalid Firewall action type." });
+    return;
+  }
+  const enabled = Boolean(req.body?.enabled);
+  const updated = firewallEngine.updatePolicy(type, enabled);
+  if (!updated) {
+    res.status(404).json({ error: "Firewall policy not found." });
+    return;
+  }
+  const status = firewallEngine.getStatus(tasks);
+  broadcast("firewall:update", status);
+  res.json({ policy: updated, firewall: status });
+});
+
+app.post("/api/firewall/intercept", async (req, res) => {
+  const taskId = String(req.body?.taskId || tasks[0]?.id || "").trim();
+  const task = tasks.find((t) => t.id === taskId);
+  if (!task) {
+    res.status(404).json({ error: "Task not found." });
+    return;
+  }
+  const rawType = String(req.body?.type || "deploy");
+  const type: RiskyActionType = ["deploy", "send", "pay", "delete", "submit"].includes(
+    rawType
+  )
+    ? (rawType as RiskyActionType)
+    : "deploy";
+
+  const commandPreview = String(req.body?.commandPreview || "").trim();
+  if (!commandPreview) {
+    res.status(400).json({ error: "commandPreview is required." });
+    return;
+  }
+
+  const result = await firewallEngine.interceptAction({
+    task,
+    type,
+    title: String(req.body?.title || `Approve ${type} action`),
+    plainSummary: String(
+      req.body?.plainSummary ||
+        "Intercepted by Approval Firewall before external execution."
+    ),
+    commandPreview,
+    targetUrl: req.body?.targetUrl ? String(req.body.targetUrl) : undefined,
+    connectorName: String(req.body?.connectorName || "infinite-fly-deploy"),
+    estimatedCostUsd: Number(req.body?.estimatedCostUsd ?? 0.18),
+    baselineCostUsd:
+      req.body?.baselineCostUsd !== undefined
+        ? Number(req.body.baselineCostUsd)
+        : undefined,
+    existingRepoEdit: Boolean(req.body?.existingRepoEdit),
+  });
+
+  if (result.verdict === "held") {
+    task.pendingApproval = result.approval;
+    task.status = "awaiting_approval";
+    task.statusHeadline = result.costSpikeTriggered
+      ? `Cost-spike hold (+${result.costSpikePct}% > 20%) — waiting for your approval`
+      : "Paused at Approval Firewall — confirmToken armed";
+    task.logs.push({
+      id: `l_${Date.now()}_fwi`,
+      timestamp: tsNow(),
+      actor: "Approval Firewall",
+      level: "firewall",
+      message: result.reason,
+    });
+    await persistTaskState(task, {
+      checkpointId: result.checkpoint.id,
+      mirrorToSprite: true,
+    }).catch(() => undefined);
+    broadcast("firewall:card", result.approval.channelCard);
+    broadcast("task:update", task);
+  }
+
+  const status = firewallEngine.getStatus(tasks);
+  broadcast("firewall:update", status);
+  res.status(result.verdict === "blocked_policy" ? 403 : 200).json({
+    ...result,
+    task,
+    firewall: status,
+  });
+});
+
+app.delete("/api/firewall/grants/:taskId", (req, res) => {
+  const grantId =
+    typeof req.query.grantId === "string" ? req.query.grantId : undefined;
+  const removed = firewallEngine.revokeTaskGrants(req.params.taskId, grantId);
+  const status = firewallEngine.getStatus(tasks);
+  broadcast("firewall:update", status);
+  res.json({ ok: true, removed, firewall: status });
+});
+
+async function handleFirewallApprovalDecision(
+  req: express.Request,
+  res: express.Response,
+  taskId: string
+) {
+  const startedAt = Date.now();
   const session = getAuthSessionFromRequest(req);
   if (session.workosConfigured && !session.authenticated) {
     res.status(401).json({
@@ -1480,33 +1645,76 @@ app.post("/api/tasks/:id/approval", async (req, res) => {
     return;
   }
 
-  const task = tasks.find((t) => t.id === req.params.id);
-  if (!task || !task.pendingApproval) {
-    res.status(404).json({ error: "No pending approval for this task." });
+  const task = tasks.find((t) => t.id === taskId);
+  if (!task) {
+    res.status(404).json({ error: "Task not found." });
     return;
   }
-  const decision = req.body?.decision === "approve" ? "approved" : "rejected";
-  const via = req.body?.via || "web";
+
+  const decision = req.body?.decision === "approve" ? "approve" : "reject";
+  const via = (req.body?.via || "web") as
+    | "web"
+    | "desktop"
+    | "telegram"
+    | "slack"
+    | "voice";
+  const scope: ApprovalScope =
+    req.body?.scope === "for_task" ? "for_task" : "once";
   const approverLabel = session.user
     ? `${session.user.firstName}${session.user.lastName ? " " + session.user.lastName : ""} (${session.user.email})`
     : "Abrar";
 
-  const finalized = {
-    ...task.pendingApproval,
-    status: decision as "approved" | "rejected",
-    decidedBy: approverLabel,
-    decidedVia: via,
-    decidedAt: tsNow(),
-  };
-  task.approvalHistory.unshift(finalized);
-  task.pendingApproval = null;
+  // Resolve one-time confirmToken (strictly verified; replay & tamper always blocked)
+  const confirmToken =
+    typeof req.body?.confirmToken === "string"
+      ? req.body.confirmToken
+      : undefined;
 
-  if (decision === "approved") {
+  const outcome = await firewallEngine.verifyAndDecideApproval({
+    task,
+    decision,
+    confirmToken,
+    scope,
+    via,
+    decidedBy: approverLabel,
+    expectedCommandPreview:
+      typeof req.body?.commandPreview === "string"
+        ? req.body.commandPreview
+        : undefined,
+    expectedCommandHash:
+      typeof req.body?.commandHash === "string"
+        ? req.body.commandHash
+        : undefined,
+  });
+
+  if (!outcome.ok) {
+    broadcast("firewall:update", firewallEngine.getStatus(tasks));
+    res.status(outcome.status).json({
+      error: outcome.error,
+      code: outcome.code,
+      firewall: firewallEngine.getStatus(tasks),
+    });
+    return;
+  }
+
+  const finalized = outcome.finalized;
+  const latencyMs = Math.max(1, Date.now() - startedAt);
+  recordSpeedClock({
+    stage: "zero_ai_command",
+    label: `Firewall ${decision === "approve" ? `Approve (${finalized.approvalScope})` : "Reject & Undo"}`,
+    latencyMs,
+    aiCostUsd: 0,
+  });
+
+  if (finalized.status === "approved") {
     task.spentUsd = Number(
       (task.spentUsd + finalized.estimatedCostUsd).toFixed(2)
     );
     task.status = "completed";
-    task.statusHeadline = "Published & verified — Proof Receipt saved in Box";
+    task.statusHeadline =
+      finalized.approvalScope === "for_task"
+        ? "Approved for task & published — Proof Receipt saved in Box"
+        : "Published & verified — Proof Receipt saved in Box";
     for (const item of task.checklist) item.status = "done";
     task.proofReceipt = {
       id: `rcpt_${task.id}`,
@@ -1534,7 +1742,7 @@ app.post("/api/tasks/:id/approval", async (req, res) => {
         },
         {
           label: "Approval Firewall sign-off",
-          result: `Approved via ${via}`,
+          result: `Approved (${finalized.approvalScope || "once"}) via ${via} · ${finalized.commandHash?.slice(0, 14) || "locked"}`,
           passed: true,
         },
       ],
@@ -1544,14 +1752,9 @@ app.post("/api/tasks/:id/approval", async (req, res) => {
       timestamp: tsNow(),
       actor: "Box Vault",
       level: "success",
-      message: `Published live & archived immutable Proof Receipt (${task.proofReceipt.id})`,
+      message: `Published live (${finalized.commandHash}) & archived immutable Proof Receipt (${task.proofReceipt.id})`,
     });
   } else {
-    if (spriteRuntime.isLive && finalized.snapshotId) {
-      await spriteRuntime
-        .restoreCheckpoint(finalized.snapshotId)
-        .catch(() => undefined);
-    }
     task.status = "stopped";
     task.statusHeadline = `Action rejected — Sprite restored to ${finalized.snapshotId}`;
     task.logs.push({
@@ -1559,13 +1762,34 @@ app.post("/api/tasks/:id/approval", async (req, res) => {
       timestamp: tsNow(),
       actor: "Firewall",
       level: "warn",
-      message: `Rejected deploy and rolled back Fly.io Sprite to ${finalized.snapshotId}`,
+      message: `Rejected via ${via} — rolled back Fly.io Sprite to ${finalized.snapshotId} (${outcome.restoredLive ? "live restore" : "state restore"})`,
     });
   }
 
   await persistTaskState(task, { mirrorToSprite: true }).catch(() => undefined);
+  const firewallStatus = firewallEngine.getStatus(tasks);
+  broadcast("firewall:update", firewallStatus);
   broadcast("task:update", task);
-  res.json({ task });
+  res.json({
+    task,
+    finalized,
+    grantCreated: outcome.grantCreated,
+    restoredLive: outcome.restoredLive,
+    firewall: firewallStatus,
+  });
+}
+
+app.post("/api/firewall/decide", async (req, res) => {
+  const taskId = String(req.body?.taskId || "").trim();
+  if (!taskId) {
+    res.status(400).json({ error: "taskId is required." });
+    return;
+  }
+  await handleFirewallApprovalDecision(req, res, taskId);
+});
+
+app.post("/api/tasks/:id/approval", async (req, res) => {
+  await handleFirewallApprovalDecision(req, res, req.params.id);
 });
 
 app.post("/api/tasks/:id/restore", async (req, res) => {
@@ -1614,9 +1838,15 @@ app.post("/api/tasks/:id/stop", async (req, res) => {
 
 // Hydrate any persisted 48h tasks from disk on startup & run NOCA safe crash recovery
 async function bootstrapPersisted48hTasks() {
-  for (const t of tasks) ensureTaskResilience(t);
+  for (const t of tasks) {
+    ensureTaskResilience(t);
+    if (t.pendingApproval) firewallEngine.hydrateApprovalLock(t.pendingApproval);
+  }
   const persisted = loadAllPersistedTasks();
   for (const saved of persisted) {
+    if (saved.pendingApproval) {
+      firewallEngine.hydrateApprovalLock(saved.pendingApproval);
+    }
     const existingIdx = tasks.findIndex((t) => t.id === saved.id);
     if (existingIdx !== -1) {
       tasks[existingIdx] = saved;

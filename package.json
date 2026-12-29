@@ -18,6 +18,7 @@
     "quality:verify": "pnpm --filter @infinite/api quality:verify",
     "resilience:verify": "pnpm --filter @infinite/api resilience:verify",
     "memory:verify": "pnpm --filter @infinite/api memory:verify",
+    "firewall:verify": "pnpm --filter @infinite/api firewall:verify",
     "doctor": "pnpm --filter @infinite/api run doctor",
     "infinite:doctor": "pnpm --filter @infinite/api run doctor",
     "build": "pnpm --filter @infinite/shared build && pnpm --filter @infinite/api build && pnpm --filter @infinite/webapp build && pnpm --filter @infinite/website build"

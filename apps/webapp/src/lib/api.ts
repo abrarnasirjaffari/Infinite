@@ -2,10 +2,12 @@ import type {
   AgentIdentityId,
   AgentProfile,
   AgentTask,
+  ApprovalScope,
   BrainStatusInfo,
   BugFixLesson,
   DedicatedAgentIdentity,
   DoctorReport,
+  FirewallStatusSummary,
   InstantCommandAction,
   InstantCommandResult,
   LocalProjectEntry,
@@ -15,6 +17,7 @@ import type {
   PineconeMemoryStatus,
   ProjectContext,
   ProjectMode,
+  RiskyActionType,
   ScopedPermissionRule,
   SpeedClockSummary,
   SpriteCheckpoint,
@@ -228,17 +231,77 @@ export async function createTask(
 export async function decideApproval(
   taskId: string,
   decision: "approve" | "reject",
-  via: "web" | "voice" = "web"
-): Promise<AgentTask> {
+  via: "web" | "voice" = "web",
+  options?: {
+    scope?: ApprovalScope;
+    confirmToken?: string;
+    commandHash?: string;
+    commandPreview?: string;
+  }
+): Promise<{ task: AgentTask; firewall?: FirewallStatusSummary }> {
   const res = await fetch(`${API_URL}/api/tasks/${taskId}/approval`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     credentials: "include",
-    body: JSON.stringify({ decision, via }),
+    body: JSON.stringify({
+      decision,
+      via,
+      scope: options?.scope || "once",
+      confirmToken: options?.confirmToken,
+      commandHash: options?.commandHash,
+      commandPreview: options?.commandPreview,
+    }),
   });
-  if (!res.ok) throw new Error("Failed to submit approval");
   const data = await res.json();
-  return data.task;
+  if (!res.ok) {
+    throw new Error(data.error || "Failed to submit approval");
+  }
+  return { task: data.task, firewall: data.firewall };
+}
+
+export async function fetchFirewallStatus(): Promise<FirewallStatusSummary> {
+  const res = await fetch(`${API_URL}/api/firewall/status`, {
+    cache: "no-store",
+    credentials: "include",
+  });
+  if (!res.ok) throw new Error("Failed to load Approval Firewall status");
+  return res.json();
+}
+
+export async function updateFirewallPolicy(
+  type: RiskyActionType,
+  enabled: boolean
+): Promise<FirewallStatusSummary> {
+  const res = await fetch(`${API_URL}/api/firewall/policies/${type}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify({ enabled }),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || "Failed to update Firewall policy");
+  }
+  return data.firewall;
+}
+
+export async function revokeFirewallGrant(
+  taskId: string,
+  grantId?: string
+): Promise<FirewallStatusSummary> {
+  const qs = grantId ? `?grantId=${encodeURIComponent(grantId)}` : "";
+  const res = await fetch(
+    `${API_URL}/api/firewall/grants/${encodeURIComponent(taskId)}${qs}`,
+    {
+      method: "DELETE",
+      credentials: "include",
+    }
+  );
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || "Failed to revoke Firewall task grant");
+  }
+  return data.firewall;
 }
 
 export async function restoreCheckpoint(

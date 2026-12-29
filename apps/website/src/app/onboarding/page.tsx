@@ -3,6 +3,7 @@
 import { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import {
   Check,
   CheckCircle2,
@@ -13,6 +14,7 @@ import {
 } from "lucide-react";
 import { AgentBrandTile, type AgentBrandId } from "@/components/AgentIcons";
 import { LogoOrb } from "@/components/LogoOrb";
+import { SPRING_SMOOTH, SPRING_SNAPPY } from "@/components/MotionPrimitives";
 import { FlyIoIcon } from "@/components/ProviderIcons";
 import { API_URL, WEBAPP_URL } from "@/components/SiteHeader";
 
@@ -146,6 +148,7 @@ function OnboardingFlowInner() {
   const [checkpointLabel, setCheckpointLabel] = useState("Snapshot #1");
   const [liveServices, setLiveServices] = useState<InstalledService[]>([]);
   const [sshCopied, setSshCopied] = useState(false);
+  const prefersReduced = useReducedMotion();
 
   async function initiateFlyClaim(targetEmail: string) {
     setStarting(true);
@@ -337,8 +340,10 @@ function OnboardingFlowInner() {
       <div className="mx-auto flex max-w-[1280px] flex-col gap-8">
         {/* Top 3-Step Capsule Stepper Bar */}
         <header className="flex flex-wrap items-center justify-between gap-4">
-          <Link href="/" className="inline-flex items-center gap-2.5">
-            <LogoOrb size={30} />
+          <Link href="/" className="group inline-flex items-center gap-2.5">
+            <span className="transition-transform duration-300 group-hover:rotate-12 group-hover:scale-105">
+              <LogoOrb size={30} />
+            </span>
             <span className="text-[17px] font-semibold tracking-[-0.015em]">
               Infinite
             </span>
@@ -354,25 +359,44 @@ function OnboardingFlowInner() {
                 key={s.n}
                 type="button"
                 onClick={() => setStep(s.n)}
-                className={`cursor-pointer rounded-full px-4 py-1.5 text-[12.5px] font-medium transition-colors ${
+                className={`relative cursor-pointer rounded-full px-4 py-1.5 text-[12.5px] font-medium transition-colors ${
                   step === s.n
-                    ? "bg-white text-[#1c1b18] shadow-[0_1px_2px_rgba(24,23,20,0.08)]"
+                    ? "text-[#1c1b18]"
                     : "text-[#6b6960] hover:text-[#1c1b18]"
                 }`}
               >
-                {s.label}
+                {step === s.n && (
+                  <motion.span
+                    layoutId="onboarding-step-pill"
+                    transition={prefersReduced ? { duration: 0 } : SPRING_SNAPPY}
+                    className="absolute inset-0 rounded-full bg-white shadow-[0_1px_3px_rgba(24,23,20,0.1)]"
+                  />
+                )}
+                <span className="relative z-10">{s.label}</span>
               </button>
             ))}
           </div>
 
-          <span className="font-mono text-[11.5px] font-medium text-[#16803c]">
-            ● {connectedSprite} · 8 vCPU
+          <span className="inline-flex items-center gap-2 font-mono text-[11.5px] font-medium text-[#16803c]">
+            <span className="relative flex size-2">
+              <span className="anim-live-ring absolute inline-flex size-full rounded-full bg-[#16803c]/60" />
+              <span className="relative inline-flex size-2 rounded-full bg-[#16803c]" />
+            </span>
+            {connectedSprite} · 8 vCPU
           </span>
         </header>
 
+        <AnimatePresence mode="wait">
         {/* STEP 1 — CONNECT FREE FLY.IO PC */}
         {step === 1 && (
-          <>
+          <motion.div
+            key="onboarding-step-1"
+            initial={prefersReduced ? false : { opacity: 0, y: 14 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={prefersReduced ? undefined : { opacity: 0, y: -10 }}
+            transition={SPRING_SMOOTH}
+            className="flex flex-col gap-8"
+          >
             <div className="flex flex-col gap-2">
               <h1 className="text-[34px] font-normal leading-[1.12] tracking-[-0.028em] sm:text-[40px]">
                 Connect your free Fly.io computer
@@ -537,12 +561,19 @@ function OnboardingFlowInner() {
                 </div>
               </div>
             </div>
-          </>
+          </motion.div>
         )}
 
         {/* STEP 2 — SMOOTH 1-CLICK AGENT PICKER */}
         {step === 2 && (
-          <>
+          <motion.div
+            key="onboarding-step-2"
+            initial={prefersReduced ? false : { opacity: 0, y: 14 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={prefersReduced ? undefined : { opacity: 0, y: -10 }}
+            transition={SPRING_SMOOTH}
+            className="flex flex-col gap-8"
+          >
             <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
               <div className="flex flex-col gap-1.5">
                 <h1 className="text-[32px] font-normal leading-[1.12] tracking-[-0.028em] sm:text-[36px]">
@@ -566,17 +597,22 @@ function OnboardingFlowInner() {
             </div>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-              {AGENT_CATALOG.map((agent) => {
+              {AGENT_CATALOG.map((agent, idx) => {
                 const picked = selectedAgents.includes(agent.id);
                 return (
-                  <button
+                  <motion.button
                     key={agent.id}
                     type="button"
+                    initial={prefersReduced ? false : { opacity: 0, y: 14 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    whileHover={prefersReduced ? undefined : { y: -3 }}
+                    whileTap={prefersReduced ? undefined : { scale: 0.98 }}
+                    transition={{ ...SPRING_SMOOTH, delay: idx * 0.035 }}
                     onClick={() => toggleAgent(agent.id)}
                     aria-pressed={picked}
                     className={`flex cursor-pointer flex-col gap-2.5 rounded-[14px] border p-5 text-left transition-colors ${
                       picked
-                        ? "border-[#1c1b18] bg-white"
+                        ? "border-[#1c1b18] bg-white shadow-[0_10px_24px_-12px_rgba(28,27,24,0.16)]"
                         : "border-[#e2dfd5] bg-[#f2f0ea] hover:border-[#cfcbb8]"
                     }`}
                   >
@@ -609,7 +645,7 @@ function OnboardingFlowInner() {
                     <p className="text-[13px] leading-[1.48] text-[#6b6960]">
                       {agent.desc}
                     </p>
-                  </button>
+                  </motion.button>
                 );
               })}
             </div>
@@ -641,12 +677,19 @@ function OnboardingFlowInner() {
                   : `Install ${selectedAgents.length} Agents & Launch →`}
               </button>
             </div>
-          </>
+          </motion.div>
         )}
 
         {/* STEP 3 — LIVE INSTALLED AGENTS LAUNCHER */}
         {step === 3 && (
-          <>
+          <motion.div
+            key="onboarding-step-3"
+            initial={prefersReduced ? false : { opacity: 0, y: 14 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={prefersReduced ? undefined : { opacity: 0, y: -10 }}
+            transition={SPRING_SMOOTH}
+            className="flex flex-col gap-8"
+          >
             <div className="flex flex-wrap items-end justify-between gap-4">
               <div className="flex flex-col gap-1.5">
                 <h1 className="text-[32px] font-normal leading-[1.12] tracking-[-0.028em] sm:text-[38px]">
@@ -693,10 +736,14 @@ function OnboardingFlowInner() {
 
                 {/* Separate Live Web Agents (Per-Service HTTPS Sprite URLs) */}
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                  {separateWebServices.map((svc) => (
-                    <div
+                  {separateWebServices.map((svc, idx) => (
+                    <motion.div
                       key={svc.id}
-                      className="flex flex-col gap-2.5 rounded-[14px] border border-[#e5e2d9] bg-white p-5"
+                      initial={prefersReduced ? false : { opacity: 0, y: 14 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      whileHover={prefersReduced ? undefined : { y: -3 }}
+                      transition={{ ...SPRING_SMOOTH, delay: idx * 0.05 }}
+                      className="flex flex-col gap-2.5 rounded-[14px] border border-[#e5e2d9] bg-white p-5 shadow-[0_2px_8px_rgba(28,27,24,0.03)] transition-shadow hover:shadow-[0_12px_26px_-12px_rgba(28,27,24,0.14)]"
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex min-w-0 items-center gap-2.5">
@@ -720,7 +767,7 @@ function OnboardingFlowInner() {
                       <span className="font-mono text-[11px] text-[#16803c]">
                         ● {svc.note}
                       </span>
-                    </div>
+                    </motion.div>
                   ))}
                 </div>
 
@@ -833,8 +880,9 @@ function OnboardingFlowInner() {
                 ))}
               </div>
             </div>
-          </>
+          </motion.div>
         )}
+        </AnimatePresence>
       </div>
     </div>
   );

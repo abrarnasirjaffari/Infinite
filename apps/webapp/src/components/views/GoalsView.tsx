@@ -20,7 +20,7 @@ import {
   Lock,
   Plus,
   Shield,
-  Sparkles,
+  Cpu,
   Terminal,
   Trash2,
   Zap,
@@ -181,7 +181,7 @@ export function GoalsView({
               {task.plan && (
                 <div className="mt-[2px] flex flex-wrap items-center gap-[8px] text-[11.5px] text-[var(--ink-secondary)]">
                   <span className="inline-flex items-center gap-[4px] rounded-full bg-[var(--accent-blue)]/10 px-[8px] py-[2px] font-medium text-[var(--accent-blue)]">
-                    <Sparkles className="size-[11px]" />
+                    <Cpu className="size-[11px]" />
                     {task.plan.plannerModel}
                   </span>
                   <span className="inline-flex items-center gap-[4px] rounded-full bg-[var(--bg-subtle)] px-[8px] py-[2px] font-medium text-[var(--ink-primary)]">

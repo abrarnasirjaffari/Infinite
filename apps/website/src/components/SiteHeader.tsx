@@ -19,10 +19,15 @@ const NAV_ITEMS: Array<{ id: ActiveNav; label: string; href: string }> = [
 
 export function SiteHeader({ active }: { active: ActiveNav }) {
   return (
-    <header className="sticky top-0 z-30 w-full border-b border-[#e5e2d9] bg-[#f7f6f2]/95 backdrop-blur-md">
+    <header className="relative z-10 w-full border-b border-[#e5e2d9] bg-[#f7f6f2]">
       <div className="mx-auto flex max-w-[1440px] items-center justify-between px-6 py-4 lg:px-[80px]">
-        <Link href="/" className="flex shrink-0 items-center gap-[10px]">
-          <LogoOrb size={28} />
+        <Link
+          href="/"
+          className="group flex shrink-0 items-center gap-[10px] transition-transform duration-200 active:scale-[0.98]"
+        >
+          <span className="transition-transform duration-300 ease-out group-hover:rotate-12 group-hover:scale-105">
+            <LogoOrb size={28} />
+          </span>
           <span className="text-[16px] font-semibold tracking-[-0.015em] text-[#1c1b18]">
             Infinite
           </span>
@@ -38,13 +43,19 @@ export function SiteHeader({ active }: { active: ActiveNav }) {
               <Link
                 key={item.id}
                 href={item.href}
-                className={
+                className={`relative py-1 transition-colors duration-150 ${
                   isActive
                     ? "font-medium text-[#1c1b18]"
-                    : "font-normal text-[#6b6960] transition-colors hover:text-[#1c1b18]"
-                }
+                    : "font-normal text-[#6b6960] hover:text-[#1c1b18]"
+                }`}
               >
                 {item.label}
+                {isActive && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute inset-x-0 -bottom-0.5 h-[1.5px] rounded-full bg-[#1c1b18]"
+                  />
+                )}
               </Link>
             );
           })}
@@ -55,7 +66,7 @@ export function SiteHeader({ active }: { active: ActiveNav }) {
             href={GITHUB_URL}
             target="_blank"
             rel="noreferrer"
-            className="inline-flex items-center justify-center gap-[7px] rounded-full bg-[#efede7] px-[12px] py-[7px] text-[13px] font-medium text-[#1c1b18] transition-colors hover:bg-[#e5e2d9]"
+            className="inline-flex items-center justify-center gap-[7px] rounded-full bg-[#efede7] px-[12px] py-[7px] text-[13px] font-medium text-[#1c1b18] transition-all duration-150 hover:-translate-y-[1px] hover:bg-[#e5e2d9] active:translate-y-0"
           >
             <img
               alt=""
@@ -74,7 +85,7 @@ export function SiteHeader({ active }: { active: ActiveNav }) {
           </Link>
           <a
             href={WEBAPP_URL}
-            className="inline-flex items-center justify-center rounded-full bg-[#23221d] px-[18px] py-[9px] text-[13.5px] font-medium text-[#f7f6f2] transition-colors hover:bg-[#34322b]"
+            className="inline-flex items-center justify-center rounded-full bg-[#23221d] px-[18px] py-[9px] text-[13.5px] font-medium text-[#f7f6f2] shadow-[0_2px_8px_rgba(28,27,24,0.12)] transition-all duration-150 hover:-translate-y-[1px] hover:bg-[#34322b] hover:shadow-[0_6px_16px_rgba(28,27,24,0.18)] active:translate-y-0 active:scale-[0.98]"
           >
             Open Live App
           </a>

@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import {
   Check,
   CheckCheck,
@@ -60,6 +61,7 @@ export function ChannelsShowcase() {
     telegram: "pending",
     slack: "pending",
   });
+  const prefersReduced = useReducedMotion();
 
   const currentDecision = decision[active];
   const currentTab =
@@ -82,7 +84,7 @@ export function ChannelsShowcase() {
             one memory, zero chat spam.
           </p>
 
-          {/* Clean Capsule Channel Switcher */}
+          {/* Clean Capsule Channel Switcher with Spring Sliding Pill */}
           <div
             role="tablist"
             aria-label="Choose channel"
@@ -97,41 +99,78 @@ export function ChannelsShowcase() {
                   role="tab"
                   aria-selected={selected}
                   onClick={() => setActive(tab.id)}
-                  className={`cursor-pointer rounded-full px-4 py-1.5 text-[13px] font-medium transition-colors ${
+                  className={`relative cursor-pointer rounded-full px-4 py-1.5 text-[13px] font-medium transition-colors ${
                     selected
-                      ? "bg-white text-[#1c1b18] shadow-[0_1px_2px_rgba(24,23,20,0.08)]"
+                      ? "text-[#1c1b18]"
                       : "text-[#6b6960] hover:text-[#1c1b18]"
                   }`}
                 >
-                  {tab.label}
+                  {selected && (
+                    <motion.span
+                      layoutId="channel-tab-pill"
+                      transition={
+                        prefersReduced
+                          ? { duration: 0 }
+                          : { type: "spring", stiffness: 460, damping: 34 }
+                      }
+                      className="absolute inset-0 rounded-full bg-white shadow-[0_1px_3px_rgba(24,23,20,0.1)]"
+                    />
+                  )}
+                  <span className="relative z-10">{tab.label}</span>
                 </button>
               );
             })}
           </div>
 
-          <p className="text-[13.5px] text-[#6b6960]">{currentTab.caption}</p>
+          <AnimatePresence mode="wait">
+            <motion.p
+              key={currentTab.id}
+              initial={prefersReduced ? false : { opacity: 0, y: 4 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={prefersReduced ? undefined : { opacity: 0, y: -4 }}
+              transition={{ duration: 0.18 }}
+              className="text-[13.5px] text-[#6b6960]"
+            >
+              {currentTab.caption}
+            </motion.p>
+          </AnimatePresence>
         </div>
 
-        {/* Right Authentic Channel Preview */}
+        {/* Right Authentic Channel Preview with Smooth Spring Swap */}
         <div className="w-full min-w-0 flex-1 font-[family-name:var(--font-inter)]">
-          {active === "webapp" && (
-            <OriginalWebAppPreview
-              state={currentDecision}
-              onDecide={setChannelDecision}
-            />
-          )}
-          {active === "telegram" && (
-            <OriginalTelegramPreview
-              state={currentDecision}
-              onDecide={setChannelDecision}
-            />
-          )}
-          {active === "slack" && (
-            <OriginalSlackPreview
-              state={currentDecision}
-              onDecide={setChannelDecision}
-            />
-          )}
+          <AnimatePresence mode="wait">
+            <motion.div
+              key={active}
+              initial={prefersReduced ? false : { opacity: 0, y: 10, scale: 0.99 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={prefersReduced ? undefined : { opacity: 0, y: -8, scale: 0.99 }}
+              transition={{
+                type: "spring",
+                stiffness: 340,
+                damping: 30,
+                mass: 0.75,
+              }}
+            >
+              {active === "webapp" && (
+                <OriginalWebAppPreview
+                  state={currentDecision}
+                  onDecide={setChannelDecision}
+                />
+              )}
+              {active === "telegram" && (
+                <OriginalTelegramPreview
+                  state={currentDecision}
+                  onDecide={setChannelDecision}
+                />
+              )}
+              {active === "slack" && (
+                <OriginalSlackPreview
+                  state={currentDecision}
+                  onDecide={setChannelDecision}
+                />
+              )}
+            </motion.div>
+          </AnimatePresence>
         </div>
       </div>
     </section>

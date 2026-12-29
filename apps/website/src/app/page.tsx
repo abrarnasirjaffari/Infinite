@@ -1,9 +1,17 @@
 import Link from "next/link";
-import { CheckCircle2, Shield } from "lucide-react";
 import { AgentBrandTile, type AgentBrandId } from "@/components/AgentIcons";
 import { ChannelsShowcase } from "@/components/ChannelsShowcase";
 import { HeroAppWalkthrough } from "@/components/HeroAppWalkthrough";
-import { LogoOrb } from "@/components/LogoOrb";
+import {
+  CompetitorResearchInteractiveCard,
+  ProofReceiptInteractiveCard,
+} from "@/components/InteractiveHomepageCards";
+import {
+  HeroEntrance,
+  MOTION_TIMING,
+  Reveal,
+  StaggerCard,
+} from "@/components/MotionPrimitives";
 import { SiteFooter } from "@/components/SiteFooter";
 import { SiteHeader, WEBAPP_URL } from "@/components/SiteHeader";
 
@@ -69,63 +77,63 @@ const AGENT_STORE_CARDS: Array<{
   name: string;
   meta: string;
   desc: string;
-  badge: "Open Live ↗" | "Via Infinite";
+  availability: "Included" | "1-Click Install";
 }> = [
   {
     id: "claude",
     name: "Claude Code",
-    meta: "Pre-installed · CLI",
+    meta: "CLI",
     desc: "Deep multi-file edits, refactors, and full feature builds inside your Sprite.",
-    badge: "Via Infinite",
+    availability: "Included",
   },
   {
     id: "opencode",
     name: "OpenCode",
-    meta: "Pre-installed · Web + CLI",
+    meta: "Web + CLI",
     desc: "Model-agnostic coding agent with standalone Web UI on its own Sprite URL.",
-    badge: "Open Live ↗",
+    availability: "Included",
   },
   {
     id: "openclaw",
     name: "OpenClaw",
-    meta: "1-Click Install · WebChat",
+    meta: "WebChat",
     desc: "Multi-channel personal assistant with its own live WebChat & gateway.",
-    badge: "Open Live ↗",
+    availability: "1-Click Install",
   },
   {
     id: "hermes",
     name: "Hermes Agent",
-    meta: "1-Click Install · Nous",
+    meta: "Nous · Web UI",
     desc: "Self-improving agent with persistent skills, memory & standalone Web UI.",
-    badge: "Open Live ↗",
+    availability: "1-Click Install",
   },
   {
     id: "codex",
     name: "Codex",
-    meta: "Pre-installed · OpenAI",
+    meta: "OpenAI · CLI",
     desc: "Autonomous code generation, test authoring, and existing-repo bugfixes.",
-    badge: "Via Infinite",
+    availability: "Included",
   },
   {
     id: "antigravity",
     name: "Antigravity",
-    meta: "Pre-installed · Google",
+    meta: "Google · Agent",
     desc: "Google's agent-first workspace for browser QA, builds & multi-step runs.",
-    badge: "Via Infinite",
+    availability: "Included",
   },
   {
     id: "cursor",
     name: "Cursor",
-    meta: "Pre-installed · Agent CLI",
+    meta: "Agent CLI",
     desc: "Cursor Agent CLI pre-installed inside your Fly.io Sprite for fast codebase edits.",
-    badge: "Via Infinite",
+    availability: "Included",
   },
   {
     id: "vscode",
     name: "VS Code Web",
-    meta: "1-Click Install · IDE",
+    meta: "Browser IDE",
     desc: "Full browser IDE (code-server) attached directly to your Sprite files.",
-    badge: "Open Live ↗",
+    availability: "1-Click Install",
   },
 ];
 
@@ -134,7 +142,7 @@ export default function LandingPage() {
     <div className="min-h-screen bg-[#f7f6f2] text-[#1c1b18]">
       <SiteHeader active="home" />
 
-      <main className="mx-auto max-w-[1440px]">
+      <main className="relative z-0 mx-auto max-w-[1440px]">
         {/* Section — Hero + 4K Live-Work Card Shuffle Deck */}
         <section className="flex flex-col gap-8 px-6 pb-12 pt-12 lg:px-20 lg:pt-14">
           <div className="flex flex-col justify-between gap-6 lg:flex-row lg:items-end">
@@ -144,10 +152,10 @@ export default function LandingPage() {
               Infinite ships verified work.
             </h1>
 
-            <div className="flex flex-wrap items-center gap-x-5 gap-y-2 pb-1">
+            <div className="anim-hero-cta flex flex-wrap items-center gap-x-5 gap-y-2 pb-1">
               <a
                 href={WEBAPP_URL}
-                className="inline-flex items-center justify-center rounded-full bg-[#1c1b18] px-5 py-2.5 text-[14px] font-medium text-[#f7f6f2] transition-colors hover:bg-[#32302a]"
+                className="inline-flex items-center justify-center rounded-full bg-[#1c1b18] px-5 py-2.5 text-[14px] font-medium text-[#f7f6f2] shadow-[0_2px_10px_rgba(28,27,24,0.14)] transition-all duration-200 hover:-translate-y-[1.5px] hover:bg-[#32302a] hover:shadow-[0_8px_20px_rgba(28,27,24,0.2)] active:translate-y-0 active:scale-[0.98]"
               >
                 Open Live Web App
               </a>
@@ -159,26 +167,36 @@ export default function LandingPage() {
               </Link>
               <Link
                 href="/docs"
-                className="text-[14px] font-medium text-[#6b6960] transition-colors hover:text-[#1c1b18]"
+                className="group inline-flex items-center gap-1 text-[14px] font-medium text-[#6b6960] transition-colors hover:text-[#1c1b18]"
               >
-                Self-host &rarr;
+                <span>Self-host</span>
+                <span className="transition-transform duration-150 group-hover:translate-x-0.5">
+                  &rarr;
+                </span>
               </Link>
             </div>
           </div>
 
-          <HeroAppWalkthrough />
+          <HeroEntrance delay={MOTION_TIMING.heroDeckDelay} y={24}>
+            <HeroAppWalkthrough />
+          </HeroEntrance>
         </section>
 
         {/* Partner Brand Logos Row */}
         <section className="flex flex-col items-center gap-[18px] px-6 py-[36px] lg:px-[80px]">
-          <p className="text-center text-[14px] font-normal text-[#6b6960]">
-            Powered by persistent Fly.io Sprites and open infrastructure
-          </p>
+          <Reveal y={12}>
+            <p className="text-center text-[14px] font-normal text-[#6b6960]">
+              Powered by persistent Fly.io Sprites and open infrastructure
+            </p>
+          </Reveal>
           <div className="grid w-full grid-cols-2 gap-[12px] sm:grid-cols-3 lg:grid-cols-6">
-            {PARTNERS.map((partner) => (
-              <div
+            {PARTNERS.map((partner, idx) => (
+              <StaggerCard
                 key={partner.name}
-                className="flex items-center justify-center gap-[9px] rounded-[10px] bg-[#efede7] px-[14px] py-[16px]"
+                index={idx}
+                stagger={MOTION_TIMING.partnerStagger}
+                hoverY={-2}
+                className="flex items-center justify-center gap-[9px] rounded-[10px] border border-transparent bg-[#efede7] px-[14px] py-[16px] transition-colors duration-200 hover:border-[#dcd8cc] hover:bg-[#eae7df]"
               >
                 <img
                   alt={partner.name}
@@ -190,196 +208,93 @@ export default function LandingPage() {
                 <span className="whitespace-nowrap text-[13.5px] font-medium text-[#1c1b18]">
                   {partner.name}
                 </span>
-              </div>
+              </StaggerCard>
             ))}
           </div>
         </section>
 
-        {/* Interactive Channels Showcase (WebApp & Desktop, Telegram, Slack + Comparison) */}
-        <ChannelsShowcase />
+        {/* Interactive Channels Showcase (WebApp & Desktop, Telegram, Slack) */}
+        <Reveal y={24}>
+          <ChannelsShowcase />
+        </Reveal>
 
         {/* Example 1 — Competitor Research (Non-Technical) */}
-        <section className="px-6 py-[32px] lg:px-[80px]">
-          <div className="flex flex-col items-center gap-[36px] rounded-[14px] bg-[#efede7] p-6 lg:flex-row lg:p-[28px]">
-            <div className="flex w-full shrink-0 flex-col items-start gap-[14px] lg:w-[390px] lg:pl-[16px]">
-              <h2 className="text-[26px] font-medium leading-[1.2] tracking-[-0.018em] text-[#1c1b18] sm:text-[28px]">
-                Research, write, and deliver — not just code
-              </h2>
-              <p className="text-[15px] leading-[1.58] text-[#6b6960]">
-                Ask Infinite to compare 12 competitors, prepare a pricing brief,
-                and draft your launch message. It browses on its own Sprite,
-                checks every citation, asks before posting to Slack, and
-                archives the PDF in Box.
-              </p>
-              <a
-                href={WEBAPP_URL}
-                className="text-[14.5px] font-medium text-[#0064d4] hover:underline"
-              >
-                Try this example in Live App -&gt;
-              </a>
-            </div>
-
-            <div className="relative flex w-full items-center justify-center overflow-hidden rounded-[10px] p-4 sm:p-8 lg:min-h-[468px] lg:flex-1 lg:p-11">
-              <img
-                alt="Coastal hills painting backdrop"
-                src="/assets/97d357e16513e08f.png"
-                className="pointer-events-none absolute inset-0 size-full rounded-[10px] object-cover"
-              />
-              <div className="relative z-10 flex w-full max-w-[678px] flex-col gap-[14px] rounded-[14px] border border-white/80 bg-[#fcfcfc] p-5 font-[family-name:var(--font-inter)] shadow-[0_24px_60px_-8px_rgba(20,20,18,0.28)] sm:p-[24px]">
-                <div className="flex items-center justify-between border-b border-[#eaecef] pb-[10px]">
-                  <div className="flex items-center gap-[10px]">
-                    <LogoOrb size={28} />
-                    <span className="text-[14.5px] font-semibold text-[#111112]">
-                      Competitor pricing brief
-                    </span>
-                  </div>
-                  <span className="text-[12px] font-medium text-[#65686d]">
-                    $1.85 of $5.00 budget
+        <Reveal y={26}>
+          <section className="px-6 py-[32px] lg:px-[80px]">
+            <div className="flex flex-col items-center gap-[36px] rounded-[14px] bg-[#efede7] p-6 lg:flex-row lg:p-[28px]">
+              <div className="flex w-full shrink-0 flex-col items-start gap-[14px] lg:w-[390px] lg:pl-[16px]">
+                <h2 className="text-[26px] font-medium leading-[1.2] tracking-[-0.018em] text-[#1c1b18] sm:text-[28px]">
+                  Research, write, and deliver — not just code
+                </h2>
+                <p className="text-[15px] leading-[1.58] text-[#6b6960]">
+                  Ask Infinite to compare 12 competitors, prepare a pricing
+                  brief, and draft your launch message. It browses on its own
+                  Sprite, checks every citation, asks before posting to Slack,
+                  and archives the PDF in Box.
+                </p>
+                <a
+                  href={WEBAPP_URL}
+                  className="group inline-flex items-center gap-1 text-[14.5px] font-medium text-[#0064d4] hover:underline"
+                >
+                  <span>Try this example in Live App</span>
+                  <span className="transition-transform duration-150 group-hover:translate-x-0.5">
+                    -&gt;
                   </span>
-                </div>
-
-                <div className="flex justify-end">
-                  <div className="max-w-[452px] rounded-[20px] rounded-br-[5px] bg-[#cbe5ff] px-[16px] py-[10px] text-[13px] leading-[1.45] text-[#111112]">
-                    Compare pricing across our top 12 competitors, write a
-                    1-page summary PDF, and ask me before posting it to
-                    #launches in Slack.
-                  </div>
-                </div>
-
-                <div className="max-w-[482px] rounded-[20px] rounded-bl-[5px] bg-[#e9eaeb] px-[16px] py-[10px] text-[13px] leading-[1.45] text-[#111112]">
-                  Done — I verified all 12 pricing pages live, caught 2 outdated
-                  tiers from last quarter, and saved the finished PDF +
-                  citations in Box.
-                </div>
-
-                <div className="mt-auto flex flex-col justify-between gap-3 rounded-[18px] border border-[#eaecef] bg-white p-[16px] sm:flex-row sm:items-center">
-                  <div className="flex flex-col gap-[3px]">
-                    <div className="flex items-center gap-[7px]">
-                      <Shield className="size-[16px] text-[#0064d4]" />
-                      <span className="text-[14px] font-semibold text-[#111112]">
-                        Post summary to #launches on Slack?
-                      </span>
-                    </div>
-                    <span className="text-[12px] text-[#65686d]">
-                      Includes Box PDF link · 12 verified sources · $1.85 total
-                    </span>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-[8px]">
-                    <a
-                      href={WEBAPP_URL}
-                      className="rounded-full bg-[#0064d4] px-[18px] py-[9px] text-[13px] font-semibold text-white hover:bg-[#0055b8]"
-                    >
-                      Approve
-                    </a>
-                    <a
-                      href={WEBAPP_URL}
-                      className="rounded-full bg-[#f3f4f5] px-[16px] py-[9px] text-[13px] font-medium text-[#111112] hover:bg-[#e7e9ec]"
-                    >
-                      Edit
-                    </a>
-                  </div>
-                </div>
+                </a>
               </div>
+
+              <CompetitorResearchInteractiveCard />
             </div>
-          </div>
-        </section>
+          </section>
+        </Reveal>
 
         {/* Example 2 — Proof Receipt & Safety Firewall */}
-        <section className="px-6 py-[24px] lg:px-[80px]">
-          <div className="flex flex-col-reverse items-center gap-[36px] rounded-[14px] bg-[#efede7] p-6 lg:flex-row lg:p-[28px]">
-            <div className="relative flex w-full items-center justify-center overflow-hidden rounded-[10px] p-4 sm:p-8 lg:min-h-[468px] lg:flex-1 lg:p-11">
-              <img
-                alt="Pine sunset painting backdrop"
-                src="/assets/5311c4f14cc46699.png"
-                className="pointer-events-none absolute inset-0 size-full rounded-[10px] object-cover"
-              />
-              <div className="relative z-10 flex w-full max-w-[678px] flex-col gap-[12px] rounded-[14px] border border-white/80 bg-[#fcfcfc] p-5 font-[family-name:var(--font-inter)] shadow-[0_24px_60px_-8px_rgba(20,20,18,0.3)] sm:p-[26px]">
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <div className="text-[17px] font-semibold text-[#111112]">
-                      Proof Receipt #0042 · Acme Cloud
-                    </div>
-                    <div className="text-[12.5px] text-[#65686d]">
-                      Archived immutably in Box · Keys stayed outside Sprite
-                    </div>
-                  </div>
-                  <span className="inline-flex shrink-0 items-center gap-[5px] rounded-full bg-[#ecfdf3] px-[12px] py-[5px] text-[12px] font-semibold text-[#16803c]">
-                    <CheckCircle2 className="size-[14px]" />
-                    Verified
-                  </span>
-                </div>
+        <Reveal y={26}>
+          <section className="px-6 py-[24px] lg:px-[80px]">
+            <div className="flex flex-col-reverse items-center gap-[36px] rounded-[14px] bg-[#efede7] p-6 lg:flex-row lg:p-[28px]">
+              <ProofReceiptInteractiveCard />
 
-                {[
-                  ["Homepage & responsive navigation", "3 viewport screenshots"],
-                  [
-                    "Pricing page (auto-fixed annual toggle)",
-                    "Passed mobile & desktop",
-                  ],
-                  ["Automated Playwright checks", "14 / 14 passed"],
-                  [
-                    "Approval Firewall sign-off",
-                    "Approved by Abrar · Snapshot #14",
-                  ],
-                ].map(([label, result]) => (
-                  <div
-                    key={label}
-                    className="flex flex-wrap items-center justify-between gap-2 border-b border-[#eaecef] py-[9px]"
-                  >
-                    <span className="text-[13.5px] font-medium text-[#111112]">
-                      {label}
-                    </span>
-                    <span className="text-[12.5px] text-[#16803c]">
-                      {result}
-                    </span>
-                  </div>
-                ))}
-
-                <div className="mt-auto flex flex-wrap items-center justify-between gap-2 pt-[4px]">
-                  <span className="text-[14px] font-semibold text-[#111112]">
-                    Total spent: $7.00 of $15.00 budget cap
+              <div className="flex w-full shrink-0 flex-col items-start gap-[14px] lg:w-[390px] lg:pr-[12px]">
+                <h2 className="text-[26px] font-medium leading-[1.2] tracking-[-0.018em] text-[#1c1b18] sm:text-[28px]">
+                  Keys stay outside.
+                  <br />
+                  Proof lands in Box.
+                </h2>
+                <p className="text-[15px] leading-[1.58] text-[#6b6960]">
+                  API credentials never enter the agent&apos;s Sprite computer.
+                  Every risky action saves an undo snapshot and pauses for your
+                  approval on Web, Desktop, Telegram, Slack, or voice — ending
+                  with a verified Box Proof Receipt.
+                </p>
+                <Link
+                  href="/firewall"
+                  className="group inline-flex items-center gap-1 text-[14.5px] font-medium text-[#0064d4] hover:underline"
+                >
+                  <span>See how Approval Firewall works</span>
+                  <span className="transition-transform duration-150 group-hover:translate-x-0.5">
+                    -&gt;
                   </span>
-                  <a
-                    href={WEBAPP_URL}
-                    className="rounded-full bg-[#0064d4] px-[16px] py-[9px] text-[13px] font-semibold text-white hover:bg-[#0055b8]"
-                  >
-                    Open in Box
-                  </a>
-                </div>
+                </Link>
               </div>
             </div>
-
-            <div className="flex w-full shrink-0 flex-col items-start gap-[14px] lg:w-[390px] lg:pr-[12px]">
-              <h2 className="text-[26px] font-medium leading-[1.2] tracking-[-0.018em] text-[#1c1b18] sm:text-[28px]">
-                Keys stay outside.
-                <br />
-                Proof lands in Box.
-              </h2>
-              <p className="text-[15px] leading-[1.58] text-[#6b6960]">
-                API credentials never enter the agent&apos;s Sprite computer.
-                Every risky action saves an undo snapshot and pauses for your
-                approval on Web, Desktop, Telegram, Slack, or voice — ending
-                with a verified Box Proof Receipt.
-              </p>
-              <Link
-                href="/firewall"
-                className="text-[14.5px] font-medium text-[#0064d4] hover:underline"
-              >
-                See how Approval Firewall works -&gt;
-              </Link>
-            </div>
-          </div>
-        </section>
+          </section>
+        </Reveal>
 
         {/* Section — What people run on Infinite */}
         <section className="flex flex-col gap-[24px] px-6 pb-[16px] pt-[56px] lg:px-[80px]">
-          <h2 className="text-[28px] font-normal tracking-[-0.02em] text-[#1c1b18] sm:text-[34px]">
-            What people run on Infinite.
-          </h2>
+          <Reveal y={16}>
+            <h2 className="text-[28px] font-normal tracking-[-0.02em] text-[#1c1b18] sm:text-[34px]">
+              What people run on Infinite.
+            </h2>
+          </Reveal>
           <div className="grid grid-cols-1 gap-[16px] md:grid-cols-3">
-            {EXAMPLES.map((item) => (
-              <div
+            {EXAMPLES.map((item, idx) => (
+              <StaggerCard
                 key={item.title}
-                className="flex flex-col gap-[12px] rounded-[12px] bg-[#efede7] p-[28px]"
+                index={idx}
+                stagger={MOTION_TIMING.cardStagger}
+                hoverY={-4}
+                className="flex flex-col gap-[12px] rounded-[12px] border border-transparent bg-[#efede7] p-[28px] transition-all duration-200 hover:border-[#dcd8cc] hover:bg-[#ebe8e0] hover:shadow-[0_14px_30px_-14px_rgba(28,27,24,0.14)]"
               >
                 <h3 className="text-[18px] font-medium tracking-[-0.008em] text-[#1c1b18]">
                   {item.title}
@@ -390,71 +305,88 @@ export default function LandingPage() {
                 <span className="mt-auto font-[family-name:var(--font-inter)] text-[13px] font-medium text-[#0064d4]">
                   {item.meta}
                 </span>
-              </div>
+              </StaggerCard>
             ))}
           </div>
         </section>
 
-        {/* Section — 1-Click Agent Store & Live Per-Service Launch */}
+        {/* Section — Included Agents & 1-Click Installs */}
         <section className="flex flex-col gap-7 px-6 py-14 lg:px-20">
-          <div className="flex flex-col items-start justify-between gap-4 lg:flex-row lg:items-end">
-            <div className="flex flex-col gap-2">
-              <h2 className="text-[28px] font-normal tracking-[-0.02em] text-[#1c1b18] sm:text-[34px]">
-                Pick any agent. Run together or open live separately.
-              </h2>
-              <p className="max-w-[720px] text-[15px] leading-[1.55] text-[#6b6960]">
-                Pre-installed or 1-click installed on your free Fly.io PC. Each
-                web agent gets its own wake-on-demand HTTPS URL — $0 while idle.
-              </p>
+          <Reveal y={16}>
+            <div className="flex flex-col items-start justify-between gap-4 lg:flex-row lg:items-end">
+              <div className="flex flex-col gap-2">
+                <h2 className="text-[28px] font-normal tracking-[-0.02em] text-[#1c1b18] sm:text-[34px]">
+                  Included in Infinite — plus 1-click installs.
+                </h2>
+                <p className="max-w-[720px] text-[15px] leading-[1.55] text-[#6b6960]">
+                  Claude Code, OpenCode, Codex, Antigravity, and Cursor come
+                  included on your Fly.io Sprite. Download and work with
+                  OpenClaw, Hermes Agent, or VS Code Web in one click.
+                </p>
+              </div>
+              <Link
+                href="/onboarding"
+                className="group inline-flex shrink-0 items-center gap-1 font-mono text-[12px] font-medium text-[#0064d4] hover:underline"
+              >
+                <span>Per-service HTTPS URLs · Fly.io Sprites 2</span>
+                <span className="transition-transform duration-150 group-hover:translate-x-0.5">
+                  &rarr;
+                </span>
+              </Link>
             </div>
-            <Link
-              href="/onboarding"
-              className="shrink-0 font-mono text-[12px] font-medium text-[#0064d4] hover:underline"
-            >
-              Per-service HTTPS URLs · Fly.io Sprites 2 &rarr;
-            </Link>
-          </div>
+          </Reveal>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            {AGENT_STORE_CARDS.map((agent) => {
-              const isLive = agent.badge.includes("Live");
+            {AGENT_STORE_CARDS.map((agent, idx) => {
+              const isIncluded = agent.availability === "Included";
               return (
-                <Link
+                <StaggerCard
                   key={agent.id}
-                  href={`/onboarding?agent=${agent.id}`}
-                  className="group flex flex-col gap-2.5 rounded-[14px] border border-[#e5e2d9] bg-white p-5 transition-colors hover:border-[#cfcbb8]"
+                  index={idx}
+                  stagger={MOTION_TIMING.agentStagger}
+                  hoverY={-4}
+                  className="flex"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <AgentBrandTile id={agent.id} />
-                      <span className="truncate text-[15.5px] font-semibold text-[#1c1b18]">
-                        {agent.name}
+                  <Link
+                    href={`/onboarding?agent=${agent.id}`}
+                    className="group flex w-full flex-col gap-2.5 rounded-[14px] border border-[#e5e2d9] bg-white p-5 shadow-[0_2px_8px_rgba(28,27,24,0.03)] transition-all duration-200 hover:border-[#cfcbb8] hover:shadow-[0_14px_30px_-14px_rgba(28,27,24,0.16)]"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <span className="transition-transform duration-200 group-hover:scale-105">
+                          <AgentBrandTile id={agent.id} />
+                        </span>
+                        <span className="truncate text-[15.5px] font-semibold text-[#1c1b18]">
+                          {agent.name}
+                        </span>
+                      </div>
+                      <span
+                        className={`shrink-0 rounded-full px-2 py-0.5 font-mono text-[9.5px] font-medium ${
+                          isIncluded
+                            ? "bg-[#ecfdf3] text-[#16803c]"
+                            : "bg-[#efede7] text-[#6b6960]"
+                        }`}
+                      >
+                        {agent.availability}
                       </span>
                     </div>
-                    <span
-                      className={`shrink-0 rounded-full px-2 py-0.5 font-mono text-[9.5px] font-medium ${
-                        isLive
-                          ? "bg-[#eff6ff] text-[#0064d4]"
-                          : "bg-[#efede7] text-[#6b6960]"
-                      }`}
-                    >
-                      {agent.badge}
-                    </span>
-                  </div>
-                  <div className="font-mono text-[10.5px] text-[#8c897e]">
-                    {agent.meta}
-                  </div>
-                  <p className="text-[13px] leading-[1.52] text-[#6b6960]">
-                    {agent.desc}
-                  </p>
-                </Link>
+                    <div className="font-mono text-[10.5px] text-[#8c897e]">
+                      {agent.meta}
+                    </div>
+                    <p className="text-[13px] leading-[1.52] text-[#6b6960]">
+                      {agent.desc}
+                    </p>
+                  </Link>
+                </StaggerCard>
               );
             })}
           </div>
         </section>
       </main>
 
-      <SiteFooter />
+      <Reveal y={18}>
+        <SiteFooter />
+      </Reveal>
     </div>
   );
 }

@@ -17,13 +17,14 @@ import {
   Clock,
   FolderGit2,
   FolderOpen,
+  FolderPlus,
+  Layers,
   Mic,
   PanelRight,
   Plus,
   RotateCcw,
   Search,
   Shield,
-  Sparkles,
   Square,
   Terminal,
   Zap,
@@ -447,7 +448,7 @@ export function ChatView({
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-[8px]">
-                  <Sparkles className="size-[15px] text-[var(--accent-blue)]" />
+                  <Layers className="size-[15px] text-[var(--accent-blue)]" />
                   <span className="text-[13.5px] font-semibold text-[var(--ink-primary)]">
                     Gemini PM Brain Plan
                   </span>
@@ -876,7 +877,7 @@ export function ChatView({
           <div className="mb-[8px] flex flex-wrap items-center gap-[6px] px-[4px]">
             {(
               [
-                { id: "new", label: "New project", icon: Sparkles },
+                { id: "new", label: "New project", icon: FolderPlus },
                 { id: "existing_github", label: "GitHub repo", icon: FolderGit2 },
                 { id: "existing_local", label: "Local folder", icon: FolderOpen },
               ] as const

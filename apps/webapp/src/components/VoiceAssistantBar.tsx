@@ -5,7 +5,7 @@ import type {
   DeepgramVoiceStatus,
   VoicePartialPrewarmResult,
 } from "@infinite/shared";
-import { Mic, MicOff, Sparkles, Volume2, X } from "lucide-react";
+import { Mic, MicOff, Volume2, X, Zap } from "lucide-react";
 
 interface VoiceAssistantBarProps {
   open: boolean;
@@ -278,7 +278,7 @@ export function VoiceAssistantBar({
       {prewarm && (
         <div className="mt-2 flex flex-wrap items-center gap-2 text-[11.5px] text-[var(--ink-secondary)]">
           <span className="inline-flex items-center gap-1 font-medium text-[var(--accent-blue)]">
-            <Sparkles className="size-3" />
+            <Zap className="size-3" />
             Pre-warmed ({prewarm.latencyMs}ms):
           </span>
           <span>intent={prewarm.detectedIntent.replace(/_/g, " ")}</span>

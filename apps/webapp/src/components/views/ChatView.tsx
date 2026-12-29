@@ -11,6 +11,7 @@ import type {
   ProjectMode,
 } from "@infinite/shared";
 import {
+  AlertTriangle,
   ArrowUp,
   CheckCircle2,
   Clock,
@@ -28,6 +29,7 @@ import {
   Zap,
 } from "lucide-react";
 import { AppLogoOrb } from "../AppLogoOrb";
+import { RoleBadge } from "../RoleBadge";
 import type { TaskProjectInput } from "@/lib/api";
 import type { SideChatSummary } from "@/lib/fallbackData";
 
@@ -54,6 +56,7 @@ interface ChatViewProps {
     source?: string
   ) => Promise<void>;
   onOpenPreview: () => void;
+  onOpenBudget: () => void;
   onVoicePrompt: () => void;
   voiceListening: boolean;
   submitting: boolean;
@@ -71,6 +74,7 @@ export function ChatView({
   onDecideApproval,
   onInstantCommand,
   onOpenPreview,
+  onOpenBudget,
   onVoicePrompt,
   voiceListening,
   submitting,
@@ -184,8 +188,14 @@ export function ChatView({
 
   const budgetPct = Math.min(
     100,
-    Math.round((selectedTask.spentUsd / Math.max(1, selectedTask.budgetCapUsd)) * 100)
+    Math.round((selectedTask.spentUsd / Math.max(0.01, selectedTask.budgetCapUsd)) * 100)
   );
+  const budgetWarning80 =
+    budgetPct >= 80 || Boolean(selectedTask.resilience?.budgetLedger?.warning80Emitted);
+  const budgetHardStopped =
+    budgetPct >= 100 ||
+    Boolean(selectedTask.resilience?.budgetLedger?.hardCapTripped) ||
+    selectedTask.status === "stopped";
 
   const activeSnapshot =
     selectedTask.checkpoints[0]?.label || "Snapshot #14";
@@ -364,6 +374,23 @@ export function ChatView({
           </div>
 
           <div className="flex items-center gap-[8px]">
+            {(budgetWarning80 || budgetHardStopped) && (
+              <button
+                type="button"
+                onClick={onOpenBudget}
+                title="Open Proof & Budget cap controls"
+                className={`inline-flex cursor-pointer items-center gap-[5px] rounded-full px-[10px] py-[5px] text-[11.5px] font-semibold transition-opacity hover:opacity-85 ${
+                  budgetHardStopped
+                    ? "bg-[var(--bg-danger-soft)] text-[var(--accent-red)]"
+                    : "bg-amber-500/15 text-amber-600 dark:text-amber-400"
+                }`}
+              >
+                <AlertTriangle className="size-[13px]" />
+                {budgetHardStopped
+                  ? "100% Cap Stopped"
+                  : `80% Budget (${budgetPct}%)`}
+              </button>
+            )}
             <button
               type="button"
               onClick={onVoicePrompt}
@@ -455,13 +482,11 @@ export function ChatView({
                   <div
                     key={r.role}
                     title={r.responsibility}
-                    className="flex items-center gap-[6px] rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-[11px] py-[5px] text-[12px]"
+                    className="flex items-center gap-[6px] rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] py-[4px] pl-[5px] pr-[11px] text-[12px]"
                   >
-                    <span className="font-semibold text-[var(--ink-primary)]">
-                      {r.role}
-                    </span>
+                    <RoleBadge role={r.role} size="xs" />
                     <span className="text-[var(--ink-secondary)]">
-                      · {r.engine} · ${r.budgetUsd.toFixed(2)}
+                      {r.engine} · ${r.budgetUsd.toFixed(2)}
                     </span>
                   </div>
                 ))}
@@ -1029,12 +1054,24 @@ export function ChatView({
           aria-label="Workspace inspector"
           className="hidden h-full w-[320px] shrink-0 flex-col gap-[24px] border-l border-[var(--border-subtle)] bg-[var(--bg-app)] p-[24px] xl:flex"
         >
-          {/* Budget */}
+          {/* Budget (with 80% Warning & 100% Hard Stop) */}
           <div className="flex flex-col gap-[10px]">
-            <div className="flex items-center justify-between">
-              <span className="text-[14px] font-semibold text-[var(--ink-primary)]">
-                Budget
-              </span>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-[6px]">
+                <span className="text-[14px] font-semibold text-[var(--ink-primary)]">
+                  Budget
+                </span>
+                {budgetHardStopped ? (
+                  <span className="rounded-full bg-[var(--bg-danger-soft)] px-[7px] py-[1px] text-[10px] font-semibold text-[var(--accent-red)]">
+                    100% Stopped
+                  </span>
+                ) : budgetWarning80 ? (
+                  <span className="inline-flex items-center gap-[3px] rounded-full bg-amber-500/15 px-[7px] py-[1px] text-[10px] font-semibold text-amber-600 dark:text-amber-400">
+                    <AlertTriangle className="size-[10px]" />
+                    80% Alert
+                  </span>
+                ) : null}
+              </div>
               <span className="text-[13px] font-medium text-[var(--ink-secondary)]">
                 ${selectedTask.spentUsd.toFixed(2)} / $
                 {selectedTask.budgetCapUsd}
@@ -1042,10 +1079,38 @@ export function ChatView({
             </div>
             <div className="h-[6px] w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
               <div
-                className="h-[6px] rounded-full bg-[var(--accent-blue)] transition-all duration-300"
+                className={`h-[6px] rounded-full transition-all duration-300 ${
+                  budgetHardStopped
+                    ? "bg-[var(--accent-red)]"
+                    : budgetWarning80
+                      ? "bg-amber-500"
+                      : "bg-[var(--accent-blue)]"
+                }`}
                 style={{ width: `${Math.max(8, budgetPct)}%` }}
               />
             </div>
+            {budgetWarning80 && (
+              <div
+                className={`flex items-center justify-between gap-2 rounded-[10px] px-[10px] py-[6px] text-[11px] ${
+                  budgetHardStopped
+                    ? "bg-[var(--bg-danger-soft)] text-[var(--accent-red)]"
+                    : "bg-amber-500/12 text-amber-700 dark:text-amber-300"
+                }`}
+              >
+                <span className="font-medium">
+                  {budgetHardStopped
+                    ? "Hard cap reached · 0 active workers"
+                    : `${budgetPct}% used · hard stop at $${selectedTask.budgetCapUsd}`}
+                </span>
+                <button
+                  type="button"
+                  onClick={onOpenBudget}
+                  className="shrink-0 cursor-pointer font-semibold underline"
+                >
+                  Adjust
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Progress */}
@@ -1075,11 +1140,7 @@ export function ChatView({
                     {step.label}
                   </span>
                 </div>
-                {step.role && (
-                  <span className="shrink-0 rounded-full bg-[var(--bg-subtle)] px-[7px] py-[1px] text-[10.5px] font-semibold text-[var(--ink-secondary)]">
-                    {step.role}
-                  </span>
-                )}
+                {step.role && <RoleBadge role={step.role} size="xs" />}
               </div>
             ))}
           </div>

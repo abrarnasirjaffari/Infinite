@@ -3,11 +3,14 @@
 import type {
   AgentTask,
   DedicatedAgentIdentity,
+  ExecutiveRole,
   PermissionMode,
   PostHogTelemetrySummary,
+  ScopedPermissionRule,
   WorkOSAuthSession,
 } from "@infinite/shared";
-import { Activity, BarChart3, Mail, Shield, X } from "lucide-react";
+import { Activity, AlertTriangle, BarChart3, Mail, Shield, X } from "lucide-react";
+import { RoleBadge } from "./RoleBadge";
 
 interface AvatarActivityDrawerProps {
   open: boolean;
@@ -22,11 +25,51 @@ interface AvatarActivityDrawerProps {
   ) => Promise<void>;
   onToggleOtpFilter: (enabled: boolean) => Promise<void>;
   onOpenSettings: () => void;
+  onOpenLibrary: () => void;
 }
 
+const FALLBACK_PERMISSIONS: ScopedPermissionRule[] = [
+  {
+    id: "perm_deploy",
+    tool: "fly.deploy",
+    label: "Deploy to Fly.io",
+    description: "Requires Approval Firewall sign-off",
+    mode: "ask_first",
+    risk: "high",
+    requiresRole: "owner",
+  },
+  {
+    id: "perm_email",
+    tool: "email.send",
+    label: "Send emails & Slack",
+    description: "Always preview before sending",
+    mode: "ask_first",
+    risk: "medium",
+    requiresRole: "operator",
+  },
+  {
+    id: "perm_github_pr",
+    tool: "github.draft_pr",
+    label: "Open Draft PRs (infinite[bot])",
+    description: "1h repo-scoped token, no self-merge",
+    mode: "allowed",
+    risk: "low",
+    requiresRole: "operator",
+  },
+  {
+    id: "perm_delete",
+    tool: "destructive.delete",
+    label: "Delete repos or DBs",
+    description: "Hard blocked by default",
+    mode: "off",
+    risk: "high",
+    requiresRole: "owner",
+  },
+];
+
 const MODE_OPTIONS: Array<{ value: PermissionMode; label: string }> = [
-  { value: "allowed", label: "Allow" },
-  { value: "ask_first", label: "Ask" },
+  { value: "allowed", label: "Allowed" },
+  { value: "ask_first", label: "Ask first" },
   { value: "off", label: "Off" },
 ];
 
@@ -40,11 +83,31 @@ export function AvatarActivityDrawer({
   onChangePermission,
   onToggleOtpFilter,
   onOpenSettings,
+  onOpenLibrary,
 }: AvatarActivityDrawerProps) {
   if (!open) return null;
 
   const user = authSession?.user;
   const agentMail = agentIdentity?.accounts.find((a) => a.id === "agentmail");
+  const permissions =
+    authSession && authSession.permissions.length > 0
+      ? authSession.permissions
+      : FALLBACK_PERMISSIONS;
+  const budgetCap = Math.max(0.01, selectedTask.budgetCapUsd || 15);
+  const spent = selectedTask.spentUsd || 0;
+  const budgetPct = Math.min(100, Math.round((spent / budgetCap) * 100));
+  const warning80 = budgetPct >= 80;
+  const hardStopped = budgetPct >= 100 || selectedTask.status === "stopped";
+  const activeRoles: ExecutiveRole[] = Array.from(
+    new Set(
+      (selectedTask.plan?.activeRoles.map((r) => r.role) ??
+        selectedTask.workers
+          .map((w) => w.executiveRole)
+          .filter((r): r is ExecutiveRole => Boolean(r)))
+    )
+  );
+  const displayRoles: ExecutiveRole[] =
+    activeRoles.length > 0 ? activeRoles : ["CEO", "CTO", "CFO", "CMO"];
 
   return (
     <div
@@ -162,62 +225,113 @@ export function AvatarActivityDrawer({
           </section>
         )}
 
-        {/* Quick 3-Way Tool Permission Switches */}
-        {authSession && authSession.permissions.length > 0 && (
-          <section className="flex flex-col gap-2">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[var(--ink-primary)]">
-                <Shield className="size-3.5 text-[var(--accent-blue)]" />
-                Quick Tool Permissions
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  onOpenSettings();
-                }}
-                className="cursor-pointer text-[11.5px] font-medium text-[var(--accent-blue)] hover:underline"
-              >
-                Full settings
-              </button>
-            </div>
-            <div className="flex flex-col divide-y divide-[var(--border-subtle)] rounded-[16px] border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3">
-              {authSession.permissions.slice(0, 5).map((perm) => (
-                <div
-                  key={perm.id}
-                  className="flex items-center justify-between gap-2 py-2.5"
-                >
-                  <span className="truncate text-[12.5px] font-medium text-[var(--ink-primary)]">
-                    {perm.label}
-                  </span>
-                  <div className="inline-flex shrink-0 rounded-full bg-[var(--bg-subtle)] p-0.5">
-                    {MODE_OPTIONS.map((opt) => {
-                      const active = perm.mode === opt.value;
-                      return (
-                        <button
-                          key={opt.value}
-                          type="button"
-                          onClick={() => void onChangePermission(perm.id, opt.value)}
-                          className={`cursor-pointer rounded-full px-2 py-0.5 text-[10.5px] font-medium ${
-                            active
-                              ? opt.value === "off"
-                                ? "bg-rose-500 text-white"
-                                : opt.value === "ask_first"
-                                  ? "bg-[var(--accent-blue)] text-white"
-                                  : "bg-[var(--accent-green)] text-white"
-                              : "text-[var(--ink-secondary)]"
-                          }`}
-                        >
-                          {opt.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
+        {/* Active Executive Team + 80% Budget Guard */}
+        <section className="flex flex-col gap-2.5 rounded-[16px] border border-[var(--border-subtle)] bg-[var(--bg-app)] p-3.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {displayRoles.map((role) => (
+                <RoleBadge key={role} role={role} size="xs" />
               ))}
             </div>
-          </section>
-        )}
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenLibrary();
+              }}
+              className="cursor-pointer text-[11.5px] font-medium text-[var(--accent-blue)] hover:underline"
+            >
+              Budget &amp; Memory
+            </button>
+          </div>
+          <div className="flex items-center justify-between text-[12px]">
+            <span className="font-medium text-[var(--ink-primary)]">
+              ${spent.toFixed(2)} / ${budgetCap.toFixed(2)}
+            </span>
+            {hardStopped ? (
+              <span className="inline-flex items-center gap-1 font-semibold text-[var(--accent-red)]">
+                <AlertTriangle className="size-3" />
+                100% Hard Stop
+              </span>
+            ) : warning80 ? (
+              <span className="inline-flex items-center gap-1 font-semibold text-amber-600 dark:text-amber-400">
+                <AlertTriangle className="size-3" />
+                80% Warning ({budgetPct}%)
+              </span>
+            ) : (
+              <span className="text-[11px] text-[var(--ink-secondary)]">
+                80% alert at ${(budgetCap * 0.8).toFixed(2)}
+              </span>
+            )}
+          </div>
+          <div className="h-[6px] w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+            <div
+              className={`h-[6px] rounded-full transition-all ${
+                hardStopped
+                  ? "bg-[var(--accent-red)]"
+                  : warning80
+                    ? "bg-amber-500"
+                    : "bg-[var(--accent-blue)]"
+              }`}
+              style={{ width: `${Math.max(6, budgetPct)}%` }}
+            />
+          </div>
+        </section>
+
+        {/* Quick 3-Way Tool Permission Switches */}
+        <section className="flex flex-col gap-2">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[var(--ink-primary)]">
+              <Shield className="size-3.5 text-[var(--accent-blue)]" />
+              3-Way Tool Permissions
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenSettings();
+              }}
+              className="cursor-pointer text-[11.5px] font-medium text-[var(--accent-blue)] hover:underline"
+            >
+              Full settings
+            </button>
+          </div>
+          <div className="flex flex-col divide-y divide-[var(--border-subtle)] rounded-[16px] border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3">
+            {permissions.slice(0, 5).map((perm) => (
+              <div
+                key={perm.id}
+                className="flex items-center justify-between gap-2 py-2.5"
+              >
+                <span className="truncate text-[12.5px] font-medium text-[var(--ink-primary)]">
+                  {perm.label}
+                </span>
+                <div className="inline-flex shrink-0 rounded-full bg-[var(--bg-subtle)] p-0.5">
+                  {MODE_OPTIONS.map((opt) => {
+                    const active = perm.mode === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => void onChangePermission(perm.id, opt.value)}
+                        className={`cursor-pointer rounded-full px-2 py-0.5 text-[10.5px] font-medium ${
+                          active
+                            ? opt.value === "off"
+                              ? "bg-rose-500 text-white"
+                              : opt.value === "ask_first"
+                                ? "bg-[var(--accent-blue)] text-white"
+                                : "bg-[var(--accent-green)] text-white"
+                            : "text-[var(--ink-secondary)]"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
 
         {/* Recent Activity Timeline */}
         <section className="flex flex-col gap-2">

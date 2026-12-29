@@ -8,6 +8,12 @@ import { WebSocketServer, WebSocket } from "ws";
 import { createNewTask, profile, tasks } from "./store.js";
 import { spriteRuntime } from "./sprites/service.js";
 import {
+  pollFlyAgentAuth,
+  startFlyAgentAuth,
+  verifyAndConnectSpritesToken,
+} from "./sprites/flyAuth.js";
+import { installSelectedAgentsOnSprite } from "./sprites/agentInstaller.js";
+import {
   clearWorkOSSessionCookie,
   completeWorkOSCallback,
   createWorkOSLoginUrl,
@@ -2691,6 +2697,83 @@ setInterval(() => {
     }
   }
 }, 60_000).unref();
+
+// === Fly.io Official Agentic Auth (fly.io/auth.md) & BYO Free Cloud PC ===
+app.post("/api/fly/agent-auth/start", async (req, res) => {
+  try {
+    const email = String(req.body?.email || "").trim();
+    if (!email || !email.includes("@")) {
+      res.status(400).json({ error: "A valid email address is required." });
+      return;
+    }
+    const result = await startFlyAgentAuth(email);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : "Failed to initiate Fly.io verification.",
+    });
+  }
+});
+
+app.post("/api/fly/agent-auth/poll", async (req, res) => {
+  try {
+    const claimToken = String(req.body?.claimToken || "").trim();
+    if (!claimToken) {
+      res.status(400).json({ error: "claimToken is required." });
+      return;
+    }
+    const result = await pollFlyAgentAuth({
+      claimToken,
+      tokenEndpoint: req.body?.tokenEndpoint,
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : "Failed to poll Fly.io claim status.",
+    });
+  }
+});
+
+app.post("/api/fly/connect-token", async (req, res) => {
+  try {
+    const token = String(req.body?.token || "").trim();
+    const result = await verifyAndConnectSpritesToken(token);
+    res.status(result.status === "connected" ? 200 : 400).json(result);
+  } catch (err) {
+    res.status(500).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : "Failed to verify Sprites token.",
+    });
+  }
+});
+
+app.post("/api/fly/agents/install", async (req, res) => {
+  try {
+    const agents = Array.isArray(req.body?.agents)
+      ? req.body.agents.map((a: unknown) => String(a))
+      : ["infinite", "claude", "opencode", "openclaw", "hermes", "codex", "vscode"];
+    const result = await installSelectedAgentsOnSprite({
+      agents,
+      spriteName: req.body?.spriteName ? String(req.body.spriteName) : undefined,
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : "Failed to install selected agents on Fly.io Sprite.",
+    });
+  }
+});
 
 const port = Number(process.env.PORT || 4000);
 server.listen(port, () => {

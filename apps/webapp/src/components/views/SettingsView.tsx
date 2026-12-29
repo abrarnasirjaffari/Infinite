@@ -8,10 +8,12 @@ import type {
   ChannelStatusSummary,
   DedicatedAgentIdentity,
   PermissionMode,
+  ScopedPermissionRule,
   SpriteCheckpointTestResult,
   SpriteStatusInfo,
   WorkOSAuthSession,
 } from "@infinite/shared";
+import type { DesktopRuntimeInfo } from "@/lib/desktopBridge";
 import { AppLogoOrb } from "../AppLogoOrb";
 
 interface SettingsViewProps {
@@ -20,6 +22,7 @@ interface SettingsViewProps {
   authSession: WorkOSAuthSession | null;
   agentIdentity: DedicatedAgentIdentity | null;
   channelStatus: ChannelStatusSummary | null;
+  desktopRuntime: DesktopRuntimeInfo | null;
   theme: "light" | "dark";
   onToggleTheme: () => void;
   onUpdateProfile: (next: AgentProfile) => void;
@@ -57,7 +60,47 @@ interface SettingsViewProps {
   }) => Promise<void>;
   onUnpairChannelTarget: (targetId: string) => Promise<void>;
   onTestChannelDispatch: () => Promise<void>;
+  onTestDesktopAlert: () => Promise<void>;
 }
+
+const FALLBACK_SETTINGS_PERMISSIONS: ScopedPermissionRule[] = [
+  {
+    id: "perm_deploy",
+    tool: "fly.deploy",
+    label: "Deploy to Fly.io",
+    description: "Publish live releases via zero-key Sprites Connector",
+    mode: "ask_first",
+    risk: "high",
+    requiresRole: "owner",
+  },
+  {
+    id: "perm_email",
+    tool: "email.send",
+    label: "Send emails & Slack updates",
+    description: "External messages require exact-preview sign-off",
+    mode: "ask_first",
+    risk: "medium",
+    requiresRole: "operator",
+  },
+  {
+    id: "perm_github_pr",
+    tool: "github.draft_pr",
+    label: "Open Draft PRs (infinite[bot])",
+    description: "1-hour repo-scoped token, self-merge hard blocked",
+    mode: "allowed",
+    risk: "low",
+    requiresRole: "operator",
+  },
+  {
+    id: "perm_delete",
+    tool: "destructive.delete",
+    label: "Delete repos, files, or databases",
+    description: "Disabled by default for deterministic safety",
+    mode: "off",
+    risk: "high",
+    requiresRole: "owner",
+  },
+];
 
 const MODE_LABELS: Array<{ value: PermissionMode; label: string }> = [
   { value: "allowed", label: "Allowed" },
@@ -71,6 +114,7 @@ export function SettingsView({
   authSession,
   agentIdentity,
   channelStatus,
+  desktopRuntime,
   theme,
   onToggleTheme,
   onUpdateProfile,
@@ -89,6 +133,7 @@ export function SettingsView({
   onClaimPairingCode,
   onUnpairChannelTarget,
   onTestChannelDispatch,
+  onTestDesktopAlert,
 }: SettingsViewProps) {
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(profile.name);
@@ -522,62 +567,66 @@ export function SettingsView({
       </div>
 
       {/* Scoped Tool Permissions (3-way switches backed by WorkOS role) */}
-      {authSession && authSession.permissions.length > 0 && (
-        <div className="flex flex-col gap-[14px] rounded-[22px] border border-[var(--border-card)] bg-[var(--bg-card)] p-[24px]">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-[16px] font-semibold text-[var(--ink-primary)]">
-                Scoped Permissions (WorkOS RBAC)
-              </h2>
-              <p className="mt-0.5 text-[13px] text-[var(--ink-secondary)]">
-                Control exactly what Infinite can run automatically, what pauses
-                at the Approval Firewall, and what is completely off.
-              </p>
-            </div>
+      <div className="flex flex-col gap-[14px] rounded-[22px] border border-[var(--border-card)] bg-[var(--bg-card)] p-[24px]">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-[16px] font-semibold text-[var(--ink-primary)]">
+              Scoped Permissions (WorkOS RBAC)
+            </h2>
+            <p className="mt-0.5 text-[13px] text-[var(--ink-secondary)]">
+              Control exactly what Infinite can run automatically, what pauses
+              at the Approval Firewall, and what is completely off.
+            </p>
           </div>
+          <span className="rounded-full bg-[var(--bg-subtle)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-secondary)]">
+            3-way switches · Allowed / Ask first / Off
+          </span>
+        </div>
 
-          <div className="flex flex-col">
-            {authSession.permissions.map((perm) => (
-              <div
-                key={perm.id}
-                className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] py-[12px] last:border-b-0"
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="text-[14px] font-medium text-[var(--ink-primary)]">
-                    {perm.label}
-                  </div>
-                  <div className="text-[12.5px] text-[var(--ink-secondary)]">
-                    {perm.description}
-                  </div>
+        <div className="flex flex-col">
+          {(authSession && authSession.permissions.length > 0
+            ? authSession.permissions
+            : FALLBACK_SETTINGS_PERMISSIONS
+          ).map((perm) => (
+            <div
+              key={perm.id}
+              className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] py-[12px] last:border-b-0"
+            >
+              <div className="min-w-0 flex-1">
+                <div className="text-[14px] font-medium text-[var(--ink-primary)]">
+                  {perm.label}
                 </div>
-                <div className="inline-flex shrink-0 rounded-full bg-[var(--bg-subtle)] p-[3px]">
-                  {MODE_LABELS.map((opt) => {
-                    const active = perm.mode === opt.value;
-                    return (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        onClick={() => onChangePermission(perm.id, opt.value)}
-                        className={`cursor-pointer rounded-full px-[11px] py-[5px] text-[12px] font-medium transition-colors ${
-                          active
-                            ? opt.value === "off"
-                              ? "bg-rose-500 text-white"
-                              : opt.value === "ask_first"
-                                ? "bg-[var(--accent-blue)] text-white"
-                                : "bg-[var(--accent-green)] text-white"
-                            : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    );
-                  })}
+                <div className="text-[12.5px] text-[var(--ink-secondary)]">
+                  {perm.description}
                 </div>
               </div>
-            ))}
-          </div>
+              <div className="inline-flex shrink-0 rounded-full bg-[var(--bg-subtle)] p-[3px]">
+                {MODE_LABELS.map((opt) => {
+                  const active = perm.mode === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => onChangePermission(perm.id, opt.value)}
+                      className={`cursor-pointer rounded-full px-[11px] py-[5px] text-[12px] font-medium transition-colors ${
+                        active
+                          ? opt.value === "off"
+                            ? "bg-rose-500 text-white"
+                            : opt.value === "ask_first"
+                              ? "bg-[var(--accent-blue)] text-white"
+                              : "bg-[var(--accent-green)] text-white"
+                          : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
         </div>
-      )}
+      </div>
 
       {/* 2-Column Channels & Connectors */}
       <div className="grid grid-cols-1 gap-[28px] lg:grid-cols-2">
@@ -604,6 +653,7 @@ export function SettingsView({
             {channels.map((ch) => {
               const isTg = ch.id === "telegram";
               const isSl = ch.id === "slack";
+              const isDesktop = ch.id === "desktop";
               const enabled = isTg
                 ? (channelStatus?.telegram.enabled ?? ch.enabled)
                 : isSl
@@ -617,12 +667,20 @@ export function SettingsView({
                   ? channelStatus?.slack.configured
                     ? "Live Web API"
                     : "Pairing Ready"
-                  : null;
+                  : isDesktop
+                    ? desktopRuntime?.isTauri
+                      ? `Tauri v2 (${desktopRuntime.os || "native"})`
+                      : "Tauri v2 / Web Alerts"
+                    : null;
               const subText = isTg && channelStatus
                 ? `${channelStatus.telegram.botHandle} · ${channelStatus.telegram.pairedCount} paired · Voice notes + 1-tap cards`
                 : isSl && channelStatus
                   ? `${channelStatus.slack.channelName} · ${channelStatus.slack.pairedCount} paired · Block Kit 1-tap cards`
-                  : ch.sub;
+                  : isDesktop
+                    ? desktopRuntime?.isTauri
+                      ? "System tray synced · Native OS Approval Firewall & 80% budget alerts active"
+                      : "Run `pnpm dev:desktop` for Tauri v2 tray or test native OS alerts now"
+                    : ch.sub;
 
               return (
                 <div
@@ -668,6 +726,21 @@ export function SettingsView({
                       />
                     </button>
                   </div>
+
+                  {isDesktop && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void onTestDesktopAlert()}
+                        className="cursor-pointer rounded-full bg-[var(--bg-subtle)] px-3 py-1 text-[11.5px] font-medium text-[var(--accent-blue)] hover:bg-[var(--bg-active-row)]"
+                      >
+                        Test OS Approval Alert
+                      </button>
+                      <span className="font-mono text-[11px] text-[var(--ink-secondary)]">
+                        pnpm dev:desktop
+                      </span>
+                    </div>
+                  )}
 
                   {(isTg || isSl) && (
                     <div className="flex flex-wrap items-center gap-2">

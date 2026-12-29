@@ -8,30 +8,30 @@ import { GITHUB_URL, SiteHeader, WEBAPP_URL } from "@/components/SiteHeader";
 const PLATFORMS = [
   {
     name: "macOS",
-    desc: "Apple Silicon & Intel · Menu-bar tray + native approval alerts",
-    file: "Infinite-0.1.0-universal.dmg",
+    desc: "Thin Tauri v2 (Apple Silicon & Intel) · Menu-bar tray + native OS Approval Firewall & 80% budget alerts",
+    file: "Infinite-0.1.0-universal.dmg · apps/desktop",
     cta: "Download for macOS",
   },
   {
     name: "Windows",
-    desc: "Windows 10/11 x64 · System tray + Windows toast alerts",
-    file: "Infinite-0.1.0-setup.exe",
+    desc: "Thin Tauri v2 (Windows 10/11 x64) · System tray status + Windows toast alerts + Emergency Stop",
+    file: "Infinite-0.1.0-setup.exe · apps/desktop",
     cta: "Download for Windows",
   },
   {
     name: "Linux",
-    desc: "AppImage & .deb · Freedesktop tray + approval daemon",
-    file: "Infinite-0.1.0-x86_64.AppImage",
+    desc: "Thin Tauri v2 (AppImage & .deb) · Freedesktop system tray + native approval notification bridge",
+    file: "Infinite-0.1.0-x86_64.AppImage · apps/desktop",
     cta: "Download for Linux",
   },
 ] as const;
 
 const LOCAL_SNIPPET = `git clone https://github.com/abrarnasirjaffari/Infinite.git && cd Infinite
 cp .env.example .env
-docker compose up --build`;
+pnpm infinite:doctor && pnpm dev:api`;
 
-const FLY_SNIPPET = `fly launch --config fly.toml
-fly secrets set GEMINI_API_KEY=... BOX_TOKEN=... WORKOS_API_KEY=...`;
+const FLY_SNIPPET = `pnpm dev:webapp & pnpm dev:desktop
+fly launch --config fly.toml`;
 
 export default function DownloadPage() {
   const [copied, setCopied] = useState<"local" | "fly" | null>(null);
@@ -163,17 +163,17 @@ export default function DownloadPage() {
                   $ cp .env.example .env
                 </p>
                 <p className="text-[11.5px] text-[#7a766d]">
-                  # 3. Launch Web App + Approval Firewall API
+                  # 3. Verify all 14 live health checks &amp; start Control Plane
                 </p>
                 <p className="text-[11.5px] font-medium text-[#f7f6f2]">
-                  $ docker compose up --build
+                  $ pnpm infinite:doctor &amp;&amp; pnpm dev:api
                 </p>
               </div>
 
               <div className="flex flex-col gap-[12px] p-[28px]">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[11px] font-bold text-[#34d399]">
-                    DEPLOY TO FLY.IO SPRITES + CHANNELS
+                    THIN TAURI V2 DESKTOP + FLY.IO SPRITES
                   </span>
                   <button
                     type="button"
@@ -194,24 +194,22 @@ export default function DownloadPage() {
                   </button>
                 </div>
                 <p className="text-[11.5px] text-[#7a766d]">
-                  # 1. Provision Control Plane &amp; persistent Firecracker
-                  Sprite
+                  # 1. Run WebApp (:3001) + Tauri v2 Desktop (Tray + OS Alerts)
                 </p>
                 <p className="text-[11.5px] font-medium text-[#f7f6f2]">
-                  $ fly launch --config fly.toml
+                  $ pnpm dev:webapp &amp;&amp; pnpm dev:desktop
                 </p>
                 <p className="text-[11.5px] text-[#7a766d]">
-                  # 2. Set connector secrets (0 raw keys inside Sprite VM)
+                  # 2. Deploy Control Plane &amp; sync zero-key Sprites Connectors
                 </p>
                 <p className="overflow-x-auto text-[11.5px] font-medium text-[#f7f6f2]">
-                  $ fly secrets set GEMINI_API_KEY=... BOX_TOKEN=...
-                  WORKOS_API_KEY=...
+                  $ fly launch --config fly.toml &amp;&amp; pnpm sprite:sync-connectors
                 </p>
                 <p className="text-[11.5px] text-[#7a766d]">
-                  # 3. Pair Telegram &amp; Slack in Profile -&gt; Channels
+                  # 3. Pair Telegram &amp; Slack or click Test OS Approval Alert
                 </p>
                 <p className="text-[11.5px] font-medium text-[#34d399]">
-                  -&gt; 1-tap Approval Firewall alerts on phone
+                  -&gt; 1-tap Approval Firewall alerts on Desktop, Web &amp; Phone
                 </p>
               </div>
             </div>

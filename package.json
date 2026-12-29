@@ -6,7 +6,9 @@
   "scripts": {
     "dev:website": "pnpm --filter @infinite/website dev",
     "dev:webapp": "pnpm --filter @infinite/webapp dev",
+    "dev:desktop": "pnpm --filter @infinite/desktop dev",
     "dev:api": "pnpm --filter @infinite/api dev",
+    "desktop:check": "pnpm --filter @infinite/desktop check",
     "sprite:provision": "pnpm --filter @infinite/api sprite:provision",
     "sprite:status": "pnpm --filter @infinite/api sprite:status",
     "sprite:test-checkpoint": "pnpm --filter @infinite/api sprite:test-checkpoint",

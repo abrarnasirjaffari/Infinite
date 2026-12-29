@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { CheckCircle2, Shield } from "lucide-react";
-import { AntigravityIcon } from "@/components/AntigravityIcon";
+import { AgentBrandTile, type AgentBrandId } from "@/components/AgentIcons";
+import { ChannelsShowcase } from "@/components/ChannelsShowcase";
 import { HeroAppWalkthrough } from "@/components/HeroAppWalkthrough";
 import { LogoOrb } from "@/components/LogoOrb";
 import { SiteFooter } from "@/components/SiteFooter";
@@ -54,20 +55,85 @@ const PARTNERS = [
 const EXAMPLES = [
   {
     title: "Launch a full product website",
-    body: "Plans every page, catches broken mobile layouts automatically, pauses before Fly.io deploy, and saves screenshots in Box.",
+    body: "CEO/CTO/CFO/CMO team plans all 4 pages, catches broken mobile layouts with Blood Browser, pauses before Fly.io deploy, and saves screenshots in Box.",
     meta: "$6.82 spent · 4 pages verified",
   },
   {
-    title: "Weekly competitor pricing brief",
-    body: "Browses competitor sites on a persistent Sprite, writes a clean executive PDF, and asks approval before posting to Slack.",
-    meta: "$1.85 spent · 12 sources cited",
+    title: "Fix an existing GitHub repo & Draft PR",
+    body: "Pick any GitHub URL or local folder, save a pre-edit Sprite snapshot, run Blood Browser QA, and open a Draft PR via infinite[bot] with 1-hour scoped tokens.",
+    meta: "$4.10 spent · Draft PR via infinite[bot]",
   },
   {
-    title: "Fix checkout bugs & open a PR",
-    body: "Reproduces the bug, runs Playwright tests inside the Sprite, saves an undo snapshot, and asks sign-off before opening the PR.",
-    meta: "$4.10 spent · 22 tests passed",
+    title: "Weekly competitor pricing brief",
+    body: "Browses competitor sites with Blood Browser inside a persistent Sprite, writes an executive brief, and asks approval before posting to Slack.",
+    meta: "$1.85 spent · 12 sources cited",
   },
 ] as const;
+
+const AGENT_STORE_CARDS: Array<{
+  id: AgentBrandId;
+  name: string;
+  meta: string;
+  desc: string;
+  badge: "Open Live ↗" | "Via Infinite";
+}> = [
+  {
+    id: "claude",
+    name: "Claude Code",
+    meta: "Pre-installed · CLI",
+    desc: "Deep multi-file edits, refactors, and full feature builds inside your Sprite.",
+    badge: "Via Infinite",
+  },
+  {
+    id: "opencode",
+    name: "OpenCode",
+    meta: "Pre-installed · Web + CLI",
+    desc: "Model-agnostic coding agent with standalone Web UI on its own Sprite URL.",
+    badge: "Open Live ↗",
+  },
+  {
+    id: "openclaw",
+    name: "OpenClaw",
+    meta: "1-Click Install · WebChat",
+    desc: "Multi-channel personal assistant with its own live WebChat & gateway.",
+    badge: "Open Live ↗",
+  },
+  {
+    id: "hermes",
+    name: "Hermes Agent",
+    meta: "1-Click Install · Nous",
+    desc: "Self-improving agent with persistent skills, memory & standalone Web UI.",
+    badge: "Open Live ↗",
+  },
+  {
+    id: "codex",
+    name: "Codex",
+    meta: "Pre-installed · OpenAI",
+    desc: "Autonomous code generation, test authoring, and existing-repo bugfixes.",
+    badge: "Via Infinite",
+  },
+  {
+    id: "antigravity",
+    name: "Antigravity",
+    meta: "Pre-installed · Google",
+    desc: "Google's agent-first workspace for browser QA, builds & multi-step runs.",
+    badge: "Via Infinite",
+  },
+  {
+    id: "cursor",
+    name: "Cursor",
+    meta: "Pre-installed · Agent CLI",
+    desc: "Cursor Agent CLI pre-installed inside your Fly.io Sprite for fast codebase edits.",
+    badge: "Via Infinite",
+  },
+  {
+    id: "vscode",
+    name: "VS Code Web",
+    meta: "1-Click Install · IDE",
+    desc: "Full browser IDE (code-server) attached directly to your Sprite files.",
+    badge: "Open Live ↗",
+  },
+];
 
 export default function LandingPage() {
   return (
@@ -75,33 +141,33 @@ export default function LandingPage() {
       <SiteHeader active="home" />
 
       <main className="mx-auto max-w-[1440px]">
-        {/* Section — Hero + Live App Walkthrough */}
-        <section className="flex flex-col gap-[36px] px-6 pb-[48px] pt-[60px] lg:px-[80px]">
-          <div className="flex flex-col items-start gap-[20px]">
-            <h1 className="anim-hero-title max-w-[760px] text-[36px] font-normal leading-[1.12] tracking-[-0.028em] text-[#1c1b18] sm:text-[48px]">
+        {/* Section — Hero + 4K Live-Work Card Shuffle Deck */}
+        <section className="flex flex-col gap-8 px-6 pb-12 pt-12 lg:px-20 lg:pt-14">
+          <div className="flex flex-col justify-between gap-6 lg:flex-row lg:items-end">
+            <h1 className="anim-hero-title max-w-[660px] text-[36px] font-normal leading-[1.09] tracking-[-0.03em] text-[#1c1b18] sm:text-[50px]">
               Give one goal and a budget.
               <br />
               Infinite ships verified work.
             </h1>
 
-            <div className="flex flex-wrap items-center gap-[12px]">
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-2 pb-1">
               <a
                 href={WEBAPP_URL}
-                className="inline-flex items-center justify-center rounded-full bg-[#23221d] px-[22px] py-[12px] text-[14.5px] font-medium text-[#f7f6f2] transition-colors hover:bg-[#34322b]"
+                className="inline-flex items-center justify-center rounded-full bg-[#1c1b18] px-5 py-2.5 text-[14px] font-medium text-[#f7f6f2] transition-colors hover:bg-[#32302a]"
               >
                 Open Live Web App
               </a>
               <Link
                 href="/download"
-                className="inline-flex items-center justify-center rounded-full bg-[#eae8e1] px-[20px] py-[12px] text-[14.5px] font-medium text-[#1c1b18] transition-colors hover:bg-[#e1ded5]"
+                className="text-[14px] font-medium text-[#1c1b18] underline decoration-[#cfcbb8] underline-offset-4 transition-colors hover:decoration-[#1c1b18]"
               >
-                Download Desktop App
+                Desktop App
               </Link>
               <Link
                 href="/docs"
-                className="pl-2 text-[14px] font-medium text-[#6b6960] transition-colors hover:text-[#1c1b18]"
+                className="text-[14px] font-medium text-[#6b6960] transition-colors hover:text-[#1c1b18]"
               >
-                Self-host in 3 commands -&gt;
+                Self-host &rarr;
               </Link>
             </div>
           </div>
@@ -134,6 +200,9 @@ export default function LandingPage() {
             ))}
           </div>
         </section>
+
+        {/* Interactive Channels Showcase (WebApp & Desktop, Telegram, Slack + Comparison) */}
+        <ChannelsShowcase />
 
         {/* Example 1 — Competitor Research (Non-Technical) */}
         <section className="px-6 py-[32px] lg:px-[80px]">
@@ -332,124 +401,61 @@ export default function LandingPage() {
           </div>
         </section>
 
-        {/* Section — Works With Your Favorite Agentic Platforms */}
-        <section className="flex flex-col gap-[28px] px-6 py-[56px] lg:px-[80px]">
+        {/* Section — 1-Click Agent Store & Live Per-Service Launch */}
+        <section className="flex flex-col gap-7 px-6 py-14 lg:px-20">
           <div className="flex flex-col items-start justify-between gap-4 lg:flex-row lg:items-end">
-            <div className="flex flex-col gap-[10px]">
+            <div className="flex flex-col gap-2">
               <h2 className="text-[28px] font-normal tracking-[-0.02em] text-[#1c1b18] sm:text-[34px]">
-                Works with your favorite agentic platforms.
+                Pick any agent. Run together or open live separately.
               </h2>
-              <p className="max-w-[680px] text-[15.5px] leading-[1.55] text-[#6b6960]">
-                Infinite leads the coding agents you already love inside its
-                persistent Fly.io Sprite — adding long-horizon planning,
-                automated quality checks, and the Approval Firewall to every
-                run.
+              <p className="max-w-[720px] text-[15px] leading-[1.55] text-[#6b6960]">
+                Pre-installed or 1-click installed on your free Fly.io PC. Each
+                web agent gets its own wake-on-demand HTTPS URL — $0 while idle.
               </p>
             </div>
-            <span className="shrink-0 font-[family-name:var(--font-inter)] text-[13px] font-medium text-[#0064d4]">
-              Pre-installed inside Fly.io Sprites
-            </span>
+            <Link
+              href="/onboarding"
+              className="shrink-0 font-mono text-[12px] font-medium text-[#0064d4] hover:underline"
+            >
+              Per-service HTTPS URLs · Fly.io Sprites 2 &rarr;
+            </Link>
           </div>
 
-          <div className="grid grid-cols-1 gap-[16px] sm:grid-cols-2 lg:grid-cols-4">
-            {/* Claude Code */}
-            <div className="flex flex-col gap-[14px] rounded-[14px] border border-[#e5e2d9] bg-white p-[24px]">
-              <div className="flex items-center gap-[12px]">
-                <div className="flex size-[42px] shrink-0 items-center justify-center rounded-[10px] border border-[#eae8e1] bg-[#f7f6f2]">
-                  <img
-                    alt="Claude Code"
-                    src="/assets/42f9607ebbcefd60.svg"
-                    width={24}
-                    height={24}
-                  />
-                </div>
-                <div>
-                  <div className="text-[16.5px] font-semibold text-[#1c1b18]">
-                    Claude Code
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            {AGENT_STORE_CARDS.map((agent) => {
+              const isLive = agent.badge.includes("Live");
+              return (
+                <Link
+                  key={agent.id}
+                  href={`/onboarding?agent=${agent.id}`}
+                  className="group flex flex-col gap-2.5 rounded-[14px] border border-[#e5e2d9] bg-white p-5 transition-colors hover:border-[#cfcbb8]"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <AgentBrandTile id={agent.id} />
+                      <span className="truncate text-[15.5px] font-semibold text-[#1c1b18]">
+                        {agent.name}
+                      </span>
+                    </div>
+                    <span
+                      className={`shrink-0 rounded-full px-2 py-0.5 font-mono text-[9.5px] font-medium ${
+                        isLive
+                          ? "bg-[#eff6ff] text-[#0064d4]"
+                          : "bg-[#efede7] text-[#6b6960]"
+                      }`}
+                    >
+                      {agent.badge}
+                    </span>
                   </div>
-                  <div className="font-[family-name:var(--font-inter)] text-[12px] text-[#6b6960]">
-                    Anthropic
+                  <div className="font-mono text-[10.5px] text-[#8c897e]">
+                    {agent.meta}
                   </div>
-                </div>
-              </div>
-              <p className="text-[13.5px] leading-[1.52] text-[#6b6960]">
-                Deep multi-file edits, refactors, and complex feature builds
-                inside your Sprite.
-              </p>
-            </div>
-
-            {/* OpenCode */}
-            <div className="flex flex-col gap-[14px] rounded-[14px] border border-[#e5e2d9] bg-white p-[24px]">
-              <div className="flex items-center gap-[12px]">
-                <div className="flex size-[42px] shrink-0 items-center justify-center overflow-hidden rounded-[10px] border border-[#eae8e1] bg-[#f7f6f2]">
-                  <img
-                    alt="OpenCode"
-                    src="/assets/167f74be9d8fe53a.svg"
-                    width={42}
-                    height={42}
-                  />
-                </div>
-                <div>
-                  <div className="text-[16.5px] font-semibold text-[#1c1b18]">
-                    OpenCode
-                  </div>
-                  <div className="font-[family-name:var(--font-inter)] text-[12px] text-[#6b6960]">
-                    Open Source
-                  </div>
-                </div>
-              </div>
-              <p className="text-[13.5px] leading-[1.52] text-[#6b6960]">
-                Fast model-agnostic coding &amp; UI execution with clean
-                terminal tool orchestration.
-              </p>
-            </div>
-
-            {/* Codex */}
-            <div className="flex flex-col gap-[14px] rounded-[14px] border border-[#e5e2d9] bg-white p-[24px]">
-              <div className="flex items-center gap-[12px]">
-                <div className="flex size-[42px] shrink-0 items-center justify-center rounded-[10px] border border-[#eae8e1] bg-[#f7f6f2]">
-                  <img
-                    alt="Codex"
-                    src="/assets/4af9df745be732b3.svg"
-                    width={24}
-                    height={24}
-                  />
-                </div>
-                <div>
-                  <div className="text-[16.5px] font-semibold text-[#1c1b18]">
-                    Codex
-                  </div>
-                  <div className="font-[family-name:var(--font-inter)] text-[12px] text-[#6b6960]">
-                    OpenAI
-                  </div>
-                </div>
-              </div>
-              <p className="text-[13.5px] leading-[1.52] text-[#6b6960]">
-                Autonomous cloud-grade code generation, bug fixes, and automated
-                test authoring.
-              </p>
-            </div>
-
-            {/* Antigravity */}
-            <div className="flex flex-col gap-[14px] rounded-[14px] border border-[#e5e2d9] bg-white p-[24px]">
-              <div className="flex items-center gap-[12px]">
-                <div className="flex size-[42px] shrink-0 items-center justify-center rounded-[10px] border border-[#eae8e1] bg-[#f7f6f2]">
-                  <AntigravityIcon />
-                </div>
-                <div>
-                  <div className="text-[16.5px] font-semibold text-[#1c1b18]">
-                    Antigravity
-                  </div>
-                  <div className="font-[family-name:var(--font-inter)] text-[12px] text-[#6b6960]">
-                    Google
-                  </div>
-                </div>
-              </div>
-              <p className="text-[13.5px] leading-[1.52] text-[#6b6960]">
-                Agent-first workspace tasks, browser verification, and
-                Gemini-native workflows.
-              </p>
-            </div>
+                  <p className="text-[13px] leading-[1.52] text-[#6b6960]">
+                    {agent.desc}
+                  </p>
+                </Link>
+              );
+            })}
           </div>
         </section>
       </main>

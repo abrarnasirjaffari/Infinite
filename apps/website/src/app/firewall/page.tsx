@@ -52,6 +52,29 @@ const GATED_ACTIONS = [
   },
 ] as const;
 
+const SAFETY_PRIMITIVES = [
+  {
+    tag: "CRYPTOGRAPHIC LOCK",
+    title: "SHA-256 commandHash + 1-Time confirmToken",
+    desc: "Every approval locks the exact command preview hash and mints a single-use token. Tampered payloads or replayed clicks return HTTP 409 immediately.",
+  },
+  {
+    tag: "BUDGET & SPIKE GUARDS",
+    title: ">20% Cost-Spike Hold & 80% / 100% Cap",
+    desc: "Even if you granted Approve for Task, any >20% cost spike re-locks the Firewall. Pause-proof ledger warns at 80% and freezes at 100% with 0 active workers.",
+  },
+  {
+    tag: "WORKOS RBAC",
+    title: "3-Way Tool Switches (Allowed / Ask First / Off)",
+    desc: "Control each tool from Settings or the Tap-Avatar drawer. Allow safe Draft PRs, require Ask first for deploys/sends, and keep destructive deletes Off.",
+  },
+  {
+    tag: "DEDICATED AGENT IDENTITY",
+    title: "Own Email, infinite[bot] & Approval-Gated X",
+    desc: "AgentMail auto-scrubs OTP codes & password-reset links, infinite[bot] mints 1-hour repo-scoped tokens (no self-merge), and 1-click revoke cuts access instantly.",
+  },
+] as const;
+
 export default function ApprovalFirewallPage() {
   return (
     <div className="min-h-screen bg-[#f7f6f2] text-[#1c1b18]">
@@ -137,6 +160,31 @@ export default function ApprovalFirewallPage() {
                 </h3>
                 <p className="text-[13.5px] leading-[1.5] text-[#6b6960]">
                   {action.desc}
+                </p>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        {/* Shipped Deterministic Safety Primitives */}
+        <section className="flex flex-col gap-[24px] px-6 pb-[24px] pt-[48px] lg:px-[80px]">
+          <h2 className="text-[28px] font-normal tracking-[-0.018em] text-[#1c1b18] sm:text-[32px]">
+            Deterministic safety primitives under the hood.
+          </h2>
+          <div className="grid grid-cols-1 gap-[16px] md:grid-cols-2">
+            {SAFETY_PRIMITIVES.map((prim) => (
+              <div
+                key={prim.title}
+                className="flex flex-col gap-[10px] rounded-[14px] border border-[#e5e2d9] bg-white p-[24px]"
+              >
+                <span className="font-mono text-[10.5px] font-semibold tracking-wide text-[#0064d4]">
+                  {prim.tag}
+                </span>
+                <h3 className="text-[18px] font-medium text-[#1c1b18]">
+                  {prim.title}
+                </h3>
+                <p className="text-[14px] leading-[1.55] text-[#6b6960]">
+                  {prim.desc}
                 </p>
               </div>
             ))}

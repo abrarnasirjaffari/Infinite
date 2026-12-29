@@ -1,0 +1,25 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Default capabilities for Infinite thin Tauri v2 desktop shell (system tray + native OS Approval Firewall alerts)",
+  "windows": ["main"],
+  "remote": {
+    "urls": [
+      "http://localhost:3001/*",
+      "http://127.0.0.1:3001/*",
+      "https://*.fly.dev/*"
+    ]
+  },
+  "permissions": [
+    "core:default",
+    "core:event:default",
+    "core:window:allow-show",
+    "core:window:allow-hide",
+    "core:window:allow-set-focus",
+    "core:window:allow-unminimize",
+    "notification:default",
+    "notification:allow-is-permission-granted",
+    "notification:allow-request-permission",
+    "notification:allow-notify"
+  ]
+}

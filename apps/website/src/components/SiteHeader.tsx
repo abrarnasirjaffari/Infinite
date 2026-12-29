@@ -3,15 +3,18 @@ import { LogoOrb } from "./LogoOrb";
 
 export const WEBAPP_URL =
   process.env.NEXT_PUBLIC_WEBAPP_URL || "http://localhost:3001";
+export const API_URL =
+  process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000";
 export const GITHUB_URL = "https://github.com/abrarnasirjaffari/Infinite";
 
-export type ActiveNav = "home" | "firewall" | "docs" | "download";
+export type ActiveNav = "home" | "firewall" | "docs" | "download" | "blog";
 
 const NAV_ITEMS: Array<{ id: ActiveNav; label: string; href: string }> = [
   { id: "home", label: "Home", href: "/" },
   { id: "firewall", label: "Approval Firewall", href: "/firewall" },
   { id: "docs", label: "Docs", href: "/docs" },
   { id: "download", label: "Download & Self-Host", href: "/download" },
+  { id: "blog", label: "Blog", href: "/blog" },
 ];
 
 export function SiteHeader({ active }: { active: ActiveNav }) {
@@ -63,6 +66,12 @@ export function SiteHeader({ active }: { active: ActiveNav }) {
             />
             <span>GitHub</span>
           </a>
+          <Link
+            href="/login"
+            className="hidden text-[13.5px] font-medium text-[#1c1b18] transition-colors hover:text-[#0064d4] sm:inline"
+          >
+            Sign in
+          </Link>
           <a
             href={WEBAPP_URL}
             className="inline-flex items-center justify-center rounded-full bg-[#23221d] px-[18px] py-[9px] text-[13.5px] font-medium text-[#f7f6f2] transition-colors hover:bg-[#34322b]"

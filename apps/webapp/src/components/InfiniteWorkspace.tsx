@@ -98,6 +98,14 @@ import {
   FALLBACK_TASKS,
   INITIAL_SIDE_CHATS,
 } from "@/lib/fallbackData";
+import {
+  detectDesktopRuntime,
+  notifyApprovalFirewall,
+  notifyBudgetWarning,
+  subscribeDesktopTrayEvents,
+  syncDesktopTray,
+  type DesktopRuntimeInfo,
+} from "@/lib/desktopBridge";
 import { AvatarActivityDrawer } from "./AvatarActivityDrawer";
 import { LivePreviewCanvas } from "./LivePreviewCanvas";
 import { MuseDock, type AppScreen } from "./MuseDock";
@@ -145,7 +153,11 @@ export function InfiniteWorkspace() {
     null
   );
   const [avatarDrawerOpen, setAvatarDrawerOpen] = useState(false);
+  const [desktopRuntime, setDesktopRuntime] =
+    useState<DesktopRuntimeInfo | null>(null);
   const lastEscPressRef = useRef<number>(0);
+  const lastAlertedApprovalIdRef = useRef<string | null>(null);
+  const lastBudgetAlertPctRef = useRef<number>(0);
   const [authSession, setAuthSession] = useState<WorkOSAuthSession | null>(
     null
   );
@@ -160,6 +172,20 @@ export function InfiniteWorkspace() {
 
   const selectedTask =
     tasks.find((t) => t.id === selectedId) ?? tasks[0] ?? FALLBACK_TASKS[0];
+
+  const selectedBudgetPct = Math.min(
+    100,
+    Math.round(
+      (selectedTask.spentUsd / Math.max(0.01, selectedTask.budgetCapUsd)) * 100
+    )
+  );
+  const selectedBudgetWarning80 =
+    selectedBudgetPct >= 80 ||
+    Boolean(selectedTask.resilience?.budgetLedger?.warning80Emitted);
+  const selectedBudgetHardStopped =
+    selectedBudgetPct >= 100 ||
+    Boolean(selectedTask.resilience?.budgetLedger?.hardCapTripped) ||
+    selectedTask.status === "stopped";
 
   const mergedHistory: ApprovalRequest[] = [
     ...selectedTask.approvalHistory,
@@ -176,6 +202,83 @@ export function InfiniteWorkspace() {
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
   }, [theme]);
+
+  // Detect Tauri v2 Desktop shell & subscribe to system tray menu events
+  useEffect(() => {
+    let unsub: (() => void) | null = null;
+    void detectDesktopRuntime().then((info) => setDesktopRuntime(info));
+    void subscribeDesktopTrayEvents({
+      onNavigate: (screen) => {
+        if (
+          screen === "chat" ||
+          screen === "goals" ||
+          screen === "approvals" ||
+          screen === "library" ||
+          screen === "settings"
+        ) {
+          setActiveScreen(screen);
+        }
+      },
+      onEmergencyStop: () => {
+        void handleInstantCommand("stop", "desktop-tray");
+      },
+    }).then((fn) => {
+      unsub = fn;
+    });
+    return () => {
+      unsub?.();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Sync Tauri v2 System Tray & fire native OS alerts on Approval Firewall / 80% Budget
+  useEffect(() => {
+    const pendingCount = tasks.filter((t) => Boolean(t.pendingApproval)).length;
+    void syncDesktopTray({
+      statusLabel: selectedTask.statusHeadline || selectedTask.title,
+      pendingApprovals: pendingCount,
+      budgetPct: selectedBudgetPct,
+    });
+
+    if (
+      selectedTask.pendingApproval &&
+      lastAlertedApprovalIdRef.current !== selectedTask.pendingApproval.id
+    ) {
+      // Avoid firing a noisy alert on initial fallback mount; fire when API connected or user starts a new task
+      if (lastAlertedApprovalIdRef.current !== null || apiConnected) {
+        void notifyApprovalFirewall({
+          title: selectedTask.pendingApproval.title,
+          body: `${selectedTask.pendingApproval.snapshotId} armed · ${selectedTask.pendingApproval.plainSummary}`,
+          taskId: selectedTask.id,
+          estimatedCostUsd: selectedTask.pendingApproval.estimatedCostUsd,
+        });
+      }
+      lastAlertedApprovalIdRef.current = selectedTask.pendingApproval.id;
+    }
+
+    if (selectedBudgetPct >= 100 && lastBudgetAlertPctRef.current < 100) {
+      lastBudgetAlertPctRef.current = 100;
+      void notifyBudgetWarning({
+        spentUsd: selectedTask.spentUsd,
+        budgetCapUsd: selectedTask.budgetCapUsd,
+        pct: 100,
+      });
+    } else if (selectedBudgetPct >= 80 && lastBudgetAlertPctRef.current < 80) {
+      lastBudgetAlertPctRef.current = 80;
+      void notifyBudgetWarning({
+        spentUsd: selectedTask.spentUsd,
+        budgetCapUsd: selectedTask.budgetCapUsd,
+        pct: selectedBudgetPct,
+      });
+    } else if (selectedBudgetPct < 80) {
+      lastBudgetAlertPctRef.current = 0;
+    }
+  }, [
+    tasks,
+    selectedTask,
+    selectedBudgetPct,
+    apiConnected,
+  ]);
 
   useEffect(() => {
     let active = true;
@@ -1194,12 +1297,34 @@ export function InfiniteWorkspace() {
     }
   }
 
+  async function handleTestDesktopAlert() {
+    const pending = selectedTask.pendingApproval;
+    const channel = await notifyApprovalFirewall({
+      title: pending?.title || "Publish to acme-cloud.fly.dev?",
+      body: pending
+        ? `${pending.snapshotId} armed · ${pending.plainSummary}`
+        : "Snapshot #14 saved · 0 raw keys inside Fly.io Sprite · Tap Approve Once or Undo.",
+      taskId: selectedTask.id,
+      estimatedCostUsd: pending?.estimatedCostUsd ?? 0.18,
+    });
+    showToast(
+      channel === "tauri"
+        ? "Sent native OS Approval Firewall alert via Tauri v2 tray."
+        : channel === "web"
+          ? "Sent OS browser notification (Tauri v2 tray active in Desktop App)."
+          : "Enable browser notifications or launch `pnpm dev:desktop` for Tauri v2 OS alerts."
+    );
+  }
+
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-[var(--bg-app)] text-[var(--ink-primary)]">
       <MuseDock
         activeScreen={activeScreen}
         onSelectScreen={setActiveScreen}
         hasPendingApproval={Boolean(selectedTask.pendingApproval)}
+        budgetWarning80={selectedBudgetWarning80}
+        budgetHardStopped={selectedBudgetHardStopped}
+        desktopRuntime={desktopRuntime}
         theme={theme}
         onToggleTheme={() =>
           setTheme((prev) => (prev === "light" ? "dark" : "light"))
@@ -1239,6 +1364,7 @@ export function InfiniteWorkspace() {
             onDecideApproval={handleDecideApproval}
             onInstantCommand={handleInstantCommand}
             onOpenPreview={() => setPreviewOpen(true)}
+            onOpenBudget={() => setActiveScreen("library")}
             onVoicePrompt={handleVoicePrompt}
             voiceListening={voiceListening}
             submitting={submitting}
@@ -1309,6 +1435,7 @@ export function InfiniteWorkspace() {
             authSession={authSession}
             agentIdentity={agentIdentity}
             channelStatus={channelStatus}
+            desktopRuntime={desktopRuntime}
             theme={theme}
             onToggleTheme={() =>
               setTheme((prev) => (prev === "light" ? "dark" : "light"))
@@ -1332,6 +1459,7 @@ export function InfiniteWorkspace() {
             onClaimPairingCode={handleClaimPairingCode}
             onUnpairChannelTarget={handleUnpairChannelTarget}
             onTestChannelDispatch={handleTestChannelDispatch}
+            onTestDesktopAlert={handleTestDesktopAlert}
           />
         )}
       </main>
@@ -1349,6 +1477,7 @@ export function InfiniteWorkspace() {
           handleUpdateAgentIdentity("agentmail", { filterOtpEmails: enabled })
         }
         onOpenSettings={() => setActiveScreen("settings")}
+        onOpenLibrary={() => setActiveScreen("library")}
       />
 
       {/* Interactive Deepgram Voice Panel (Live Partial Pre-Warm + Voice Approval) */}

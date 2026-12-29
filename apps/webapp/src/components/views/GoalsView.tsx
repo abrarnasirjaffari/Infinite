@@ -13,6 +13,7 @@ import type {
 } from "@infinite/shared";
 import {
   Activity,
+  AlertTriangle,
   BookOpen,
   CheckCircle2,
   Clock,
@@ -24,6 +25,7 @@ import {
   Trash2,
   Zap,
 } from "lucide-react";
+import { RoleBadge } from "../RoleBadge";
 
 interface GoalsViewProps {
   task: AgentTask;
@@ -107,6 +109,11 @@ export function GoalsView({
     }
   }
   const doneCount = task.checklist.filter((c) => c.status === "done").length;
+  const budgetPct = Math.min(
+    100,
+    Math.round((task.spentUsd / Math.max(0.01, task.budgetCapUsd)) * 100)
+  );
+  const warning80 = budgetPct >= 80 || Boolean(task.resilience?.budgetLedger?.warning80Emitted);
 
   return (
     <div className="flex h-full min-w-0 flex-1 flex-col gap-[32px] overflow-y-auto bg-[var(--bg-app)] px-6 py-8 lg:px-[72px] lg:py-[44px]">
@@ -149,13 +156,27 @@ export function GoalsView({
                       : "New Project"}
                 </span>
               </div>
-              <p className="text-[13px] text-[var(--ink-secondary)]">
-                {doneCount} of {task.checklist.length} steps done · $
-                {task.spentUsd.toFixed(2)} of ${task.budgetCapUsd.toFixed(2)}{" "}
-                budget
-                {task.plan
-                  ? ` · 80% guard at $${task.plan.budgetAllocation.warningThresholdUsd.toFixed(2)}`
-                  : ""}
+              <p className="flex flex-wrap items-center gap-[6px] text-[13px] text-[var(--ink-secondary)]">
+                <span>
+                  {doneCount} of {task.checklist.length} steps done · $
+                  {task.spentUsd.toFixed(2)} of ${task.budgetCapUsd.toFixed(2)}{" "}
+                  budget
+                </span>
+                {warning80 ? (
+                  <span className="inline-flex items-center gap-[4px] rounded-full bg-amber-500/15 px-[8px] py-[1px] text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+                    <AlertTriangle className="size-[11px]" />
+                    {budgetPct >= 100
+                      ? "100% Hard Stop"
+                      : `80% Warning (${budgetPct}%)`}
+                  </span>
+                ) : (
+                  task.plan && (
+                    <span>
+                      · 80% guard at $
+                      {task.plan.budgetAllocation.warningThresholdUsd.toFixed(2)}
+                    </span>
+                  )
+                )}
               </p>
               {task.plan && (
                 <div className="mt-[2px] flex flex-wrap items-center gap-[8px] text-[11.5px] text-[var(--ink-secondary)]">
@@ -222,9 +243,7 @@ export function GoalsView({
                           {step.title}
                         </span>
                         {step.executiveRole && (
-                          <span className="rounded-full bg-[var(--bg-subtle)] px-[7px] py-[1px] text-[10.5px] font-semibold text-[var(--ink-primary)]">
-                            {step.executiveRole}
-                          </span>
+                          <RoleBadge role={step.executiveRole} size="xs" />
                         )}
                         {typeof step.estimatedCostUsd === "number" && (
                           <span className="text-[11px] text-[var(--ink-secondary)]">
@@ -362,9 +381,7 @@ export function GoalsView({
                 <div className="min-w-0">
                   <div className="flex items-center gap-[6px]">
                     {worker.executiveRole && (
-                      <span className="rounded-full bg-[var(--bg-subtle)] px-[7px] py-[1px] text-[10.5px] font-semibold text-[var(--ink-primary)]">
-                        {worker.executiveRole}
-                      </span>
+                      <RoleBadge role={worker.executiveRole} size="xs" />
                     )}
                     <span className="truncate text-[13px] font-medium text-[var(--ink-primary)]">
                       {worker.role.replace(/^(CEO|CTO|CFO|CMO)\s*·\s*/i, "")} ·{" "}

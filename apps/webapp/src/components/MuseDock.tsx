@@ -10,6 +10,7 @@ import {
   Sun,
 } from "lucide-react";
 import { AppLogoOrb } from "./AppLogoOrb";
+import type { DesktopRuntimeInfo } from "@/lib/desktopBridge";
 
 export type AppScreen = "chat" | "goals" | "approvals" | "library" | "settings";
 
@@ -17,6 +18,9 @@ interface MuseDockProps {
   activeScreen: AppScreen;
   onSelectScreen: (screen: AppScreen) => void;
   hasPendingApproval: boolean;
+  budgetWarning80?: boolean;
+  budgetHardStopped?: boolean;
+  desktopRuntime?: DesktopRuntimeInfo | null;
   theme: "light" | "dark";
   onToggleTheme: () => void;
   onOpenAvatarDrawer: () => void;
@@ -28,6 +32,9 @@ export function MuseDock({
   activeScreen,
   onSelectScreen,
   hasPendingApproval,
+  budgetWarning80,
+  budgetHardStopped,
+  desktopRuntime,
   theme,
   onToggleTheme,
   onOpenAvatarDrawer,
@@ -98,16 +105,40 @@ export function MuseDock({
         <button
           type="button"
           onClick={() => onSelectScreen("library")}
-          title="Proof & Budget"
+          title={
+            budgetHardStopped
+              ? "Proof & Budget — 100% Hard Cap Reached"
+              : budgetWarning80
+                ? "Proof & Budget — 80% Budget Warning Active"
+                : "Proof, Budget & Memory"
+          }
           aria-label="Proof & Budget"
           aria-current={activeScreen === "library" ? "page" : undefined}
           className={navBtnClass(activeScreen === "library")}
         >
           <Folder className="size-[20px]" strokeWidth={1.8} />
+          {(budgetHardStopped || budgetWarning80) && activeScreen !== "library" && (
+            <span
+              className={`absolute right-[7px] top-[8px] size-[7px] rounded-full ${
+                budgetHardStopped ? "bg-[var(--accent-red)]" : "bg-amber-500"
+              }`}
+              aria-label={
+                budgetHardStopped ? "Budget hard cap reached" : "80% budget warning"
+              }
+            />
+          )}
         </button>
       </nav>
 
       <div className="flex flex-col items-center gap-[10px]">
+        {desktopRuntime?.isTauri && (
+          <span
+            title={`Tauri v2 Desktop · System Tray & Native OS Alerts (${desktopRuntime.os || "desktop"})`}
+            className="rounded-full bg-[var(--bg-success-soft)] px-[6px] py-[2px] font-mono text-[9px] font-semibold text-[var(--accent-green)]"
+          >
+            T2
+          </span>
+        )}
         <button
           type="button"
           onClick={onToggleTheme}

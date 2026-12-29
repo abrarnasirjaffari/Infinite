@@ -276,8 +276,28 @@ export async function createTask(
     credentials: "include",
     body: JSON.stringify({ instruction, budgetCapUsd, projectContext }),
   });
-  if (!res.ok) throw new Error("Failed to start task");
+  if (!res.ok) {
+    const data = await res.json().catch(() => null);
+    throw new Error(data?.error || "Failed to start task");
+  }
   const data = await res.json();
+  return data.task;
+}
+
+export async function sendTaskChatMessage(
+  taskId: string,
+  message: string
+): Promise<AgentTask> {
+  const res = await fetch(`${API_URL}/api/tasks/${encodeURIComponent(taskId)}/message`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify({ message }),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok) {
+    throw new Error(data?.error || "Failed to send message");
+  }
   return data.task;
 }
 

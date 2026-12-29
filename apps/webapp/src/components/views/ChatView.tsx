@@ -1,10 +1,12 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   AgentTask,
   ApprovalScope,
   BrainStatusInfo,
+  ChatMessage,
+  ChatMessageOption,
   InstantCommandAction,
   LocalProjectEntry,
   ProjectContext,
@@ -13,12 +15,15 @@ import type {
 import {
   AlertTriangle,
   ArrowUp,
+  Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
+  Copy,
   FolderGit2,
   FolderOpen,
   FolderPlus,
-  Layers,
   Mic,
   PanelRight,
   Phone,
@@ -28,8 +33,6 @@ import {
   Search,
   Shield,
   Square,
-  Terminal,
-  Zap,
 } from "lucide-react";
 import { AppLogoOrb } from "../AppLogoOrb";
 import { RoleBadge } from "../RoleBadge";
@@ -47,6 +50,7 @@ interface ChatViewProps {
     budgetCap: number,
     projectContext?: TaskProjectInput
   ) => Promise<void>;
+  onSendMessage: (taskId: string, message: string) => Promise<void>;
   onInspectProject: (input: TaskProjectInput) => Promise<ProjectContext | null>;
   onDecideApproval: (
     decision: "approve" | "reject",
@@ -66,6 +70,55 @@ interface ChatViewProps {
   submitting: boolean;
 }
 
+const INVISIBLE_PROMPT_CHARS_RE =
+  /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF\u00AD\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
+
+function cleanPromptText(raw: string): string {
+  return raw.replace(INVISIBLE_PROMPT_CHARS_RE, "").trim();
+}
+
+function isSafeHttpUrl(url: string | undefined): url is string {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+// XSS-safe renderer for crisp Muse-style short paragraphs + **bold** highlights
+function renderMuseText(text: string) {
+  const paragraphs = text.split(/\n{2,}/);
+  return paragraphs.map((para, pIdx) => {
+    const lines = para.split("\n");
+    return (
+      <p key={pIdx} className={pIdx > 0 ? "mt-[10px]" : undefined}>
+        {lines.map((line, lIdx) => {
+          const parts = line.split(/(\*\*[^*]+\*\*)/g);
+          return (
+            <span key={lIdx}>
+              {lIdx > 0 && <br />}
+              {parts.map((part, idx) =>
+                part.startsWith("**") && part.endsWith("**") && part.length > 4 ? (
+                  <strong
+                    key={idx}
+                    className="font-semibold text-[var(--ink-bubble-agent)]"
+                  >
+                    {part.slice(2, -2)}
+                  </strong>
+                ) : (
+                  <span key={idx}>{part}</span>
+                )
+              )}
+            </span>
+          );
+        })}
+      </p>
+    );
+  });
+}
+
 export function ChatView({
   tasks,
   selectedTask,
@@ -73,6 +126,7 @@ export function ChatView({
   localProjects,
   onSelectTask,
   onStartGoal,
+  onSendMessage,
   onInspectProject,
   onDecideApproval,
   onInstantCommand,
@@ -86,6 +140,8 @@ export function ChatView({
 }: ChatViewProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const [showInspector, setShowInspector] = useState(true);
+  const [showDetails, setShowDetails] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [prompt, setPrompt] = useState("");
   const [budgetCap, setBudgetCap] = useState<number>(
     selectedTask?.budgetCapUsd || 15
@@ -96,6 +152,71 @@ export function ChatView({
   const [inspectedPreview, setInspectedPreview] =
     useState<ProjectContext | null>(null);
   const [inspecting, setInspecting] = useState(false);
+  const threadEndRef = useRef<HTMLDivElement | null>(null);
+
+  const threadMessages = useMemo<ChatMessage[]>(() => {
+    if (!selectedTask) return [];
+    if (selectedTask.chatMessages && selectedTask.chatMessages.length > 0) {
+      return selectedTask.chatMessages;
+    }
+    // Synthesize concise Muse-style bubbles for older tasks without chatMessages
+    const msgs: ChatMessage[] = [
+      {
+        id: `${selectedTask.id}_u0`,
+        role: "user",
+        text: selectedTask.instruction,
+        createdAt: selectedTask.createdAt,
+      },
+      {
+        id: `${selectedTask.id}_a0`,
+        role: "assistant",
+        text:
+          selectedTask.status === "completed"
+            ? `Done. Published under **$${selectedTask.spentUsd.toFixed(2)}**.`
+            : `On it. Running on **${selectedTask.spriteName}** (**$${selectedTask.budgetCapUsd.toFixed(0)}** cap).`,
+        createdAt: selectedTask.createdAt,
+      },
+    ];
+    if (selectedTask.pendingApproval) {
+      const p = selectedTask.pendingApproval;
+      const costStr = `$${p.estimatedCostUsd.toFixed(2)}`;
+      msgs.push({
+        id: `${selectedTask.id}_fw`,
+        role: "assistant",
+        text: `Ready. **${p.snapshotId}** saved.\n\n**${p.title}** (${costStr}) — go ahead?`,
+        createdAt: selectedTask.createdAt,
+        options: [
+          {
+            id: `opt_once_${p.id}`,
+            label: `Approve once (${costStr})`,
+            action: "approve_once",
+          },
+          ...(p.allowForTaskScope !== false &&
+          p.type !== "delete" &&
+          !p.costSpikeTriggered
+            ? [
+                {
+                  id: `opt_task_${p.id}`,
+                  label: "Approve for this task",
+                  action: "approve_for_task" as const,
+                },
+              ]
+            : []),
+          {
+            id: `opt_undo_${p.id}`,
+            label: `Reject & undo to ${p.snapshotId}`,
+            action: "reject_undo",
+            danger: true,
+          },
+        ],
+      });
+    }
+    return msgs;
+  }, [selectedTask]);
+
+  useEffect(() => {
+    threadEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [threadMessages.length, selectedTask?.id]);
 
   async function handleInspectCurrentProject() {
     if (projectMode === "new" || inspecting) return;
@@ -127,9 +248,9 @@ export function ChatView({
       title: t.title,
       subtitle:
         t.status === "completed"
-          ? `Published · $${t.spentUsd.toFixed(2)}`
+          ? `Done · $${t.spentUsd.toFixed(2)}`
           : t.status === "awaiting_approval"
-            ? `Waiting approval · $${t.spentUsd.toFixed(2)}`
+            ? `Needs approval · $${t.spentUsd.toFixed(2)}`
             : t.status === "stopped"
               ? `Stopped · $${t.spentUsd.toFixed(2)}`
               : `Working · $${t.spentUsd.toFixed(2)}`,
@@ -148,10 +269,13 @@ export function ChatView({
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!prompt.trim() || submitting) return;
-    const text = prompt.trim();
+    const text = cleanPromptText(prompt);
+    if (!text || submitting) {
+      if (!text && prompt.length > 0) setPrompt("");
+      return;
+    }
 
-    // Freefall-style instant zero-AI commands (~25ms, $0.00 cost) right from Chat
+    // Freefall-style instant zero-AI commands ($0.00 cost)
     const cmdLower = text.toLowerCase();
     const instantMap: Record<string, InstantCommandAction> = {
       stop: "stop",
@@ -172,6 +296,14 @@ export function ChatView({
       return;
     }
 
+    setPrompt("");
+
+    // Multi-turn reply inside the open conversation, or start a new goal if none selected
+    if (selectedTask) {
+      await onSendMessage(selectedTask.id, text);
+      return;
+    }
+
     const projectContext: TaskProjectInput =
       projectMode === "existing_github"
         ? {
@@ -186,8 +318,30 @@ export function ChatView({
               localPath: repoOrPath.trim() || "F:\\HackMas",
             }
           : { mode: "new" };
-    setPrompt("");
+
     await onStartGoal(text, budgetCap, projectContext);
+  }
+
+  async function handleOptionClick(opt: ChatMessageOption) {
+    if (submitting) return;
+    if (opt.action === "approve_once") {
+      await onDecideApproval("approve", "web", "once");
+    } else if (opt.action === "approve_for_task") {
+      await onDecideApproval("approve", "web", "for_task");
+    } else if (opt.action === "reject_undo") {
+      await onDecideApproval("reject", "web", "once");
+    } else if (opt.action === "open_preview") {
+      onOpenPreview();
+    } else if (opt.action === "reply" && selectedTask && opt.replyText) {
+      await onSendMessage(selectedTask.id, opt.replyText);
+    }
+  }
+
+  function handleCopyMessage(msg: ChatMessage) {
+    void navigator.clipboard?.writeText(msg.text.replace(/\*\*/g, "")).then(() => {
+      setCopiedId(msg.id);
+      setTimeout(() => setCopiedId((cur) => (cur === msg.id ? null : cur)), 1500);
+    });
   }
 
   const budgetPct = selectedTask
@@ -212,7 +366,6 @@ export function ChatView({
 
   const activeSnapshot = selectedTask?.checkpoints[0]?.label || "None yet";
 
-  // Condensed right inspector list with executive role badges
   const inspectorSteps = selectedTask
     ? selectedTask.checklist.slice(0, 6).map((item) => ({
         label: item.title,
@@ -226,12 +379,8 @@ export function ChatView({
       }))
     : [];
 
-  const hasDeliverablePreview = Boolean(
-    selectedTask &&
-      (selectedTask.previewUrl ||
-        (selectedTask.workerRuns && selectedTask.workerRuns.length > 0) ||
-        (selectedTask.qualityReports && selectedTask.qualityReports.length > 0))
-  );
+  const latestQaScore = selectedTask?.qualityReports?.[0]?.finalScore;
+  const roleCount = selectedTask?.plan?.activeRoles.length ?? 0;
 
   return (
     <div className="flex h-full min-w-0 flex-1 overflow-hidden">
@@ -248,6 +397,7 @@ export function ChatView({
             type="button"
             onClick={() => {
               onSelectTask(null);
+              setShowDetails(false);
               const input = document.getElementById("infinite-composer-input");
               input?.focus();
             }}
@@ -291,12 +441,12 @@ export function ChatView({
               {!selectedTask
                 ? "Ready for your first goal"
                 : selectedTask.status === "completed"
-                  ? "Published · Proof saved"
+                  ? "Done · Proof saved"
                   : selectedTask.status === "stopped"
-                    ? "Stopped on Fly.io Sprite"
+                    ? "Stopped"
                     : selectedTask.status === "awaiting_approval"
-                      ? "Waiting at Approval Firewall"
-                      : "Working on Fly.io Sprite"}
+                      ? "Waiting for approval"
+                      : "Working..."}
             </div>
           </div>
         </button>
@@ -319,7 +469,10 @@ export function ChatView({
                 <button
                   key={chat.id}
                   type="button"
-                  onClick={() => onSelectTask(chat.taskId)}
+                  onClick={() => {
+                    onSelectTask(chat.taskId);
+                    setShowDetails(false);
+                  }}
                   className={`flex w-full cursor-pointer flex-col gap-[3px] rounded-[12px] px-[12px] py-[10px] text-left transition-colors ${
                     isSelected
                       ? "bg-[var(--bg-active-row)]"
@@ -348,24 +501,23 @@ export function ChatView({
         </div>
       </section>
 
-      {/* Center Chat Stream */}
+      {/* Center Chat Stream (Muse-Style) */}
       <section className="flex h-full min-w-0 flex-1 flex-col bg-[var(--bg-app)]">
         {/* Top Chat Header */}
-        <header className="flex h-[63px] shrink-0 items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-app)] px-5 lg:px-[28px]">
-          <div className="flex items-center gap-[11px]">
+        <header className="flex h-[63px] shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-app)] px-5 lg:px-[28px]">
+          <div className="flex min-w-0 items-center gap-[11px]">
             <AppLogoOrb size={34} />
-            <div>
+            <div className="min-w-0">
               <div className="text-[15px] font-semibold leading-tight text-[var(--ink-primary)]">
                 Infinite
               </div>
               <div className="mt-[2px] flex items-center gap-[6px]">
                 <span
-                  className="size-[7px] rounded-full bg-[var(--accent-blue)]"
+                  className="size-[7px] shrink-0 rounded-full bg-[var(--accent-blue)]"
                   aria-hidden="true"
                 />
-                <span className="text-[12px] text-[var(--ink-secondary)]">
-                  {selectedTask?.statusHeadline ||
-                    "Fresh workspace · Ready for your goal"}
+                <span className="truncate text-[12px] text-[var(--ink-secondary)]">
+                  {selectedTask?.statusHeadline || "Ready"}
                 </span>
               </div>
             </div>
@@ -426,8 +578,8 @@ export function ChatView({
           </div>
         </header>
 
-        {/* Scrollable Chat Thread */}
-        <div className="flex flex-1 flex-col gap-[16px] overflow-y-auto px-5 py-[26px] lg:px-[44px]">
+        {/* Scrollable Muse-Style Chat Thread */}
+        <div className="flex flex-1 flex-col gap-[12px] overflow-y-auto px-5 py-[24px] lg:px-[44px]">
           {!selectedTask ? (
             <div className="mx-auto my-auto flex max-w-[440px] flex-col items-center gap-[14px] py-10 text-center">
               <AppLogoOrb size={52} />
@@ -436,377 +588,196 @@ export function ChatView({
               </h2>
             </div>
           ) : (
-            <>
-              {/* User Instruction Bubble */}
-              <div className="flex justify-end">
-                <div className="max-w-[456px] break-words rounded-[22px] rounded-br-[6px] bg-[var(--bg-user-bubble)] px-[18px] py-[12px] text-[14.5px] leading-[1.48] text-[var(--ink-bubble-user)]">
-                  {selectedTask.instruction}
-                </div>
-              </div>
+            <div className="mx-auto flex w-full max-w-[740px] flex-col gap-[10px]">
+              {threadMessages.map((msg) => {
+                const isUser = msg.role === "user";
+                const isApprovalMsg = Boolean(
+                  msg.options?.some(
+                    (o) =>
+                      o.action === "approve_once" ||
+                      o.action === "approve_for_task" ||
+                      o.action === "reject_undo"
+                  )
+                );
+                const approvalResolved =
+                  isApprovalMsg && !selectedTask.pendingApproval;
 
-              {/* Agent Updates */}
-              <div className="max-w-[484px] rounded-[22px] rounded-bl-[6px] bg-[var(--bg-agent-bubble)] px-[18px] py-[12px] text-[14.5px] leading-[1.48] text-[var(--ink-bubble-agent)]">
-                Started on {selectedTask.spriteName} with a hard $
-                {selectedTask.budgetCapUsd.toFixed(2)} budget cap. Saving
-                restore checkpoints after every milestone.
-              </div>
-
-              {selectedTask.logs.length > 0 && (
-                <div className="max-w-[484px] rounded-[22px] rounded-bl-[6px] bg-[var(--bg-agent-bubble)] px-[18px] py-[12px] text-[14.5px] leading-[1.48] text-[var(--ink-bubble-agent)]">
-                  {selectedTask.logs[selectedTask.logs.length - 1]?.message}
-                </div>
-              )}
-
-          {/* Gemini PM Brain Plan Card (Executive Team + Flash-Lite Fast Check + Streaming Speed) */}
-          {selectedTask.plan && (
-            <div
-              className="flex flex-col gap-[12px] rounded-[20px] border border-[var(--border-card)] bg-[var(--bg-card)] p-[16px]"
-              style={{ boxShadow: "var(--shadow-soft)" }}
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-[8px]">
-                  <Layers className="size-[15px] text-[var(--accent-blue)]" />
-                  <span className="text-[13.5px] font-semibold text-[var(--ink-primary)]">
-                    Gemini PM Brain Plan
-                  </span>
-                  <span className="rounded-full bg-[var(--bg-subtle)] px-[9px] py-[2px] text-[11px] font-medium text-[var(--ink-secondary)]">
-                    {selectedTask.projectContext?.mode === "existing_github"
-                      ? "Existing GitHub Repo"
-                      : selectedTask.projectContext?.mode === "existing_local"
-                        ? "Existing Local Folder"
-                        : "New Project"}
-                  </span>
-                </div>
-                <div className="flex items-center gap-[8px] text-[11.5px] text-[var(--ink-secondary)]">
-                  <span className="inline-flex items-center gap-[4px] rounded-full bg-[var(--accent-blue)]/10 px-[8px] py-[2px] font-medium text-[var(--accent-blue)]">
-                    <Zap className="size-[11px]" />
-                    Step 1 in {selectedTask.plan.firstStepDispatchedMs}ms
-                  </span>
-                  <span>
-                    {selectedTask.plan.transport === "sprite_connector"
-                      ? "Zero-Key Sprite Connector"
-                      : selectedTask.plan.plannerModel}
-                  </span>
-                </div>
-              </div>
-
-              <p className="text-[13px] leading-[1.45] text-[var(--ink-secondary)]">
-                {selectedTask.plan.goalSummary}
-              </p>
-
-              {/* Dynamic CEO / CTO / CFO / CMO Team Pills */}
-              <div className="flex flex-wrap gap-[8px]">
-                {selectedTask.plan.activeRoles.map((r) => (
-                  <div
-                    key={r.role}
-                    title={r.responsibility}
-                    className="flex items-center gap-[6px] rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] py-[4px] pl-[5px] pr-[11px] text-[12px]"
-                  >
-                    <RoleBadge role={r.role} size="xs" />
-                    <span className="text-[var(--ink-secondary)]">
-                      {r.engine} · ${r.budgetUsd.toFixed(2)}
-                    </span>
-                  </div>
-                ))}
-              </div>
-
-              {/* Latest Flash-Lite Fast Decision Check */}
-              {selectedTask.plan.fastChecks.length > 0 && (
-                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-[10px] text-[12px]">
-                  <span className="text-[var(--ink-secondary)]">
-                    <span className="font-medium text-[var(--ink-primary)]">
-                      Helium Fast Check:
-                    </span>{" "}
-                    {
-                      selectedTask.plan.fastChecks[
-                        selectedTask.plan.fastChecks.length - 1
-                      ].reason
-                    }
-                  </span>
-                  <span className="shrink-0 font-medium text-[var(--accent-green)]">
-                    {
-                      selectedTask.plan.fastChecks[
-                        selectedTask.plan.fastChecks.length - 1
-                      ].latencyMs
-                    }
-                    ms
-                  </span>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Latest Live Sprite Worker Run Card */}
-          {selectedTask.workerRuns && selectedTask.workerRuns.length > 0 && (
-            <div className="flex flex-col gap-[8px] rounded-[18px] border border-[var(--border-card)] bg-[var(--bg-subtle)] p-[14px]">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
-                <div className="flex items-center gap-[6px] font-semibold text-[var(--ink-primary)]">
-                  <Terminal className="size-[14px] text-[var(--accent-blue)]" />
-                  <span>
-                    Sprite Worker ({selectedTask.workerRuns[0].executiveRole} ·{" "}
-                    {selectedTask.workerRuns[0].engine})
-                  </span>
-                  {selectedTask.workerRuns[0].playbookUsed && (
-                    <span className="rounded-full bg-[var(--bg-card)] px-[8px] py-[1px] text-[11px] font-medium text-[var(--accent-blue)]">
-                      SKILL.md: {selectedTask.workerRuns[0].playbookUsed}
-                    </span>
-                  )}
-                </div>
-                <span className="text-[11.5px] text-[var(--ink-secondary)]">
-                  {selectedTask.workerRuns[0].durationMs}ms ·{" "}
-                  {selectedTask.workerRuns[0].gitAuthor.split(" ")[0]}
-                </span>
-              </div>
-              <p className="line-clamp-2 text-[12.5px] text-[var(--ink-secondary)]">
-                {selectedTask.workerRuns[0].stdoutPreview}
-              </p>
-              <div className="flex flex-wrap items-center gap-[6px] text-[11px] text-[var(--ink-secondary)]">
-                <span>Files:</span>
-                {selectedTask.workerRuns[0].filesTouched.map((f) => (
-                  <span
-                    key={f}
-                    className="rounded-md bg-[var(--bg-card)] px-[7px] py-[2px] font-mono text-[10.5px] text-[var(--ink-primary)]"
-                  >
-                    {f}
-                  </span>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* NOCA 3-Role Quality Gate Report Card */}
-          {selectedTask.qualityReports &&
-            selectedTask.qualityReports.length > 0 && (() => {
-              const report = selectedTask.qualityReports[0];
-              const hadReject = report.attempts.some(
-                (a) => a.verdict === "rejected_needs_fix"
-              );
-              return (
-                <div className="flex flex-col gap-[10px] rounded-[18px] border border-[var(--border-card)] bg-[var(--bg-card)] p-[16px]">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-[7px]">
-                      <CheckCircle2
-                        className={`size-[15px] ${
-                          report.status === "passed"
-                            ? "text-[var(--accent-green)]"
-                            : "text-[var(--accent-red)]"
-                        }`}
-                      />
-                      <span className="text-[13.5px] font-semibold text-[var(--ink-primary)]">
-                        Quality Gate (NOCA 3-Role Loop)
-                      </span>
-                      <span className="rounded-full bg-[var(--bg-subtle)] px-[8px] py-[2px] text-[11px] font-medium text-[var(--ink-secondary)]">
-                        {hadReject
-                          ? `Rejected -> Auto-Fixed -> ${report.finalScore}/100`
-                          : `Passed ${report.finalScore}/100`}
-                      </span>
-                    </div>
-                    <span className="text-[11.5px] text-[var(--ink-secondary)]">
-                      Proof Checker:{" "}
-                      {report.attempts[report.attempts.length - 1]
-                        ?.proofCheckerModel || "gemini-4-neon"}
-                    </span>
-                  </div>
-
-                  <div className="flex flex-col gap-[6px]">
-                    {report.attempts.map((att) => (
-                      <div
-                        key={att.attemptNumber}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] bg-[var(--bg-subtle)] px-[11px] py-[7px] text-[12px]"
-                      >
-                        <div className="flex min-w-0 items-center gap-[8px]">
-                          <span
-                            className={`rounded-full px-[7px] py-[1px] text-[10.5px] font-semibold ${
-                              att.verdict === "passed"
-                                ? "bg-[var(--accent-green)]/15 text-[var(--accent-green)]"
-                                : "bg-[var(--accent-red)]/15 text-[var(--accent-red)]"
-                            }`}
-                          >
-                            #{att.attemptNumber}{" "}
-                            {att.verdict === "passed" ? "Passed" : "Rejected"}
-                          </span>
-                          <span className="truncate text-[var(--ink-primary)]">
-                            {att.defectsFound.length > 0
-                              ? att.defectsFound[0]
-                              : att.testLogSnippet.split("\n")[0]}
-                          </span>
-                        </div>
-                        <span className="shrink-0 font-medium text-[var(--ink-secondary)]">
-                          {att.score}/100
-                        </span>
+                if (isUser) {
+                  return (
+                    <div key={msg.id} className="flex justify-end">
+                      <div className="max-w-[78%] break-words rounded-[20px] rounded-br-[6px] bg-[var(--bg-user-bubble)] px-[16px] py-[10px] text-[14.5px] leading-[1.45] text-[var(--ink-bubble-user)] sm:max-w-[520px]">
+                        {msg.text}
                       </div>
-                    ))}
-                  </div>
-
-                  {report.lessonsSaved.length > 0 && (
-                    <div className="flex items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-[8px] text-[11.5px]">
-                      <span className="truncate text-[var(--ink-secondary)]">
-                        <strong className="font-medium text-[var(--ink-primary)]">
-                          Hermes Lesson Saved:
-                        </strong>{" "}
-                        {report.lessonsSaved[0].title}
-                      </span>
-                      <span className="shrink-0 rounded-full bg-[var(--accent-blue)]/10 px-[8px] py-[1px] text-[10.5px] font-medium text-[var(--accent-blue)]">
-                        {report.lessonsSaved[0].storage === "pinecone"
-                          ? "Pinecone"
-                          : "Sprite Memory"}
-                      </span>
                     </div>
-                  )}
-                </div>
-              );
-            })()}
+                  );
+                }
 
-              {/* Real Workspace Deliverable Preview Card */}
-              {hasDeliverablePreview && (
-                <div
-                  className="flex items-center justify-between gap-4 rounded-[20px] border border-[var(--border-card)] bg-[var(--bg-card)] py-[14px] pl-[18px] pr-[18px]"
-                  style={{ boxShadow: "var(--shadow-soft)" }}
-                >
-                  <div className="min-w-0">
-                    <div className="truncate text-[14.5px] font-semibold text-[var(--ink-primary)]">
-                      {selectedTask.title}
-                    </div>
-                    <div className="truncate text-[12.5px] text-[var(--ink-secondary)]">
-                      {selectedTask.previewUrl
-                        ? selectedTask.previewUrl.replace(/^https?:\/\//, "")
-                        : `${selectedTask.spriteName} · ${selectedTask.workerRuns?.length || 0} worker runs · ${selectedTask.checkpoints.length} checkpoints`}
-                    </div>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={onOpenPreview}
-                    className="shrink-0 cursor-pointer rounded-full bg-[var(--bg-subtle)] px-[16px] py-[9px] text-[13px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)]"
+                return (
+                  <div
+                    key={msg.id}
+                    className="group flex flex-col items-start gap-[8px]"
                   >
-                    Preview
-                  </button>
+                    <div className="flex max-w-[88%] items-end gap-[8px] sm:max-w-[580px]">
+                      <div className="w-full break-words rounded-[20px] rounded-bl-[6px] bg-[var(--bg-agent-bubble)] px-[16px] py-[12px] text-[14.5px] leading-[1.52] text-[var(--ink-bubble-agent)]">
+                        {renderMuseText(msg.text)}
+
+                        {/* Muse-style stacked dashed-border choice rows inside the bubble */}
+                        {msg.options && msg.options.length > 0 && !approvalResolved && (
+                          <div className="mt-[12px] flex flex-col gap-[8px]">
+                            {msg.options.map((opt) => (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                disabled={submitting}
+                                onClick={() => void handleOptionClick(opt)}
+                                className={`w-full cursor-pointer rounded-[12px] border border-dashed px-[14px] py-[10px] text-left text-[13.5px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                                  opt.danger
+                                    ? "border-[var(--border-dashed)] text-[var(--ink-bubble-agent)] hover:border-[var(--accent-red)] hover:text-[var(--accent-red)]"
+                                    : "border-[var(--border-dashed)] text-[var(--ink-bubble-agent)] hover:border-[var(--accent-blue)] hover:bg-[var(--bg-active-row)]/50"
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Subtle Muse-style hover action icon */}
+                      <button
+                        type="button"
+                        onClick={() => handleCopyMessage(msg)}
+                        title="Copy reply"
+                        aria-label="Copy reply"
+                        className="mb-[4px] shrink-0 cursor-pointer rounded-full p-[6px] text-[var(--ink-secondary)] opacity-0 transition-opacity hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)] group-hover:opacity-100 focus:opacity-100"
+                      >
+                        {copiedId === msg.id ? (
+                          <Check className="size-[14px] text-[var(--accent-green)]" />
+                        ) : (
+                          <Copy className="size-[14px]" />
+                        )}
+                      </button>
+                    </div>
+
+                    {/* Separate Muse-style single-line link bubble */}
+                    {msg.link && (
+                      <div className="max-w-[85%] rounded-[18px] rounded-bl-[6px] bg-[var(--bg-agent-bubble)] px-[16px] py-[10px] text-[14px] leading-[1.45] text-[var(--ink-bubble-agent)] sm:max-w-[540px]">
+                        {msg.link.action === "open_preview" ? (
+                          <button
+                            type="button"
+                            onClick={onOpenPreview}
+                            className="cursor-pointer font-medium text-[var(--accent-blue)] hover:underline"
+                          >
+                            {msg.link.label}
+                          </button>
+                        ) : isSafeHttpUrl(msg.link.href) ? (
+                          <a
+                            href={msg.link.href}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="font-medium text-[var(--accent-blue)] hover:underline"
+                          >
+                            {msg.link.label}
+                          </a>
+                        ) : (
+                          <span className="font-medium text-[var(--accent-blue)]">
+                            {msg.link.label}
+                          </span>
+                        )}
+                        {msg.link.suffix && (
+                          <span className="text-[var(--ink-secondary)]">
+                            {" "}
+                            {msg.link.suffix}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              {/* Subtle typing indicator while Infinite is replying */}
+              {submitting && (
+                <div className="flex items-start">
+                  <div className="inline-flex items-center gap-[5px] rounded-[18px] rounded-bl-[6px] bg-[var(--bg-agent-bubble)] px-[16px] py-[12px]">
+                    <span className="size-[6px] animate-bounce rounded-full bg-[var(--ink-secondary)] [animation-delay:-0.2s]" />
+                    <span className="size-[6px] animate-bounce rounded-full bg-[var(--ink-secondary)] [animation-delay:-0.1s]" />
+                    <span className="size-[6px] animate-bounce rounded-full bg-[var(--ink-secondary)]" />
+                  </div>
                 </div>
               )}
 
-          {/* Approval Firewall Card (or Completed Receipt Banner) */}
-          {selectedTask.pendingApproval ? (
-            <div
-              className="flex flex-col gap-[14px] rounded-[22px] border border-[var(--border-card)] bg-[var(--bg-card)] p-[20px]"
-              style={{ boxShadow: "var(--shadow-card)" }}
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-[8px]">
-                  <Shield className="size-[17px] text-[var(--accent-blue)]" />
-                  <span className="text-[15.5px] font-semibold text-[var(--ink-primary)]">
-                    {selectedTask.pendingApproval.targetUrl
-                      ? `Publish to ${selectedTask.pendingApproval.targetUrl.replace(/^https?:\/\//, "")}?`
-                      : `${selectedTask.pendingApproval.title}?`}
-                  </span>
-                </div>
-                <span className="text-[12px] font-medium text-[var(--accent-blue)]">
-                  {activeSnapshot} saved
-                </span>
-              </div>
-
-              <div className="flex flex-col gap-[6px] border-y border-[var(--border-subtle)] py-[10px] text-[12.5px]">
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-[var(--ink-secondary)]">Cost</span>
-                  <span className="font-medium text-[var(--ink-primary)]">
-                    ${selectedTask.pendingApproval.estimatedCostUsd.toFixed(2)}{" "}
-                    ($
-                    {(
-                      selectedTask.spentUsd +
-                      selectedTask.pendingApproval.estimatedCostUsd
-                    ).toFixed(2)}{" "}
-                    of ${selectedTask.budgetCapUsd.toFixed(2)} budget)
-                  </span>
-                </div>
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-[var(--ink-secondary)]">Safety</span>
-                  <span className="font-medium text-[var(--ink-primary)]">
-                    {selectedTask.pendingApproval.commandHash
-                      ? `${selectedTask.pendingApproval.commandHash.slice(0, 15)} · 1-time token · 1-click undo`
-                      : "Keys stay outside computer · 1-click undo"}
-                  </span>
-                </div>
-                {selectedTask.pendingApproval.costSpikeTriggered && (
-                  <div className="flex items-center justify-between gap-4 text-[var(--accent-red)]">
-                    <span>Cost-Spike Guard</span>
-                    <span className="font-semibold">
-                      +{selectedTask.pendingApproval.costSpikePct}% above
-                      baseline (&gt;20% hold)
-                    </span>
-                  </div>
-                )}
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-[var(--ink-secondary)]">Receipt</span>
-                  <span className="font-medium text-[var(--ink-primary)]">
-                    Archived automatically to Box
-                  </span>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-[10px]">
-                <button
-                  type="button"
-                  onClick={() => onDecideApproval("approve", "web", "once")}
-                  className="cursor-pointer rounded-full bg-[var(--accent-blue)] px-[20px] py-[10px] text-[13.5px] font-semibold text-white transition-colors hover:bg-[var(--accent-blue-hover)]"
-                >
-                  Approve Once
-                </button>
-                {selectedTask.pendingApproval.allowForTaskScope !== false &&
-                  selectedTask.pendingApproval.type !== "delete" &&
-                  !selectedTask.pendingApproval.costSpikeTriggered && (
+              {/* Compact collapsible technical run pill (keeps chat clean like Muse) */}
+              {(roleCount > 0 ||
+                typeof latestQaScore === "number" ||
+                selectedTask.previewUrl) && (
+                <div className="mt-[4px] flex flex-col items-start gap-[8px]">
+                  <div className="flex flex-wrap items-center gap-[8px]">
                     <button
                       type="button"
-                      onClick={() =>
-                        onDecideApproval("approve", "web", "for_task")
-                      }
-                      className="cursor-pointer rounded-full border border-[var(--border-card)] bg-[var(--bg-subtle)] px-[16px] py-[10px] text-[13.5px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)]"
+                      onClick={() => setShowDetails((v) => !v)}
+                      className="inline-flex cursor-pointer items-center gap-[6px] rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-[12px] py-[5px] text-[12px] font-medium text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
                     >
-                      Approve for Task
+                      <span>
+                        {roleCount > 0 ? `${roleCount} roles` : "Sprite run"}
+                        {typeof latestQaScore === "number"
+                          ? ` · QA ${latestQaScore}/100`
+                          : ""}
+                        {` · $${selectedTask.spentUsd.toFixed(2)}`}
+                      </span>
+                      {showDetails ? (
+                        <ChevronUp className="size-[13px]" />
+                      ) : (
+                        <ChevronDown className="size-[13px]" />
+                      )}
                     </button>
+
+                    {(selectedTask.previewUrl ||
+                      (selectedTask.workerRuns &&
+                        selectedTask.workerRuns.length > 0)) && (
+                      <button
+                        type="button"
+                        onClick={onOpenPreview}
+                        className="cursor-pointer rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-[12px] py-[5px] text-[12px] font-medium text-[var(--accent-blue)] transition-colors hover:bg-[var(--bg-subtle)]"
+                      >
+                        Preview
+                      </button>
+                    )}
+                  </div>
+
+                  {showDetails && (
+                    <div className="w-full max-w-[560px] rounded-[16px] border border-[var(--border-subtle)] bg-[var(--bg-card)] p-[14px] text-[12.5px] text-[var(--ink-secondary)]">
+                      {selectedTask.plan && (
+                        <div className="mb-[8px] flex flex-wrap gap-[6px]">
+                          {selectedTask.plan.activeRoles.map((r) => (
+                            <span
+                              key={r.role}
+                              className="inline-flex items-center gap-[5px] rounded-full bg-[var(--bg-subtle)] py-[2px] pl-[4px] pr-[9px] text-[11.5px]"
+                            >
+                              <RoleBadge role={r.role} size="xs" />
+                              <span>{r.engine}</span>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      {selectedTask.logs.slice(-4).map((log) => (
+                        <div
+                          key={log.id}
+                          className="truncate py-[2px] font-mono text-[11.5px]"
+                        >
+                          <span className="text-[var(--ink-primary)]">
+                            [{log.actor}]
+                          </span>{" "}
+                          {log.message}
+                        </div>
+                      ))}
+                    </div>
                   )}
-                <button
-                  type="button"
-                  onClick={() => onDecideApproval("reject", "web", "once")}
-                  className="cursor-pointer rounded-full bg-[var(--bg-subtle)] px-[18px] py-[10px] text-[13.5px] font-medium text-[var(--accent-red)] transition-colors hover:bg-[var(--bg-active-row)]"
-                >
-                  Undo
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onDecideApproval("approve", "voice", "once")}
-                  className="inline-flex cursor-pointer items-center gap-[6px] rounded-full bg-[var(--bg-subtle)] px-[16px] py-[10px] text-[13.5px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)]"
-                >
-                  <Mic className="size-[15px]" />
-                  Voice
-                </button>
-              </div>
-            </div>
-          ) : selectedTask.status === "completed" ? (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-[20px] border border-[var(--border-card)] bg-[var(--bg-card)] p-[18px]">
-              <div className="flex items-center gap-[10px]">
-                <CheckCircle2 className="size-[19px] text-[var(--accent-green)]" />
-                <div>
-                  <div className="text-[14.5px] font-semibold text-[var(--ink-primary)]">
-                    Published &amp; verified — Proof Receipt archived in Box
-                  </div>
-                  <div className="text-[12.5px] text-[var(--ink-secondary)]">
-                    Total spent ${selectedTask.spentUsd.toFixed(2)} of $
-                    {selectedTask.budgetCapUsd.toFixed(2)} budget cap
-                  </div>
                 </div>
-              </div>
-              {selectedTask.proofReceipt?.boxUrl && (
-                <a
-                  href={selectedTask.proofReceipt.boxUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="rounded-full bg-[var(--accent-blue)] px-[16px] py-[8px] text-[13px] font-semibold text-white hover:bg-[var(--accent-blue-hover)]"
-                >
-                  Open Box Vault
-                </a>
               )}
+
+              <div ref={threadEndRef} />
             </div>
-          ) : null}
-            </>
           )}
         </div>
 
@@ -815,110 +786,124 @@ export function ChatView({
           onSubmit={handleSubmit}
           className="shrink-0 px-5 pb-[20px] pt-[8px] lg:px-[44px]"
         >
-          <div className="mb-[8px] flex flex-wrap items-center gap-[6px] px-[4px]">
-            {(
-              [
-                { id: "new", label: "New project", icon: FolderPlus },
-                { id: "existing_github", label: "GitHub repo", icon: FolderGit2 },
-                { id: "existing_local", label: "Local folder", icon: FolderOpen },
-              ] as const
-            ).map(({ id, label, icon: Icon }) => {
-              const active = projectMode === id;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setProjectMode(id)}
-                  className={`inline-flex cursor-pointer items-center gap-[5px] rounded-full px-[11px] py-[4px] text-[12px] font-medium transition-colors ${
-                    active
-                      ? "bg-[var(--ink-primary)] text-[var(--bg-app)]"
-                      : "border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                  }`}
-                >
-                  <Icon className="size-[12.5px]" />
-                  {label}
-                </button>
-              );
-            })}
+          {!selectedTask && (
+            <>
+              <div className="mb-[8px] flex flex-wrap items-center gap-[6px] px-[4px]">
+                {(
+                  [
+                    { id: "new", label: "New project", icon: FolderPlus },
+                    {
+                      id: "existing_github",
+                      label: "GitHub repo",
+                      icon: FolderGit2,
+                    },
+                    {
+                      id: "existing_local",
+                      label: "Local folder",
+                      icon: FolderOpen,
+                    },
+                  ] as const
+                ).map(({ id, label, icon: Icon }) => {
+                  const active = projectMode === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setProjectMode(id)}
+                      className={`inline-flex cursor-pointer items-center gap-[5px] rounded-full px-[11px] py-[4px] text-[12px] font-medium transition-colors ${
+                        active
+                          ? "bg-[var(--ink-primary)] text-[var(--bg-app)]"
+                          : "border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                      }`}
+                    >
+                      <Icon className="size-[12.5px]" />
+                      {label}
+                    </button>
+                  );
+                })}
 
-            {projectMode !== "new" && (
-              <>
-                <input
-                  type="text"
-                  value={repoOrPath}
-                  onChange={(e) => {
-                    setRepoOrPath(e.target.value);
-                    setInspectedPreview(null);
-                  }}
-                  placeholder={
-                    projectMode === "existing_github"
-                      ? "https://github.com/abrarnasirjaffari/Infinite"
-                      : localProjects[0]?.path || "F:\\HackMas"
-                  }
-                  aria-label={
-                    projectMode === "existing_github"
-                      ? "GitHub repository URL"
-                      : "Local project folder path"
-                  }
-                  className="min-w-[190px] flex-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-[12px] py-[4px] text-[12px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)] focus:border-[var(--accent-blue)] focus:outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={handleInspectCurrentProject}
-                  disabled={inspecting}
-                  className="cursor-pointer rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-[10px] py-[4px] text-[11.5px] font-medium text-[var(--accent-blue)] hover:bg-[var(--bg-active-row)] disabled:opacity-50"
-                >
-                  {inspecting ? "Inspecting..." : "Inspect"}
-                </button>
-              </>
-            )}
-          </div>
+                {projectMode !== "new" && (
+                  <>
+                    <input
+                      type="text"
+                      value={repoOrPath}
+                      onChange={(e) => {
+                        setRepoOrPath(e.target.value);
+                        setInspectedPreview(null);
+                      }}
+                      placeholder={
+                        projectMode === "existing_github"
+                          ? "https://github.com/owner/repo"
+                          : localProjects[0]?.path || "F:\\HackMas"
+                      }
+                      aria-label={
+                        projectMode === "existing_github"
+                          ? "GitHub repository URL"
+                          : "Local project folder path"
+                      }
+                      className="min-w-[190px] flex-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-[12px] py-[4px] text-[12px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)] focus:border-[var(--accent-blue)] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleInspectCurrentProject}
+                      disabled={inspecting}
+                      className="cursor-pointer rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-[10px] py-[4px] text-[11.5px] font-medium text-[var(--accent-blue)] hover:bg-[var(--bg-active-row)] disabled:opacity-50"
+                    >
+                      {inspecting ? "Inspecting..." : "Inspect"}
+                    </button>
+                  </>
+                )}
+              </div>
 
-          {/* Quick-pick Local Folders or Inspected Stack Preview */}
-          {projectMode === "existing_local" && localProjects.length > 0 && (
-            <div className="mb-[8px] flex flex-wrap items-center gap-[5px] px-[4px]">
-              {localProjects.slice(0, 5).map((entry) => (
-                <button
-                  key={entry.path}
-                  type="button"
-                  onClick={() => {
-                    setRepoOrPath(entry.path);
-                    setInspectedPreview(null);
-                  }}
-                  className={`cursor-pointer rounded-full border px-[9px] py-[2px] text-[11px] transition-colors ${
-                    repoOrPath === entry.path
-                      ? "border-[var(--accent-blue)] bg-[var(--accent-blue)]/10 font-medium text-[var(--accent-blue)]"
-                      : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                  }`}
-                >
-                  {entry.name} · {entry.stackHints[0]}
-                </button>
-              ))}
-            </div>
+              {projectMode === "existing_local" && localProjects.length > 0 && (
+                <div className="mb-[8px] flex flex-wrap items-center gap-[5px] px-[4px]">
+                  {localProjects.slice(0, 5).map((entry) => (
+                    <button
+                      key={entry.path}
+                      type="button"
+                      onClick={() => {
+                        setRepoOrPath(entry.path);
+                        setInspectedPreview(null);
+                      }}
+                      className={`cursor-pointer rounded-full border px-[9px] py-[2px] text-[11px] transition-colors ${
+                        repoOrPath === entry.path
+                          ? "border-[var(--accent-blue)] bg-[var(--accent-blue)]/10 font-medium text-[var(--accent-blue)]"
+                          : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                      }`}
+                    >
+                      {entry.name} · {entry.stackHints[0]}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {projectMode !== "new" && inspectedPreview && (
+                <div className="mb-[8px] flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-card)] px-[12px] py-[6px] text-[11.5px]">
+                  <span className="truncate text-[var(--ink-primary)]">
+                    <strong>Stack:</strong>{" "}
+                    {(inspectedPreview.detectedStack || [])
+                      .slice(0, 4)
+                      .join(", ")}
+                    {inspectedPreview.branch
+                      ? ` · branch ${inspectedPreview.branch}`
+                      : ""}
+                  </span>
+                  <span className="shrink-0 font-medium text-[var(--accent-green)]">
+                    Pre-edit Sprite snapshot armed
+                  </span>
+                </div>
+              )}
+            </>
           )}
 
-          {projectMode !== "new" && inspectedPreview && (
-            <div className="mb-[8px] flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-card)] px-[12px] py-[6px] text-[11.5px]">
-              <span className="truncate text-[var(--ink-primary)]">
-                <strong>Stack:</strong>{" "}
-                {(inspectedPreview.detectedStack || []).slice(0, 4).join(", ")}
-                {inspectedPreview.branch
-                  ? ` · branch ${inspectedPreview.branch}`
-                  : ""}
-              </span>
-              <span className="shrink-0 font-medium text-[var(--accent-green)]">
-                Pre-edit Sprite snapshot armed
-              </span>
-            </div>
-          )}
-
-          <div className="flex h-[58px] items-center justify-between gap-3 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-[12px]">
+          <div className="flex h-[56px] items-center justify-between gap-3 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-[12px]">
             <div className="flex min-w-0 flex-1 items-center gap-[12px]">
               <button
                 type="button"
                 onClick={() => {
                   onSelectTask(null);
                   setPrompt("");
+                  setShowDetails(false);
                   document.getElementById("infinite-composer-input")?.focus();
                 }}
                 title="New conversation"
@@ -932,41 +917,46 @@ export function ChatView({
                 type="text"
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
-                placeholder="Message Infinite..."
+                placeholder={
+                  selectedTask
+                    ? "Reply to Infinite..."
+                    : "Message Infinite..."
+                }
                 className="min-w-0 flex-1 bg-transparent text-[15px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)] focus:outline-none"
               />
             </div>
 
             <div className="flex shrink-0 items-center gap-[8px]">
-              {editingBudget ? (
-                <input
-                  type="number"
-                  min={1}
-                  max={500}
-                  value={budgetCap}
-                  onChange={(e) => setBudgetCap(Number(e.target.value) || 15)}
-                  onBlur={() => setEditingBudget(false)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") setEditingBudget(false);
-                  }}
-                  autoFocus
-                  className="w-[62px] rounded-full border border-[var(--accent-blue)] bg-[var(--bg-card)] px-[10px] py-[5px] text-center text-[12px] font-medium text-[var(--ink-primary)] focus:outline-none"
-                />
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setEditingBudget(true)}
-                  title="Edit hard budget cap"
-                  className="cursor-pointer rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-[11px] py-[6px] text-[12px] font-medium text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
-                >
-                  ${budgetCap}
-                </button>
-              )}
+              {!selectedTask &&
+                (editingBudget ? (
+                  <input
+                    type="number"
+                    min={1}
+                    max={500}
+                    value={budgetCap}
+                    onChange={(e) => setBudgetCap(Number(e.target.value) || 15)}
+                    onBlur={() => setEditingBudget(false)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") setEditingBudget(false);
+                    }}
+                    autoFocus
+                    className="w-[62px] rounded-full border border-[var(--accent-blue)] bg-[var(--bg-card)] px-[10px] py-[5px] text-center text-[12px] font-medium text-[var(--ink-primary)] focus:outline-none"
+                  />
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setEditingBudget(true)}
+                    title="Edit hard budget cap"
+                    className="cursor-pointer rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-[11px] py-[6px] text-[12px] font-medium text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
+                  >
+                    ${budgetCap}
+                  </button>
+                ))}
 
               <button
                 type="button"
                 onClick={onVoicePrompt}
-                title="Speak your goal (Deepgram)"
+                title="Voice input (Deepgram)"
                 aria-label="Speak your goal"
                 className={`flex size-[36px] cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] transition-colors ${
                   voiceListening
@@ -979,8 +969,8 @@ export function ChatView({
 
               <button
                 type="submit"
-                disabled={submitting || !prompt.trim()}
-                title="Send goal"
+                disabled={submitting || !cleanPromptText(prompt)}
+                title="Send message"
                 aria-label="Send goal"
                 className="flex size-[36px] cursor-pointer items-center justify-center rounded-full bg-[var(--accent-blue)] text-white transition-colors hover:bg-[var(--accent-blue-hover)] disabled:cursor-not-allowed disabled:opacity-50"
               >
@@ -997,7 +987,7 @@ export function ChatView({
           aria-label="Workspace inspector"
           className="hidden h-full w-[320px] shrink-0 flex-col gap-[24px] border-l border-[var(--border-subtle)] bg-[var(--bg-app)] p-[24px] xl:flex"
         >
-          {/* Budget (with 80% Warning & 100% Hard Stop) */}
+          {/* Budget */}
           <div className="flex flex-col gap-[10px]">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-[6px]">
@@ -1029,7 +1019,9 @@ export function ChatView({
                       ? "bg-amber-500"
                       : "bg-[var(--accent-blue)]"
                 }`}
-                style={{ width: `${selectedTask ? Math.max(8, budgetPct) : 0}%` }}
+                style={{
+                  width: `${selectedTask ? Math.max(8, budgetPct) : 0}%`,
+                }}
               />
             </div>
             {selectedTask && budgetWarning80 && (

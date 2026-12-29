@@ -23,7 +23,10 @@ import {
   updatePermissionMode,
   verifyWorkOSCredentials,
 } from "./auth/workos.js";
-import { geminiClient } from "./planner/geminiClient.js";
+import {
+  geminiClient,
+  parseJsonFromModelText,
+} from "./planner/geminiClient.js";
 import {
   runFastIntakeCheck,
   runFastStepRiskCheck,
@@ -173,6 +176,18 @@ const tsNow = () =>
     minute: "2-digit",
     second: "2-digit",
   });
+
+function appendChatMessage(
+  task: AgentTask,
+  msg: Omit<NonNullable<AgentTask["chatMessages"]>[number], "id" | "createdAt">
+) {
+  if (!task.chatMessages) task.chatMessages = [];
+  task.chatMessages.push({
+    id: `msg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    createdAt: tsNow(),
+    ...msg,
+  });
+}
 
 async function captureCheckpointForTask(task: AgentTask, note: string) {
   try {
@@ -582,6 +597,49 @@ async function runTaskMilestonesFromIndex(
     ? `Cost-spike hold (+${intercepted.costSpikePct}% > 20%) — waiting for your approval`
     : "Checks passed — waiting for your approval at Firewall";
   task.pendingApproval = intercepted.approval;
+
+  const qaScore = task.qualityReports?.[0]?.finalScore;
+  const costStr = `$${intercepted.approval.estimatedCostUsd.toFixed(2)}`;
+  const allowForTask =
+    intercepted.approval.allowForTaskScope !== false &&
+    intercepted.approval.type !== "delete" &&
+    !intercepted.costSpikeTriggered;
+
+  appendChatMessage(task, {
+    role: "assistant",
+    text: intercepted.costSpikeTriggered
+      ? `Hold on — cost jumped **+${intercepted.costSpikePct}%** (${costStr}). **${ckpt.id}** saved. Proceed with **${intercepted.approval.title}**?`
+      : `Ready${typeof qaScore === "number" ? ` (**${qaScore}/100** QA)` : ""}. **${ckpt.id}** saved.\n\n**${intercepted.approval.title}** (${costStr}) — go ahead?`,
+    link: task.previewUrl
+      ? {
+          label: "Open preview",
+          action: "open_preview",
+          suffix: `— verified on ${task.spriteName}.`,
+        }
+      : undefined,
+    options: [
+      {
+        id: `opt_once_${intercepted.approval.id}`,
+        label: `Approve once (${costStr})`,
+        action: "approve_once",
+      },
+      ...(allowForTask
+        ? [
+            {
+              id: `opt_task_${intercepted.approval.id}`,
+              label: "Approve for this task",
+              action: "approve_for_task" as const,
+            },
+          ]
+        : []),
+      {
+        id: `opt_undo_${intercepted.approval.id}`,
+        label: `Reject & undo to ${ckpt.id}`,
+        action: "reject_undo",
+        danger: true,
+      },
+    ],
+  });
   task.logs.push({
     id: `l_${Date.now()}_fw`,
     timestamp: tsNow(),
@@ -2086,8 +2144,20 @@ app.get("/api/tasks", (_req, res) => {
   res.json({ tasks });
 });
 
+const INVISIBLE_CONTROL_RE =
+  /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF\u00AD\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
+
+function sanitizeInstructionInput(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  return raw.replace(INVISIBLE_CONTROL_RE, "").trim();
+}
+
 app.post("/api/tasks", (req, res) => {
-  const instruction = String(req.body?.instruction ?? "").trim();
+  if (typeof req.body?.instruction !== "string") {
+    res.status(400).json({ error: "Instruction must be a non-empty string." });
+    return;
+  }
+  const instruction = sanitizeInstructionInput(req.body.instruction);
   const budgetCapUsd = Number(req.body?.budgetCapUsd ?? 15);
   if (!instruction) {
     res.status(400).json({ error: "Please enter an instruction." });
@@ -2113,6 +2183,106 @@ app.post("/api/tasks", (req, res) => {
   broadcast("task:created", task);
   void runGeminiPmBrainLoop(task, rawProj);
   res.status(201).json({ task });
+});
+
+app.post("/api/tasks/:id/message", async (req, res) => {
+  const task = tasks.find((t) => t.id === req.params.id);
+  if (!task) {
+    res.status(404).json({ error: "Task not found." });
+    return;
+  }
+  if (typeof req.body?.message !== "string") {
+    res.status(400).json({ error: "Message must be a non-empty string." });
+    return;
+  }
+  const cleanMessage = sanitizeInstructionInput(req.body.message);
+  if (!cleanMessage) {
+    res.status(400).json({ error: "Please enter a message." });
+    return;
+  }
+
+  appendChatMessage(task, {
+    role: "user",
+    text: cleanMessage,
+  });
+  broadcast("task:update", task);
+
+  // Build crisp Muse-style reply using Gemini (strictly short & direct, never an essay)
+  let replyText = "";
+  let replyOptions: NonNullable<AgentTask["chatMessages"]>[number]["options"];
+
+  try {
+    const recentHistory = (task.chatMessages || [])
+      .slice(-8)
+      .map((m) => `${m.role === "user" ? "User" : "Infinite"}: ${m.text}`)
+      .join("\n");
+
+    const prompt = [
+      `TASK: ${task.title}`,
+      `STATUS: ${task.status} (${task.statusHeadline})`,
+      `BUDGET: $${task.spentUsd.toFixed(2)} / $${task.budgetCapUsd.toFixed(2)}`,
+      task.pendingApproval
+        ? `PENDING APPROVAL: ${task.pendingApproval.title} ($${task.pendingApproval.estimatedCostUsd.toFixed(2)})`
+        : "",
+      "",
+      "CONVERSATION:",
+      recentHistory,
+      "",
+      'Reply in JSON ONLY: {"text":"short 1-3 sentence Muse-style answer under 45 words using **bold** for key facts","choices":[]}',
+      "Only include 2-3 short string choices in `choices` if you are asking the user to pick between options; otherwise keep `choices` empty [].",
+    ]
+      .filter(Boolean)
+      .join("\n");
+
+    const generated = await geminiClient.generate({
+      prompt,
+      systemInstruction:
+        "You are Infinite, a crisp, direct personal AI teammate. Reply like Muse: warm, direct, 1 to 3 short sentences max (under 45 words). Never write essays, headers, or bullet walls. Bold key facts with **...**.",
+      responseMimeType: "application/json",
+      maxOutputTokens: 220,
+      temperature: 0.3,
+      disableThinking: true,
+    });
+
+    const parsed = parseJsonFromModelText<{
+      text?: unknown;
+      choices?: unknown;
+    }>(generated.text);
+    if (parsed && typeof parsed.text === "string" && parsed.text.trim()) {
+      replyText = parsed.text.trim().slice(0, 420);
+    }
+    if (parsed && Array.isArray(parsed.choices)) {
+      const cleanChoices = parsed.choices
+        .filter((c): c is string => typeof c === "string" && c.trim().length > 0)
+        .slice(0, 3);
+      if (cleanChoices.length > 0) {
+        replyOptions = cleanChoices.map((label, idx) => ({
+          id: `opt_r_${Date.now()}_${idx}`,
+          label: label.trim().slice(0, 80),
+          action: "reply" as const,
+          replyText: label.trim().slice(0, 80),
+        }));
+      }
+    }
+  } catch {
+    // Concise deterministic fallback if Gemini is unreachable
+    replyText = task.pendingApproval
+      ? `Got it. **${task.pendingApproval.title}** is paused at Approval Firewall — approve or undo when ready.`
+      : `Noted. **${task.title}** is ${task.status.replace(/_/g, " ")} (**$${task.spentUsd.toFixed(2)}** / $${task.budgetCapUsd.toFixed(0)}).`;
+  }
+
+  if (!replyText) {
+    replyText = `Got it — noted on **${task.title}**.`;
+  }
+
+  appendChatMessage(task, {
+    role: "assistant",
+    text: replyText,
+    options: replyOptions,
+  });
+  await persistTaskState(task, { mirrorToSprite: false }).catch(() => undefined);
+  broadcast("task:update", task);
+  res.json({ task });
 });
 
 // === Approval Firewall Engine Endpoints ===
@@ -2337,6 +2507,18 @@ async function handleFirewallApprovalDecision(
 
     // Archive complete immutable Proof Bundle (deliverable, Blood Browser PNGs, test logs, scrubbed audit)
     const archivedReceipt = await archiveTaskProofReceipt(task);
+    appendChatMessage(task, {
+      role: "assistant",
+      text: `Done. Published live (**$${task.spentUsd.toFixed(2)}** of $${task.budgetCapUsd.toFixed(0)} cap).`,
+      link: archivedReceipt.boxUrl
+        ? {
+            label: "Open Box Proof",
+            href: archivedReceipt.boxUrl,
+            action: "open_box",
+            suffix: `— ${archivedReceipt.artifacts?.length || 0} verified files, 0 raw keys.`,
+          }
+        : undefined,
+    });
     task.logs.push({
       id: `l_${Date.now()}`,
       timestamp: tsNow(),
@@ -2347,6 +2529,10 @@ async function handleFirewallApprovalDecision(
   } else {
     task.status = "stopped";
     task.statusHeadline = `Action rejected — Sprite restored to ${finalized.snapshotId}`;
+    appendChatMessage(task, {
+      role: "assistant",
+      text: `Cancelled. Rolled back cleanly to **${finalized.snapshotId}**.`,
+    });
     task.logs.push({
       id: `l_${Date.now()}`,
       timestamp: tsNow(),

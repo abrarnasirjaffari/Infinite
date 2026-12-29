@@ -753,6 +753,35 @@ export interface SpriteLogEntry {
   message: string;
 }
 
+export interface ChatMessageOption {
+  id: string;
+  label: string;
+  action:
+    | "approve_once"
+    | "approve_for_task"
+    | "reject_undo"
+    | "open_preview"
+    | "open_box"
+    | "reply";
+  replyText?: string;
+  danger?: boolean;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  createdAt: string;
+  reaction?: string;
+  link?: {
+    label: string;
+    href?: string;
+    action?: "open_preview" | "open_box";
+    suffix?: string;
+  };
+  options?: ChatMessageOption[];
+}
+
 export interface AgentTask {
   id: string;
   title: string;
@@ -777,6 +806,7 @@ export interface AgentTask {
   approvalHistory: ApprovalRequest[];
   checkpoints: SpriteCheckpoint[];
   logs: SpriteLogEntry[];
+  chatMessages?: ChatMessage[];
   proofReceipt: BoxProofReceipt | null;
   createdAt: string;
 }

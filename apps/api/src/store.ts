@@ -158,6 +158,20 @@ export function createNewTask(
         message: `Started "${shortTitle}" (${modeLabel}) · hard budget cap $${safeBudgetCap.toFixed(2)}`,
       },
     ],
+    chatMessages: [
+      {
+        id: `msg_u_${Date.now()}`,
+        role: "user",
+        text: cleanInstruction,
+        createdAt: now(),
+      },
+      {
+        id: `msg_a_${Date.now() + 1}`,
+        role: "assistant",
+        text: `On it. Planning under **$${safeBudgetCap.toFixed(0)}** on **${spriteName}**.`,
+        createdAt: now(),
+      },
+    ],
     proofReceipt: null,
     createdAt: "Just now",
   };

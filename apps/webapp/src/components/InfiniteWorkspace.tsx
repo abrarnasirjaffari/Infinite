@@ -76,6 +76,7 @@ import {
   saveTeachPlaybook,
   sendInstantCommand,
   sendPartialVoiceTranscript,
+  sendTaskChatMessage,
   submitVoiceTranscript,
   syncSpriteConnectors,
   testAgentMailOtpFilter,
@@ -489,6 +490,26 @@ export function InfiniteWorkspace() {
         err instanceof Error
           ? err.message
           : "Failed to start goal — check Control Plane API."
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleSendChatMessage(taskId: string, message: string) {
+    if (!apiConnected) {
+      showToast("Control Plane API is offline — start `pnpm dev:api` first.");
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const updated = await sendTaskChatMessage(taskId, message);
+      setTasks((prev) =>
+        prev.map((t) => (t.id === updated.id ? updated : t))
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Failed to send message."
       );
     } finally {
       setSubmitting(false);
@@ -1291,6 +1312,7 @@ export function InfiniteWorkspace() {
             localProjects={localProjects}
             onSelectTask={(id) => setSelectedId(id)}
             onStartGoal={handleStartGoal}
+            onSendMessage={handleSendChatMessage}
             onInspectProject={handleInspectProject}
             onDecideApproval={handleDecideApproval}
             onInstantCommand={handleInstantCommand}
@@ -1468,11 +1490,11 @@ export function InfiniteWorkspace() {
         </div>
       )}
 
-      {/* Subtle Toast Feedback */}
+      {/* Subtle Toast Feedback (sits above composer, never overlaps input) */}
       {toast && (
         <div
           role="status"
-          className="fixed bottom-5 right-5 z-50 rounded-full border border-[var(--border-subtle)] bg-[var(--ink-primary)] px-4 py-2.5 text-[13px] font-medium text-[var(--bg-app)] shadow-lg"
+          className="fixed bottom-[86px] right-5 z-50 max-w-[380px] truncate rounded-full border border-[var(--border-subtle)] bg-[var(--ink-primary)] px-4 py-2 text-[12.5px] font-medium text-[var(--bg-app)] shadow-lg"
         >
           {toast}
         </div>

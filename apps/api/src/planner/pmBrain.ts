@@ -458,6 +458,7 @@ export async function generatePmBrainPlan(
     "Assign dynamic executive roles from CEO, CTO, CFO, CMO (only pick what fits; always include CEO and CFO).",
     "For existing projects (GitHub repo or local folder), Step 1 MUST inspect the existing repo/folder and save a pre-edit Sprite snapshot, and delivery MUST use a safe Approval Firewall gate (e.g. Draft PR via infinite[bot] or gated deploy).",
     "Emit the checklist field BEFORE roles so Step 1 can dispatch while streaming.",
+    "Keep every string SHORT and precise like a direct teammate — goalSummary must be <=18 words, plainSummary <=20 words, no essays or fluff.",
     "Return ONLY valid JSON matching the requested schema. No markdown prose outside JSON.",
   ].join(" ");
 

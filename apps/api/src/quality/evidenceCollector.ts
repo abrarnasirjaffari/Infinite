@@ -1,10 +1,23 @@
-import type { QualityCheckItem } from "@infinite/shared";
+import type {
+  DetectedProjectStack,
+  QualityCheckItem,
+  StackCommandResult,
+} from "@infinite/shared";
 import { inspectHtmlFileWithBloodBrowser } from "../browser/bloodBrowser.js";
 import { spriteRuntime } from "../sprites/service.js";
+import {
+  computeErrorSignature,
+  detectProjectStacks,
+  runStackVerificationChecks,
+} from "./stackVerifier.js";
 
 export interface CollectedSpriteEvidence {
   workspaceDir: string;
   workspaceFiles: string[];
+  detectedStacks: DetectedProjectStack[];
+  commandResults: StackCommandResult[];
+  compilerErrorSummary: string;
+  errorSignature?: string;
   artifactSnippet: string;
   testLogSnippet: string;
   screenshotArtifact: string;
@@ -34,9 +47,13 @@ export async function collectSpriteQualityEvidence(input: {
   const screenshotRel = `screenshots/quality-attempt-${input.attemptNumber}.svg`;
 
   if (!spriteRuntime.isLive) {
+    const localFiles = [".infinite-task.json", "artifacts/deliverable.md"];
     return {
       workspaceDir,
-      workspaceFiles: [".infinite-task.json", "artifacts/deliverable.md"],
+      workspaceFiles: localFiles,
+      detectedStacks: detectProjectStacks(localFiles),
+      commandResults: [],
+      compilerErrorSummary: "",
       artifactSnippet: "Local fallback artifact preview.",
       testLogSnippet: "[local_fallback] Basic structure & zero-secret check passed.",
       screenshotArtifact: screenshotRel,
@@ -53,21 +70,23 @@ export async function collectSpriteQualityEvidence(input: {
   }
 
   // Run real automated inspection inside infinite-sprite-01:
-  // 1. List deliverable files (excluding .git)
-  // 2. Read latest deliverable content (HTML/TSX/MD)
+  // 1. List deliverable files (excluding .git, node_modules, target, dist, .venv, __pycache__)
+  // 2. Read latest deliverable content (HTML/TSX/RS/GO/PY/MD)
   // 3. Check for placeholder/TODO/FIXME defects & secret leakage
   // 4. Generate a visual viewport probe snapshot in screenshots/quality-attempt-<n>.svg
+  const findExcludes =
+    "-not -path './.git*' -not -path './screenshots*' -not -path './node_modules*' -not -path '*/node_modules*' -not -path './target*' -not -path '*/target*' -not -path './.venv*' -not -path './venv*' -not -path '*/__pycache__*' -not -path './dist*' -not -path './.next*' -not -name '.infinite-*'";
   const inspectCmd = [
     `mkdir -p '${workspaceDir}/screenshots' '${workspaceDir}/artifacts'`,
     `cd '${workspaceDir}'`,
-    `FILES=$(find . -maxdepth 3 -not -path './.git*' -not -path './screenshots*' -not -name '.infinite-*' -type f | sed 's|^\\./||' | sort | tr '\\n' ',')`,
-    `if [ -f ./index.html ]; then LATEST=./index.html; else LATEST=$(find . -maxdepth 3 -not -path './.git*' -not -path './screenshots*' -not -name '.infinite-*' -type f -printf '%T@ %p\\n' 2>/dev/null | sort -nr | head -n 1 | cut -d' ' -f2-); fi`,
+    `FILES=$(find . -maxdepth 4 ${findExcludes} -type f | sed 's|^\\./||' | sort | tr '\\n' ',')`,
+    `if [ -f ./index.html ]; then LATEST=./index.html; else LATEST=$(find . -maxdepth 4 ${findExcludes} -type f -printf '%T@ %p\\n' 2>/dev/null | sort -nr | head -n 1 | cut -d' ' -f2-); fi`,
     `CONTENT=""`,
     `if [ -n "$LATEST" ] && [ -f "$LATEST" ]; then CONTENT=$(head -c 6000 "$LATEST"); fi`,
-    `TODO_HITS=$(grep -rnE '(TODO|FIXME|PLACEHOLDER|BROKEN|MISSING_TOGGLE|WIP_DRAFT)' . --exclude-dir=.git --exclude-dir=screenshots --exclude='.infinite-*' 2>/dev/null | head -n 5 || true)`,
+    `TODO_HITS=$(grep -rnE '(TODO|FIXME|PLACEHOLDER|BROKEN|MISSING_TOGGLE|WIP_DRAFT)' . --exclude-dir=.git --exclude-dir=screenshots --exclude-dir=node_modules --exclude-dir=target --exclude-dir=.venv --exclude-dir=venv --exclude-dir=__pycache__ --exclude-dir=dist --exclude-dir=.next --exclude='.infinite-*' 2>/dev/null | head -n 8 || true)`,
     `SECRET_HITS=$(env | grep -E '^(GEMINI_API_KEY|FLY_API_TOKEN|SPRITES_TOKEN|WORKOS_API_KEY|BOX_ACCESS_TOKEN|PINECONE_API_KEY|DEEPGRAM_API_KEY|POSTHOG_API_KEY|SLACK_SIGNING_SECRET|TELEGRAM_BOT_TOKEN)=' || true)`,
     `GIT_LOG=$(git log -n 3 --oneline 2>/dev/null || echo 'no-commits')`,
-    `FILE_COUNT=$(find . -maxdepth 3 -not -path './.git*' -not -path './screenshots*' -not -name '.infinite-*' -type f | wc -l | tr -d ' ')`,
+    `FILE_COUNT=$(find . -maxdepth 4 ${findExcludes} -type f | wc -l | tr -d ' ')`,
     `printf '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="420"><rect width="800" height="420" fill="#0f172a"/><text x="28" y="46" fill="#f8fafc" font-family="sans-serif" font-size="20">Infinite Quality Probe — Attempt %s (%s files)</text><text x="28" y="84" fill="#94a3b8" font-family="monospace" font-size="13">Latest: %s</text></svg>' '${input.attemptNumber}' "$FILE_COUNT" "$LATEST" > '${screenshotRel}'`,
     `printf '__FILES__\\n%s\\n__LATEST__\\n%s\\n__TODOS__\\n%s\\n__SECRETS__\\n%s\\n__GIT__\\n%s\\n__CONTENT__\\n%s\\n' "$FILES" "$LATEST" "$TODO_HITS" "$SECRET_HITS" "$GIT_LOG" "$CONTENT"`,
   ].join("\n");
@@ -133,6 +152,14 @@ export async function collectSpriteQualityEvidence(input: {
     },
   ];
 
+  // Auto-detect project stack (Rust, Node/TS, Go, Python, Web HTML) and run real
+  // compiler, typecheck, and test checks inside the Fly.io Sprite workspace!
+  const stackVerification = await runStackVerificationChecks({
+    workspaceDir,
+    workspaceFiles: deliverableFiles,
+  });
+  automatedChecks.push(...stackVerification.checks);
+
   // If Blood Browser is installed on the Fly.io Sprite and an HTML deliverable exists,
   // run real desktop (1440x900) + mobile (390x844) PNG screenshots & live DOM/overflow checks!
   let finalScreenshot = `${workspaceDir}/${screenshotRel}`;
@@ -182,7 +209,7 @@ export async function collectSpriteQualityEvidence(input: {
         evidence: `Captured ${workspaceDir}/${screenshotRel}`,
       });
     }
-  } else {
+  } else if (stackVerification.commandResults.length === 0) {
     automatedChecks.push({
       id: "chk_visual_probe",
       label: "Visual viewport probe snapshot captured",
@@ -192,19 +219,58 @@ export async function collectSpriteQualityEvidence(input: {
     });
   }
 
+  const stackSummaryLine =
+    stackVerification.commandResults.length > 0
+      ? `Stack checks (${stackVerification.detectedStacks.join(", ")}): ${stackVerification.commandResults
+          .map(
+            (r) =>
+              `${r.command} => ${r.passed ? "PASS" : `FAIL(exit ${r.exitCode})`} (${r.durationMs}ms)`
+          )
+          .join(" | ")}`
+      : `Detected stack: ${stackVerification.detectedStacks.join(", ")}${
+          stackVerification.toolchainNotes.length > 0
+            ? ` (${stackVerification.toolchainNotes.join("; ")})`
+            : ""
+        }`;
+
+  const failedAutoChecks = automatedChecks.filter((c) => !c.passed);
+  const errorSignature =
+    stackVerification.errorSignature ||
+    (failedAutoChecks.length > 0
+      ? computeErrorSignature(
+          failedAutoChecks.map((c) => `${c.id}:${c.evidence}`).join("\n")
+        )
+      : undefined);
+
   const testLogSnippet = [
     `Workspace: ${workspaceDir} (${deliverableFiles.length} deliverable files)`,
+    `Detected stack(s): ${stackVerification.detectedStacks.join(", ")}`,
     `Latest artifact: ${latestFile || "none"}`,
     `Recent commits: ${gitLog.replace(/\r?\n/g, " | ")}`,
+    stackSummaryLine,
     browserSummary || "Browser QA: structural disk probe",
     todoHits ? `Defect scan FAILED: ${todoHits}` : "Defect scan: CLEAN (0 TODO/placeholder markers)",
     secretHits ? `Secret audit FAILED` : "Secret audit: PASS (0 raw keys in VM)",
-  ].join("\n");
+    stackVerification.compilerErrorSummary
+      ? `\n--- COMPILER / TEST ERRORS ---\n${stackVerification.compilerErrorSummary}`
+      : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const fileListHeader =
+    deliverableFiles.length > 0
+      ? `WORKSPACE FILES (${deliverableFiles.length}): ${deliverableFiles.slice(0, 40).join(", ")}\n\n`
+      : "";
 
   return {
     workspaceDir,
     workspaceFiles,
-    artifactSnippet: content.slice(0, 5800),
+    detectedStacks: stackVerification.detectedStacks,
+    commandResults: stackVerification.commandResults,
+    compilerErrorSummary: stackVerification.compilerErrorSummary,
+    errorSignature,
+    artifactSnippet: `${fileListHeader}${content}`.slice(0, 6200),
     testLogSnippet,
     screenshotArtifact: finalScreenshot,
     automatedChecks,

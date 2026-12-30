@@ -851,7 +851,9 @@ async function runTaskMilestonesFromIndex(
         step.updatedAt = tsNow();
         broadcast("task:update", task);
 
+        let qualityHaltedTask = false;
         try {
+          const isQuickHorizon = task.timeBudget?.horizonCategory === "quick";
           const report = await runQualityGateLoop({
             taskId: task.id,
             taskTitle: task.title,
@@ -863,17 +865,55 @@ async function runTaskMilestonesFromIndex(
               "Zero raw API keys leaked inside Fly.io Sprite",
             ],
             doerWorkerLabel: step.worker || "Claude Code",
+            preferredModel:
+              step.model ||
+              ownerWorker?.model ||
+              task.agentPreferences?.model,
+            thinkingEffort:
+              step.thinkingEffort ||
+              ownerWorker?.thinkingEffort ||
+              task.agentPreferences?.thinkingEffort,
             projectContext: task.projectContext,
-            maxAttempts: 2,
+            maxAttempts: isQuickHorizon ? 3 : 10,
+            stuckThreshold: 3,
+            fixIterationCostUsd: 0.12,
             callbacks: {
+              shouldStop: () => isTaskStopped(task),
+              waitIfPaused: () => waitWhilePaused(task),
+              chargeFixBudget: async (attemptNum, amountUsd, engine) => {
+                const check = await recordPauseProofSpend(task, {
+                  stepId: `${step.id}_fix${attemptNum}`,
+                  actor: `Quality Gate Fix #${attemptNum} · ${engineToDisplayName(engine)}`,
+                  amountUsd,
+                  mirrorToSprite: false,
+                });
+                if (check.warning80JustTriggered) {
+                  task.logs.push({
+                    id: `l_${Date.now()}_qgwarn80`,
+                    timestamp: tsNow(),
+                    actor: "CFO · Budget Guard",
+                    level: "warn",
+                    message: `80% budget warning during Quality Gate fix loop ($${task.spentUsd.toFixed(2)} / $${task.budgetCapUsd.toFixed(2)})`,
+                  });
+                }
+                return {
+                  allowed: check.allowed,
+                  reason: check.allowed
+                    ? undefined
+                    : `Hard budget cap reached ($${task.spentUsd.toFixed(2)} / $${task.budgetCapUsd.toFixed(2)})`,
+                };
+              },
               onAttempt: (attempt) => {
                 if (isTaskStopped(task)) return;
+                const stackTag = attempt.detectedStacks?.length
+                  ? ` [${attempt.detectedStacks.join(", ")}]`
+                  : "";
                 task.logs.push({
                   id: `l_${Date.now()}_qg${attempt.attemptNumber}`,
                   timestamp: tsNow(),
                   actor: `Proof Checker (${attempt.proofCheckerModel})`,
                   level: attempt.verdict === "passed" ? "success" : "warn",
-                  message: `Attempt #${attempt.attemptNumber}: ${attempt.verdict} (${attempt.score}/100)${attempt.defectsFound.length ? ` — ${attempt.defectsFound[0]}` : ""}`,
+                  message: `Attempt #${attempt.attemptNumber}${stackTag}: ${attempt.verdict} (${attempt.score}/100)${attempt.defectsFound.length ? ` — ${attempt.defectsFound[0]}` : ""}`,
                 });
                 broadcast("quality:attempt", { taskId: task.id, attempt });
                 broadcast("task:update", task);
@@ -881,16 +921,53 @@ async function runTaskMilestonesFromIndex(
               onFixing: (attempt, ckptId) => {
                 if (isTaskStopped(task)) return;
                 task.status = "quality_fixing";
-                task.statusHeadline = `Quality Gate rejected Attempt #${attempt.attemptNumber} — auto-fixing inside ${spriteRuntime.spriteName}...`;
+                task.statusHeadline = `Quality Gate rejected Attempt #${attempt.attemptNumber} — auto-fixing with ${engineToDisplayName(attempt.doerEngine)} inside ${spriteRuntime.spriteName}...`;
                 if (ckptId) {
                   task.activeCheckpointId = ckptId;
                 }
                 task.logs.push({
-                  id: `l_${Date.now()}_qgfix`,
+                  id: `l_${Date.now()}_qgfix_${attempt.attemptNumber}`,
                   timestamp: tsNow(),
                   actor: "Quality Gate",
                   level: "warn",
-                  message: `Saved ${ckptId || "checkpoint"} and dispatched Doer (${attempt.doerEngine}) to fix defects automatically`,
+                  message: `Saved ${ckptId || "checkpoint"} and fed real build/test errors back to Doer (${engineToDisplayName(attempt.doerEngine)})`,
+                });
+                broadcast("task:update", task);
+              },
+              onEscalated: (info) => {
+                if (isTaskStopped(task)) return;
+                task.statusHeadline = `Stuck error detected (${info.errorSignature}) — escalating to ${engineToDisplayName(info.toEngine)} (high effort)...`;
+                task.logs.push({
+                  id: `l_${Date.now()}_qgesc`,
+                  timestamp: tsNow(),
+                  actor: "Quality Gate · Escalation",
+                  level: "warn",
+                  message: info.reason,
+                });
+                broadcast("task:update", task);
+              },
+              onStuckLoop: (info) => {
+                task.paused = true;
+                task.status = "quality_fixing";
+                task.statusHeadline = `Paused for user input — same error (${info.errorSignature}) persisted after escalation to ${engineToDisplayName(info.engine)}`;
+                task.logs.push({
+                  id: `l_${Date.now()}_qgstuck`,
+                  timestamp: tsNow(),
+                  actor: "Quality Gate · Stuck Loop Guard",
+                  level: "warn",
+                  message: `Paused to protect budget: repeated error (${info.errorSignature}) persisted after escalation. Defects: ${info.defectsFound.slice(0, 2).join(" | ")}`,
+                });
+                broadcast("task:update", task);
+              },
+              onBudgetCap: (attemptNum, reason) => {
+                task.status = "stopped";
+                task.statusHeadline = `CFO Hard Budget Cap reached during Quality Gate fix #${attemptNum} ($${task.spentUsd.toFixed(2)} / $${task.budgetCapUsd.toFixed(2)})`;
+                task.logs.push({
+                  id: `l_${Date.now()}_qgcap`,
+                  timestamp: tsNow(),
+                  actor: "CFO · Pause-Proof Cap",
+                  level: "warn",
+                  message: `Quality Gate stopped at Attempt #${attemptNum}: ${reason}`,
                 });
                 broadcast("task:update", task);
               },
@@ -911,7 +988,7 @@ async function runTaskMilestonesFromIndex(
             stage: "quality_gate",
             label: `NOCA Quality Gate (${report.attempts.length} attempt${report.attempts.length > 1 ? "s" : ""})`,
             latencyMs: report.totalDurationMs,
-            aiCostUsd: 0.05,
+            aiCostUsd: Number((0.05 + (report.totalFixCostUsd || 0)).toFixed(2)),
           });
           void posthogTelemetry
             .track({
@@ -920,6 +997,9 @@ async function runTaskMilestonesFromIndex(
                 taskId: task.id,
                 attempts: report.attempts.length,
                 fixLoops: Math.max(0, report.attempts.length - 1),
+                detectedStacks: (report.detectedStacks || []).join(","),
+                escalationsCount: report.escalationsCount || 0,
+                stuckLoopDetected: Boolean(report.stuckLoopDetected),
                 finalScore: report.finalScore,
                 passed: report.status === "passed",
                 browserEngine: "blood-browser",
@@ -930,8 +1010,26 @@ async function runTaskMilestonesFromIndex(
               broadcast("telemetry:update", posthogTelemetry.getSummary())
             )
             .catch(() => undefined);
-          step.detail = `Verified by NOCA Proof Checker (${report.finalScore}/100 across ${report.attempts.length} attempt${report.attempts.length > 1 ? "s" : ""}).`;
+
+          const stacksLabel = report.detectedStacks?.length
+            ? ` [${report.detectedStacks.join(", ")}]`
+            : "";
+          step.detail =
+            report.status === "passed"
+              ? `Verified by NOCA Proof Checker${stacksLabel} (${report.finalScore}/100 across ${report.attempts.length} attempt${report.attempts.length > 1 ? "s" : ""}).`
+              : report.status === "paused_stuck_loop"
+                ? `Paused for user input after repeated error (${report.stuckErrorSignature || "stuck"}) across ${report.attempts.length} attempts.`
+                : report.status === "stopped_budget_cap"
+                  ? `Stopped at CFO Hard Budget Cap during fix loop (${report.attempts.length} attempts).`
+                  : `Quality Gate finished with status ${report.status} (${report.finalScore}/100 across ${report.attempts.length} attempts).`;
           broadcast("quality:report", { taskId: task.id, report });
+
+          if (
+            report.status === "stopped_budget_cap" ||
+            report.status === "paused_stuck_loop"
+          ) {
+            qualityHaltedTask = true;
+          }
         } catch (err) {
           task.logs.push({
             id: `l_${Date.now()}_qgerr`,
@@ -944,6 +1042,7 @@ async function runTaskMilestonesFromIndex(
                 : "Quality Gate warning",
           });
         }
+        if (qualityHaltedTask || isTaskStopped(task)) return;
         if (!(await waitWhilePaused(task))) return;
       }
 
@@ -992,6 +1091,13 @@ async function runTaskMilestonesFromIndex(
       }
     }
     if (isTaskStopped(task)) return;
+    if (task.paused) {
+      await persistTaskState(task, { mirrorToSprite: true }).catch(
+        () => undefined
+      );
+      broadcast("task:update", task);
+      return;
+    }
 
     task.activeLocks = listActiveStepLocks(task.id);
     const nextWave = waves[wIdx + 1];
@@ -2775,7 +2881,26 @@ app.post("/api/quality/run", async (req, res) => {
           ],
       doerWorkerLabel: String(req.body?.doerWorkerLabel || "Claude Code"),
       projectContext: task?.projectContext,
-      maxAttempts: Number(req.body?.maxAttempts ?? 2),
+      maxAttempts: Number(req.body?.maxAttempts ?? 6),
+      stuckThreshold: Number(req.body?.stuckThreshold ?? 3),
+      callbacks: task
+        ? {
+            chargeFixBudget: async (attemptNum, amountUsd, engine) => {
+              const check = await recordPauseProofSpend(task, {
+                stepId: `manual_qg_fix_${attemptNum}`,
+                actor: `Quality Gate Fix #${attemptNum} · ${engineToDisplayName(engine)}`,
+                amountUsd,
+                mirrorToSprite: false,
+              });
+              return {
+                allowed: check.allowed,
+                reason: check.allowed
+                  ? undefined
+                  : `Hard budget cap reached ($${task.spentUsd.toFixed(2)} / $${task.budgetCapUsd.toFixed(2)})`,
+              };
+            },
+          }
+        : undefined,
     });
 
     if (task) {

@@ -109,9 +109,9 @@ Because Hack-mas is hosted by Fly.io, the Fly.io Sprite experience must feel eff
 - [x] Upgrade the Zero-Key Gemini Connector fallback to generate/update multi-file projects cleanly.
 - [x] Stream live worker progress and file diffs to the user.
 
-### Phase 3 — Real Build, Test & Never-Stop Quality Gate
-- [ ] Auto-detect project stack (`Cargo.toml` / Rust, `package.json` / Node & TS, `go.mod`, Python, Web HTML) and run real compiler/test/browser checks.
-- [ ] Feed real compiler and test errors back to the worker until green (budget-gated, with stuck-loop detection).
+### Phase 3 — Real Build, Test & Never-Stop Quality Gate *(Complete)*
+- [x] Auto-detect project stack (`Cargo.toml` / Rust, `package.json` / Node & TS, `go.mod`, Python, Web HTML) and run real compiler/test/browser checks.
+- [x] Feed real compiler and test errors back to the worker until green (budget-gated, with stuck-loop detection).
 
 ### Phase 4 — Durable Control Plane, UX Polish & Deployment Readiness
 - [ ] Upgrade the 60s heartbeat into a true Paperclip-style watchdog that detects and wakes stalled tasks.

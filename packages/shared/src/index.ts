@@ -328,6 +328,25 @@ export interface WorkerRunRecord {
   finishedAt: string;
 }
 
+export type DetectedProjectStack =
+  | "rust"
+  | "node_ts"
+  | "go"
+  | "python"
+  | "web_html"
+  | "generic";
+
+export interface StackCommandResult {
+  stack: DetectedProjectStack;
+  kind: "build" | "typecheck" | "test" | "lint" | "browser";
+  command: string;
+  exitCode: number;
+  passed: boolean;
+  durationMs: number;
+  outputTail: string;
+  errorSignature?: string;
+}
+
 export interface QualityCheckItem {
   id: string;
   label: string;
@@ -348,6 +367,11 @@ export interface QualityGateAttempt {
   fixInstructions?: string;
   screenshotArtifact?: string;
   testLogSnippet: string;
+  detectedStacks?: DetectedProjectStack[];
+  commandResults?: StackCommandResult[];
+  errorSignature?: string;
+  escalatedToEngine?: WorkerCliEngine;
+  fixCostUsd?: number;
   checkpointBeforeFixId?: string;
   lessonSavedId?: string;
   durationMs: number;
@@ -634,9 +658,18 @@ export interface QualityGateReport {
   taskId: string;
   stepId: string;
   stepTitle: string;
-  status: "passed" | "failed_max_retries";
+  status:
+    | "passed"
+    | "failed_max_retries"
+    | "stopped_budget_cap"
+    | "paused_stuck_loop";
   maxAttempts: number;
   attempts: QualityGateAttempt[];
+  detectedStacks?: DetectedProjectStack[];
+  escalationsCount?: number;
+  stuckLoopDetected?: boolean;
+  stuckErrorSignature?: string;
+  totalFixCostUsd?: number;
   lessonsSaved: BugFixLesson[];
   lessonsRecalled: BugFixLesson[];
   finalScore: number;

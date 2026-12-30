@@ -43,6 +43,20 @@ export interface FastDecisionCheck {
 
 export type AgentSelectionMode = "auto" | "custom";
 
+export type TaskTimeWindowOption = "auto" | "1h" | "12h" | "48h" | "48h+";
+
+export type TaskHorizonCategory = "quick" | "standard" | "long_horizon";
+
+export interface TaskTimeBudget {
+  windowMode: TaskTimeWindowOption;
+  horizonCategory: TaskHorizonCategory;
+  windowHours: number;
+  estimatedTotalMinutes: number;
+  extensionsCount: number;
+  extendedHoursTotal: number;
+  noHardTimeWall: boolean;
+}
+
 export interface TaskAgentPreferences {
   mode: AgentSelectionMode;
   selectedEngines: WorkerCliEngine[];
@@ -58,6 +72,8 @@ export interface PmBrainPlan {
   fastCheckModel: string;
   planningLatencyMs: number;
   firstStepDispatchedMs: number;
+  horizonCategory?: TaskHorizonCategory;
+  estimatedTotalMinutes?: number;
   agentPreferences?: TaskAgentPreferences;
   budgetAllocation: {
     totalCapUsd: number;
@@ -126,6 +142,7 @@ export interface ChecklistItem {
   fallbackFromNative?: boolean;
   executiveRole?: ExecutiveRole;
   estimatedCostUsd?: number;
+  estimatedMinutes?: number;
   requiresApproval?: boolean;
   dispatchedAtMs?: number;
   updatedAt: string;
@@ -295,6 +312,9 @@ export interface TaskResilienceState {
   taskId: string;
   startedAtIso: string;
   expiresAtIso: string;
+  windowHours?: number;
+  extensionsCount?: number;
+  noHardTimeWall?: boolean;
   lastCheckpointId: string;
   lastPersistedAt: string;
   lastCompletedStepIndex: number;
@@ -875,6 +895,8 @@ export interface AgentTask {
   previewUrl: string;
   projectContext?: ProjectContext;
   agentPreferences?: TaskAgentPreferences;
+  timeWindow?: TaskTimeWindowOption;
+  timeBudget?: TaskTimeBudget;
   activeEngine?: ActiveEngineInfo | null;
   plan?: PmBrainPlan | null;
   paused?: boolean;

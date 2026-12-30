@@ -4,7 +4,10 @@ import { fileURLToPath } from "node:url";
 import type {
   AgentTask,
   TaskBudgetLedger,
+  TaskHorizonCategory,
   TaskResilienceState,
+  TaskTimeBudget,
+  TaskTimeWindowOption,
 } from "@infinite/shared";
 import { spriteRuntime } from "../sprites/service.js";
 import {
@@ -20,6 +23,62 @@ export const LOCAL_STATE_DIR = path.resolve(
 export const SPRITE_STATE_DIR = "/home/sprite/workspace/.infinite/state";
 export const MAX_HORIZON_HOURS = 48;
 
+export function resolveTimeBudgetForTask(input: {
+  windowMode?: TaskTimeWindowOption;
+  estimatedTotalMinutes?: number;
+  horizonCategory?: TaskHorizonCategory;
+  existing?: TaskTimeBudget;
+}): TaskTimeBudget {
+  const windowMode: TaskTimeWindowOption =
+    input.windowMode || input.existing?.windowMode || "auto";
+  const horizonCategory: TaskHorizonCategory =
+    input.horizonCategory || input.existing?.horizonCategory || "standard";
+  const estimatedTotalMinutes = Math.max(
+    1,
+    Math.round(
+      input.estimatedTotalMinutes ??
+        input.existing?.estimatedTotalMinutes ??
+        30
+    )
+  );
+  const extensionsCount = input.existing?.extensionsCount ?? 0;
+  const extendedHoursTotal = input.existing?.extendedHoursTotal ?? 0;
+
+  let baseHours = MAX_HORIZON_HOURS;
+  let noHardTimeWall = false;
+
+  if (windowMode === "1h") {
+    baseHours = 1;
+  } else if (windowMode === "12h") {
+    baseHours = 12;
+  } else if (windowMode === "48h") {
+    baseHours = 48;
+  } else if (windowMode === "48h+") {
+    baseHours = 72;
+    noHardTimeWall = true;
+  } else {
+    // Smart Auto window based on PM Brain horizon classification & estimated duration
+    if (horizonCategory === "quick") {
+      baseHours = 1;
+    } else if (horizonCategory === "long_horizon") {
+      baseHours = 48;
+      noHardTimeWall = true;
+    } else {
+      baseHours = estimatedTotalMinutes <= 60 ? 1 : estimatedTotalMinutes <= 360 ? 12 : 48;
+    }
+  }
+
+  return {
+    windowMode,
+    horizonCategory,
+    windowHours: baseHours + extendedHoursTotal,
+    estimatedTotalMinutes,
+    extensionsCount,
+    extendedHoursTotal,
+    noHardTimeWall: noHardTimeWall || extensionsCount > 0,
+  };
+}
+
 function sanitizeTaskId(id: string): string {
   return id.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 64);
 }
@@ -31,6 +90,14 @@ function ensureLocalStateDir(): void {
 }
 
 export function ensureTaskResilience(task: AgentTask): TaskResilienceState {
+  if (!task.timeBudget) {
+    task.timeBudget = resolveTimeBudgetForTask({
+      windowMode: task.timeWindow || "auto",
+      estimatedTotalMinutes: task.plan?.estimatedTotalMinutes,
+      horizonCategory: task.plan?.horizonCategory,
+    });
+  }
+
   if (task.resilience) {
     // Keep budget ledger cap/spend strictly monotonic & pause-proof
     const ledger = task.resilience.budgetLedger;
@@ -42,12 +109,19 @@ export function ensureTaskResilience(task: AgentTask): TaskResilienceState {
       // Never allow a reload/pause to decrease cumulative spend!
       task.spentUsd = ledger.spentUsd;
     }
+    task.resilience.windowHours = task.timeBudget.windowHours;
+    task.resilience.extensionsCount = task.timeBudget.extensionsCount;
+    task.resilience.noHardTimeWall = task.timeBudget.noHardTimeWall;
     return task.resilience;
   }
 
   const now = Date.now();
+  const initialWindowHours = Math.max(
+    1,
+    task.timeBudget?.windowHours || MAX_HORIZON_HOURS
+  );
   const expiresAtIso = new Date(
-    now + MAX_HORIZON_HOURS * 60 * 60 * 1000
+    now + initialWindowHours * 60 * 60 * 1000
   ).toISOString();
 
   const ledger: TaskBudgetLedger = {
@@ -71,6 +145,9 @@ export function ensureTaskResilience(task: AgentTask): TaskResilienceState {
     taskId: task.id,
     startedAtIso: new Date(now).toISOString(),
     expiresAtIso,
+    windowHours: initialWindowHours,
+    extensionsCount: task.timeBudget.extensionsCount,
+    noHardTimeWall: task.timeBudget.noHardTimeWall,
     lastCheckpointId: task.activeCheckpointId || "ckpt_001",
     lastPersistedAt: new Date(now).toISOString(),
     lastCompletedStepIndex: lastDone,
@@ -83,6 +160,57 @@ export function ensureTaskResilience(task: AgentTask): TaskResilienceState {
 
   task.resilience = state;
   return state;
+}
+
+export async function extendTaskHorizon(
+  task: AgentTask,
+  addHours = 24
+): Promise<{
+  addedHours: number;
+  windowHours: number;
+  expiresAtIso: string;
+  extensionsCount: number;
+  timeBudget: TaskTimeBudget;
+  resilience: TaskResilienceState;
+}> {
+  const safeHours = Math.max(1, Math.min(168, Math.round(Number(addHours) || 24)));
+  const res = ensureTaskResilience(task);
+  const currentBudget = task.timeBudget!;
+  const currentExpiresMs = Date.parse(res.expiresAtIso);
+  const baseMs = Number.isFinite(currentExpiresMs)
+    ? Math.max(Date.now(), currentExpiresMs)
+    : Date.now();
+  const nextExpiresIso = new Date(
+    baseMs + safeHours * 60 * 60 * 1000
+  ).toISOString();
+
+  const nextBudget: TaskTimeBudget = {
+    ...currentBudget,
+    windowHours: currentBudget.windowHours + safeHours,
+    extensionsCount: currentBudget.extensionsCount + 1,
+    extendedHoursTotal: currentBudget.extendedHoursTotal + safeHours,
+    noHardTimeWall: true,
+  };
+
+  task.timeBudget = nextBudget;
+  if (nextBudget.windowHours > 48) {
+    task.timeWindow = "48h+";
+  }
+  res.expiresAtIso = nextExpiresIso;
+  res.windowHours = nextBudget.windowHours;
+  res.extensionsCount = nextBudget.extensionsCount;
+  res.noHardTimeWall = true;
+
+  await persistTaskState(task, { mirrorToSprite: true });
+
+  return {
+    addedHours: safeHours,
+    windowHours: nextBudget.windowHours,
+    expiresAtIso: nextExpiresIso,
+    extensionsCount: nextBudget.extensionsCount,
+    timeBudget: nextBudget,
+    resilience: res,
+  };
 }
 
 /**

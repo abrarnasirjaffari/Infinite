@@ -31,6 +31,7 @@ import type {
   SpriteCheckpointTestResult,
   SpriteStatusInfo,
   TaskAgentPreferences,
+  TaskTimeWindowOption,
   WorkerCliEngine,
   WorkerRuntimeStatus,
   WorkOSAuthSession,
@@ -49,6 +50,7 @@ import {
   deleteMemoryEntry,
   deleteTask,
   deleteTeachPlaybook,
+  extendTaskHorizon,
   fetchAgentIdentity,
   fetchAuthSession,
   fetchBoxVaultStatus,
@@ -922,7 +924,8 @@ export function InfiniteWorkspace() {
     budgetCap: number,
     projectContext?: TaskProjectInput,
     idempotencyKey?: string,
-    agentPreferences?: TaskAgentPreferences
+    agentPreferences?: TaskAgentPreferences,
+    timeWindow: TaskTimeWindowOption = "auto"
   ) {
     if (!apiConnected) {
       showToast("Control Plane API is offline — start `pnpm dev:api` first.");
@@ -940,7 +943,8 @@ export function InfiniteWorkspace() {
         budgetCap,
         projectContext,
         key,
-        agentPreferences
+        agentPreferences,
+        timeWindow
       );
       setTasks((prev) => {
         const exists = prev.some((t) => t.id === created.id);
@@ -1857,6 +1861,28 @@ export function InfiniteWorkspace() {
     }
   }
 
+  async function handleExtendHorizon(taskId: string, hours = 24) {
+    if (!apiConnected) {
+      showToast("Control Plane API is offline — start `pnpm dev:api` first.");
+      return;
+    }
+    try {
+      const res = await extendTaskHorizon(taskId, hours);
+      setTasks((prev) =>
+        prev.map((t) => (t.id === res.task.id ? res.task : t))
+      );
+      showToast(
+        `Extended time horizon by +${res.addedHours}h (total ${res.windowHours}h+).`
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error
+          ? err.message
+          : "Failed to extend task time horizon."
+      );
+    }
+  }
+
   async function handleUpdateBudgetCap(nextCapUsd: number) {
     if (!selectedTask || !apiConnected) return;
     try {
@@ -2043,6 +2069,7 @@ export function InfiniteWorkspace() {
               if (selectedTask) setPreviewOpen(true);
             }}
             onOpenBudget={() => selectScreen("library")}
+            onExtendHorizon={handleExtendHorizon}
             onVoicePrompt={handleVoicePrompt}
             onLiveCall={handleLiveCall}
             voiceListening={voiceListening && voicePanelMode !== "live_call"}
@@ -2075,6 +2102,7 @@ export function InfiniteWorkspace() {
             onSaveCheckpoint={handleSaveCheckpoint}
             onRestoreCheckpoint={handleRestoreCheckpoint}
             onRecoverTask={handleRecoverTask}
+            onExtendHorizon={handleExtendHorizon}
             onRunDoctor={handleRunDoctor}
             onSavePlaybook={handleSavePlaybook}
             onDeletePlaybook={handleDeletePlaybook}

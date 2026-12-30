@@ -64,15 +64,22 @@ export function analyzeCrashRecovery(task: AgentTask): CrashRecoveryAnalysis {
     };
   }
 
-  // 2. Check 48-hour execution horizon expiry (fail closed if timestamp is invalid/NaN)
+  // 2. Check execution horizon expiry (48h+ / noHardTimeWall tasks never hit an artificial time wall while budget remains)
+  const noHardWall = Boolean(
+    res.noHardTimeWall ||
+      task.timeBudget?.noHardTimeWall ||
+      task.timeWindow === "48h+"
+  );
   const expiresMs = Date.parse(res.expiresAtIso);
-  if (Number.isNaN(expiresMs) || expiresMs < Date.now()) {
+  if (!noHardWall && (Number.isNaN(expiresMs) || expiresMs < Date.now())) {
+    const windowHours =
+      task.timeBudget?.windowHours ?? res.windowHours ?? MAX_HORIZON_HOURS;
     return {
       taskId: task.id,
       decision: "idle",
       resumeStepIndex: -1,
       interruptedStepRisky: false,
-      reason: "48-hour autonomous execution window elapsed — start a fresh task or extend horizon.",
+      reason: `${windowHours}h execution window elapsed — click +24h Extend or start a fresh task.`,
     };
   }
 

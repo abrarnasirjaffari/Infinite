@@ -26,6 +26,7 @@ import {
   Zap,
 } from "lucide-react";
 import { RoleBadge } from "../RoleBadge";
+import { TimeHorizonBar } from "../TimeHorizonBar";
 import {
   getExecutionModeMeta,
   isInfraWorkerLabel,
@@ -44,6 +45,7 @@ interface GoalsViewProps {
   onSaveCheckpoint: () => Promise<void>;
   onRestoreCheckpoint: (checkpointId: string) => Promise<void>;
   onRecoverTask: () => Promise<void>;
+  onExtendHorizon?: (taskId: string, hours?: number) => Promise<void>;
   onRunDoctor: () => Promise<void>;
   onSavePlaybook: (input: {
     name: string;
@@ -91,6 +93,7 @@ export function GoalsView({
   onSaveCheckpoint,
   onRestoreCheckpoint,
   onRecoverTask,
+  onExtendHorizon,
   onRunDoctor,
   onSavePlaybook,
   onDeletePlaybook,
@@ -320,6 +323,8 @@ export function GoalsView({
                 </button>
               </div>
 
+              <TimeHorizonBar task={task} onExtendHorizon={onExtendHorizon} />
+
               <div className="flex flex-col">
                 {task.checklist.map((step) => {
                   const isDone = step.status === "done";
@@ -362,6 +367,11 @@ export function GoalsView({
                             {typeof step.estimatedCostUsd === "number" && (
                               <span className="text-[11px] text-[var(--ink-secondary)]">
                                 ~${step.estimatedCostUsd.toFixed(2)}
+                              </span>
+                            )}
+                            {typeof step.estimatedMinutes === "number" && (
+                              <span className="text-[11px] text-[var(--ink-secondary)]">
+                                · ~{step.estimatedMinutes}m
                               </span>
                             )}
                           </div>

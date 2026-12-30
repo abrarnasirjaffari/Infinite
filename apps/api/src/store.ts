@@ -3,7 +3,9 @@ import type {
   AgentTask,
   ProjectContext,
   TaskAgentPreferences,
+  TaskTimeWindowOption,
 } from "@infinite/shared";
+import { resolveTimeBudgetForTask } from "./resilience/stateStore.js";
 
 const now = () =>
   new Date().toLocaleTimeString("en-US", {
@@ -70,7 +72,8 @@ export function createNewTask(
   instruction: string,
   budgetCapUsd: number,
   initialProjectContext?: ProjectContext,
-  agentPreferences?: TaskAgentPreferences
+  agentPreferences?: TaskAgentPreferences,
+  timeWindow: TaskTimeWindowOption = "auto"
 ): AgentTask {
   const id = `task_${Date.now().toString(36).slice(-4)}${Math.floor(10 + Math.random() * 90)}`;
   const cleanInstruction = instruction.trim();
@@ -106,6 +109,8 @@ export function createNewTask(
       autoSnapshotRequired: false,
     },
     agentPreferences,
+    timeWindow,
+    timeBudget: resolveTimeBudgetForTask({ windowMode: timeWindow }),
     plan: null,
     workers: [
       {

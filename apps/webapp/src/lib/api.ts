@@ -31,6 +31,8 @@ import type {
   SpriteCheckpointTestResult,
   SpriteStatusInfo,
   TaskAgentPreferences,
+  TaskTimeBudget,
+  TaskTimeWindowOption,
   TeachPlaybook,
   VoicePartialPrewarmResult,
   WorkerCliEngine,
@@ -376,7 +378,8 @@ export async function createTask(
   budgetCapUsd: number,
   projectContext?: TaskProjectInput,
   idempotencyKey?: string,
-  agentPreferences?: TaskAgentPreferences
+  agentPreferences?: TaskAgentPreferences,
+  timeWindow: TaskTimeWindowOption = "auto"
 ): Promise<AgentTask> {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -394,12 +397,36 @@ export async function createTask(
         budgetCapUsd,
         projectContext,
         agentPreferences,
+        timeWindow,
       }),
     },
     "Failed to start task",
     LONG_API_TIMEOUT_MS
   );
   return data.task;
+}
+
+export async function extendTaskHorizon(
+  taskId: string,
+  hours = 24
+): Promise<{
+  ok: boolean;
+  addedHours: number;
+  windowHours: number;
+  expiresAtIso: string;
+  extensionsCount: number;
+  timeBudget: TaskTimeBudget;
+  task: AgentTask;
+}> {
+  return requestJson(
+    `/api/tasks/${encodeURIComponent(taskId)}/extend-horizon`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ hours }),
+    },
+    "Failed to extend task time horizon"
+  );
 }
 
 export async function updateEnabledAgents(

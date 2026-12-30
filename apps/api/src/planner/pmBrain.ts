@@ -8,6 +8,7 @@ import type {
   RiskyActionType,
   SpecialistWorker,
   TaskAgentPreferences,
+  TaskHorizonCategory,
   WorkerCliEngine,
 } from "@infinite/shared";
 import {
@@ -75,6 +76,7 @@ export interface GeneratedBrainPlanResult {
 interface RawGeminiPlan {
   title?: string;
   goalSummary?: string;
+  horizonCategory?: string;
   roles?: Array<{
     role?: string;
     title?: string;
@@ -88,6 +90,7 @@ interface RawGeminiPlan {
     executiveRole?: string;
     worker?: string;
     estimatedCostUsd?: number;
+    estimatedMinutes?: number;
     requiresApproval?: boolean;
   }>;
   riskFlags?: Array<{
@@ -128,6 +131,66 @@ function nowTime(): string {
 function normalizeRole(raw?: string): ExecutiveRole {
   const upper = String(raw || "CTO").toUpperCase() as ExecutiveRole;
   return VALID_EXEC_ROLES.includes(upper) ? upper : "CTO";
+}
+
+function estimateStepMinutes(input: {
+  rawMinutes?: unknown;
+  title?: string;
+  detail?: string;
+  requiresApproval?: boolean;
+  complexity?: "simple" | "standard" | "complex";
+}): number {
+  const parsed = Number(input.rawMinutes);
+  if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 1440) {
+    return Math.round(parsed);
+  }
+  const text = `${input.title || ""} ${input.detail || ""}`.toLowerCase();
+  if (input.requiresApproval || /approval firewall|box vault|proof receipt/.test(text)) {
+    return 2;
+  }
+  if (/scope|triage|plan|inspect|snapshot|checkpoint|memory/.test(text)) {
+    return input.complexity === "complex" ? 8 : 3;
+  }
+  if (/quality gate|playwright|blood browser|verify|test/.test(text)) {
+    return input.complexity === "complex" ? 20 : 6;
+  }
+  if (/engine|compiler|rust|architecture|database|multi-agent|distributed|full-stack|tradingview|chart/.test(text)) {
+    return 45;
+  }
+  if (input.complexity === "complex") return 25;
+  if (input.complexity === "simple") return 4;
+  return 10;
+}
+
+function resolveHorizonCategory(input: {
+  rawCategory?: string;
+  instruction: string;
+  estimatedTotalMinutes: number;
+  complexity?: "simple" | "standard" | "complex";
+}): TaskHorizonCategory {
+  const raw = String(input.rawCategory || "").trim().toLowerCase();
+  if (raw === "quick" || raw === "standard" || raw === "long_horizon") {
+    return raw;
+  }
+  const low = input.instruction.toLowerCase();
+  if (
+    /(48h|48-hour|long-horizon|tradingview|chart engine|compiler|operating system|enterprise|full platform|multi-day|autonomous.*engine)/i.test(
+      low
+    ) ||
+    input.estimatedTotalMinutes >= 120 ||
+    input.complexity === "complex"
+  ) {
+    return "long_horizon";
+  }
+  if (
+    input.estimatedTotalMinutes <= 18 &&
+    /(summarize|top stories|hacker news|check|lookup|quick|explain|tweet|draft email)/i.test(
+      low
+    )
+  ) {
+    return "quick";
+  }
+  return "standard";
 }
 
 function resolveAllowedEngines(
@@ -897,6 +960,7 @@ export async function generatePmBrainPlan(
     `{
   "title": "concise 3-7 word task title",
   "goalSummary": "1 crisp sentence explaining what Infinite will deliver",
+  "horizonCategory": "quick" | "standard" | "long_horizon",
   "checklist": [
     {
       "title": "Actionable step title (5-8 steps total)",
@@ -904,6 +968,7 @@ export async function generatePmBrainPlan(
       "executiveRole": "CEO" | "CTO" | "CFO" | "CMO",
       "worker": "${allowedDisplayNames.join('" | "')}" | "Playwright" | "Approval Firewall" | "Box Vault",
       "estimatedCostUsd": 0.15,
+      "estimatedMinutes": 10,
       "requiresApproval": false
     }
   ],
@@ -1002,6 +1067,13 @@ export async function generatePmBrainPlan(
               estimatedCostUsd: Number(
                 Math.max(0.02, Number(item.estimatedCostUsd) || 0.25).toFixed(2)
               ),
+              estimatedMinutes: estimateStepMinutes({
+                rawMinutes: (item as { estimatedMinutes?: unknown }).estimatedMinutes,
+                title: item.title,
+                detail: item.detail,
+                requiresApproval: Boolean(item.requiresApproval),
+                complexity: fastIntake.complexity,
+              }),
               requiresApproval: Boolean(item.requiresApproval),
               dispatchedAtMs,
               updatedAt: idx === 0 ? nowTime() : "Queued",
@@ -1211,6 +1283,13 @@ export async function generatePmBrainPlan(
       selectionReason: stepPickReason,
       executiveRole: execRole,
       estimatedCostUsd: estCost,
+      estimatedMinutes: estimateStepMinutes({
+        rawMinutes: item.estimatedMinutes,
+        title: item.title,
+        detail: item.detail,
+        requiresApproval: Boolean(item.requiresApproval),
+        complexity: fastIntake.complexity,
+      }),
       requiresApproval: Boolean(item.requiresApproval),
       dispatchedAtMs,
       updatedAt: i === 0 ? nowTime() : "Queued",
@@ -1232,6 +1311,16 @@ export async function generatePmBrainPlan(
       .reduce((sum, s) => sum + (s.estimatedCostUsd ?? 0), 0)
       .toFixed(2)
   );
+  const estimatedTotalMinutes = checklist.reduce(
+    (sum, s) => sum + (s.estimatedMinutes ?? 5),
+    0
+  );
+  const horizonCategory = resolveHorizonCategory({
+    rawCategory: rawPlan?.horizonCategory,
+    instruction: req.instruction,
+    estimatedTotalMinutes,
+    complexity: fastIntake.complexity,
+  });
 
   const riskFlags =
     Array.isArray(rawPlan?.riskFlags) && rawPlan.riskFlags.length > 0
@@ -1264,6 +1353,8 @@ export async function generatePmBrainPlan(
     fastCheckModel: fastIntake.check.model,
     planningLatencyMs,
     firstStepDispatchedMs: firstStepDispatchedMs || planningLatencyMs,
+    horizonCategory,
+    estimatedTotalMinutes,
     agentPreferences: effectivePrefs,
     budgetAllocation: {
       totalCapUsd: budgetCapUsd,

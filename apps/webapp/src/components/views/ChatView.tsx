@@ -14,6 +14,7 @@ import type {
   ProjectContext,
   ProjectMode,
   TaskAgentPreferences,
+  TaskTimeWindowOption,
   WorkerCliEngine,
   WorkerRuntimeStatus,
 } from "@infinite/shared";
@@ -50,6 +51,7 @@ import {
 } from "lucide-react";
 import { AppLogoOrb } from "../AppLogoOrb";
 import { RoleBadge } from "../RoleBadge";
+import { TimeHorizonBar } from "../TimeHorizonBar";
 import {
   getActiveEngineSnapshot,
   getExecutionModeMeta,
@@ -70,7 +72,8 @@ interface ChatViewProps {
     budgetCap: number,
     projectContext?: TaskProjectInput,
     idempotencyKey?: string,
-    agentPreferences?: TaskAgentPreferences
+    agentPreferences?: TaskAgentPreferences,
+    timeWindow?: TaskTimeWindowOption
   ) => Promise<void>;
   onSendMessage: (
     taskId: string,
@@ -100,6 +103,7 @@ interface ChatViewProps {
   ) => Promise<void>;
   onOpenPreview: () => void;
   onOpenBudget: () => void;
+  onExtendHorizon?: (taskId: string, hours?: number) => Promise<void>;
   onVoicePrompt: () => void;
   onLiveCall: () => void;
   voiceListening: boolean;
@@ -455,6 +459,7 @@ export function ChatView({
   onInstantCommand,
   onOpenPreview,
   onOpenBudget,
+  onExtendHorizon,
   onVoicePrompt,
   onLiveCall,
   voiceListening,
@@ -483,6 +488,7 @@ export function ChatView({
   );
   const [budgetError, setBudgetError] = useState<string | null>(null);
   const [editingBudget, setEditingBudget] = useState(false);
+  const [timeWindow, setTimeWindow] = useState<TaskTimeWindowOption>("auto");
   const [projectMode, setProjectMode] = useState<ProjectMode>("new");
   const [repoOrPath, setRepoOrPath] = useState("");
   const [projectError, setProjectError] = useState<string | null>(null);
@@ -938,7 +944,8 @@ export function ChatView({
         effectiveBudgetCap,
         projectContext,
         makeSubmitIdempotencyKey("goal"),
-        agentPreferences
+        agentPreferences,
+        timeWindow
       );
     } finally {
       submitLockRef.current = false;
@@ -2288,6 +2295,24 @@ export function ChatView({
                   </button>
                 ))}
 
+              {!selectedTask && (
+                <select
+                  aria-label="Time window"
+                  value={timeWindow}
+                  onChange={(e) =>
+                    setTimeWindow(e.target.value as TaskTimeWindowOption)
+                  }
+                  title="Smart Time Window (Auto, 1h, 12h, 48h, or 48h+)"
+                  className="cursor-pointer rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-[10px] py-[6px] text-[12px] font-medium text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)] focus:border-[var(--accent-blue)] focus:outline-none"
+                >
+                  <option value="auto">Auto time</option>
+                  <option value="1h">1h</option>
+                  <option value="12h">12h</option>
+                  <option value="48h">48h</option>
+                  <option value="48h+">48h+</option>
+                </select>
+              )}
+
               <button
                 type="button"
                 onClick={onVoicePrompt}
@@ -2382,6 +2407,15 @@ export function ChatView({
               </div>
             )}
           </div>
+
+          {/* Live Elapsed vs. Time Window & +24h Horizon Extend */}
+          {selectedTask && (
+            <TimeHorizonBar
+              task={selectedTask}
+              compact
+              onExtendHorizon={onExtendHorizon}
+            />
+          )}
 
           {/* Active Engine (Live Transparency) */}
           {activeEngineInfo && (

@@ -91,8 +91,10 @@ import {
 import {
   deletePersistedTaskState,
   ensureTaskResilience,
+  extendTaskHorizon,
   loadAllPersistedTasks,
   persistTaskState,
+  resolveTimeBudgetForTask,
   recordPauseProofSpend,
 } from "./resilience/stateStore.js";
 import { browseLocalProjects, runInfiniteDoctor } from "./speed/doctor.js";
@@ -1167,6 +1169,19 @@ async function runGeminiPmBrainLoop(
     task.plan = planned.plan;
     task.workers = planned.workers;
     task.checklist = planned.checklist;
+    task.timeBudget = resolveTimeBudgetForTask({
+      windowMode: task.timeWindow || "auto",
+      estimatedTotalMinutes: planned.plan.estimatedTotalMinutes,
+      horizonCategory: planned.plan.horizonCategory,
+      existing: task.timeBudget,
+    });
+    const resState = ensureTaskResilience(task);
+    const startMs = Date.parse(resState.startedAtIso) || Date.now();
+    resState.expiresAtIso = new Date(
+      startMs + task.timeBudget.windowHours * 60 * 60 * 1000
+    ).toISOString();
+    resState.windowHours = task.timeBudget.windowHours;
+    resState.noHardTimeWall = task.timeBudget.noHardTimeWall;
     const firstStep = planned.checklist[0];
     if (firstStep) {
       const firstEngineId =
@@ -3013,6 +3028,39 @@ app.post("/api/tasks/:id/recover", async (req, res) => {
   res.json({ ...result, task });
 });
 
+app.post("/api/tasks/:id/extend-horizon", async (req, res) => {
+  const task = tasks.find((t) => t.id === req.params.id);
+  if (!task) {
+    res.status(404).json({ error: "Task not found." });
+    return;
+  }
+  const rawHours = req.body?.hours;
+  const hours =
+    rawHours === undefined ? 24 : Number(rawHours);
+  if (!Number.isFinite(hours) || hours < 1 || hours > 168) {
+    res.status(400).json({ error: "Extension hours must be between 1 and 168." });
+    return;
+  }
+  const extended = await extendTaskHorizon(task, hours);
+  task.logs.push({
+    id: `l_${Date.now()}_ext`,
+    timestamp: tsNow(),
+    actor: "Resilience · Horizon",
+    level: "success",
+    message: `Extended time window by +${extended.addedHours}h (total ${extended.windowHours}h · 48h+ active)`,
+  });
+  broadcast("task:update", task);
+  res.json({
+    ok: true,
+    addedHours: extended.addedHours,
+    windowHours: extended.windowHours,
+    expiresAtIso: extended.expiresAtIso,
+    extensionsCount: extended.extensionsCount,
+    timeBudget: extended.timeBudget,
+    task,
+  });
+});
+
 // === Task Control Plane Endpoints ===
 
 app.get("/api/tasks", (_req, res) => {
@@ -3210,6 +3258,19 @@ app.post("/api/tasks", (req, res) => {
   }
   const agentPreferences = agentPrefsParsed.value;
 
+  const VALID_TIME_WINDOWS = new Set(["auto", "1h", "12h", "48h", "48h+"]);
+  const rawTimeWindow =
+    typeof req.body?.timeWindow === "string"
+      ? req.body.timeWindow.trim().toLowerCase()
+      : "auto";
+  if (!VALID_TIME_WINDOWS.has(rawTimeWindow)) {
+    res.status(400).json({
+      error: "Invalid timeWindow. Expected one of: auto, 1h, 12h, 48h, 48h+.",
+    });
+    return;
+  }
+  const timeWindow = rawTimeWindow as "auto" | "1h" | "12h" | "48h" | "48h+";
+
   const rawProj = req.body?.projectContext as ProjectContextInput | undefined;
   try {
     validateProjectContextInput(rawProj);
@@ -3253,6 +3314,7 @@ app.post("/api/tasks", (req, res) => {
     agentPreferences
       ? `${agentPreferences.mode}:${agentPreferences.selectedEngines.slice().sort().join(",")}`
       : "auto",
+    timeWindow,
   ]);
   const recentDup = recentTaskFingerprintCache.get(taskFingerprint);
   if (recentDup) {
@@ -3279,7 +3341,8 @@ app.post("/api/tasks", (req, res) => {
       localPath: rawProj?.localPath,
       autoSnapshotRequired: initialProjectMode !== "new",
     },
-    agentPreferences
+    agentPreferences,
+    timeWindow
   );
   const nowMs = Date.now();
   recentTaskFingerprintCache.set(taskFingerprint, {

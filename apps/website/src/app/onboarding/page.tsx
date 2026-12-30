@@ -46,15 +46,6 @@ const AGENT_CATALOG: Array<{
   webLabel?: string;
 }> = [
   {
-    id: "infinite",
-    name: "Infinite (Muse-Style UI)",
-    tag: "DEFAULT · LIVE URL",
-    desc: "PM Brain, Quality Gate, Approval Firewall & Box Proof Receipts.",
-    defaultSelected: true,
-    webSubdomain: "app",
-    webLabel: "Infinite Command Center (Muse-Style Workspace)",
-  },
-  {
     id: "claude",
     name: "Claude Code",
     tag: "PRE-INSTALLED · CLI",
@@ -90,9 +81,16 @@ const AGENT_CATALOG: Array<{
   },
   {
     id: "codex",
-    name: "Codex & Antigravity",
+    name: "Codex",
     tag: "PRE-INSTALLED · CLI",
-    desc: "OpenAI Codex & Google Antigravity pre-wired inside your Sprite.",
+    desc: "OpenAI Codex CLI for code generation, tests & existing-repo fixes.",
+    defaultSelected: true,
+  },
+  {
+    id: "antigravity",
+    name: "Antigravity",
+    tag: "PRE-INSTALLED · AGENT",
+    desc: "Google's agent-first workspace for visual builds, browser QA & multi-step runs.",
     defaultSelected: true,
   },
   {
@@ -288,7 +286,6 @@ function OnboardingFlowInner() {
   }
 
   function toggleAgent(id: AgentBrandId) {
-    if (id === "infinite") return;
     setSelectedAgents((prev) =>
       prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
     );
@@ -297,12 +294,16 @@ function OnboardingFlowInner() {
   function applyQuickPrompt(text: string) {
     setGoalPrompt(text);
     const low = text.toLowerCase();
-    const next = new Set<AgentBrandId>(["infinite"]);
+    const next = new Set<AgentBrandId>();
     if (/code|saas|app|web|pr|bug|repo|next|react/.test(low)) {
       next.add("claude");
       next.add("opencode");
       next.add("codex");
+      next.add("antigravity");
       next.add("vscode");
+    }
+    if (/antigravity|google|browser|qa|visual|multi-step/.test(low)) {
+      next.add("antigravity");
     }
     if (/cursor/.test(low)) next.add("cursor");
     if (/chat|telegram|slack|whatsapp|assistant|claw/.test(low)) {
@@ -311,7 +312,7 @@ function OnboardingFlowInner() {
     if (/research|brief|memory|skill|hermes|learn/.test(low)) {
       next.add("hermes");
     }
-    if (next.size === 1) {
+    if (next.size === 0) {
       for (const a of AGENT_CATALOG) {
         if (a.defaultSelected) next.add(a.id);
       }
@@ -321,18 +322,24 @@ function OnboardingFlowInner() {
 
   function buildFallbackServices(picked: AgentBrandId[]): InstalledService[] {
     const slug = connectedSprite.toLowerCase().replace(/[^a-z0-9-]/g, "-");
-    return AGENT_CATALOG.filter(
-      (a) => a.webSubdomain && picked.includes(a.id)
-    ).map((a) => ({
-      id: a.id,
-      name: a.webLabel || a.name,
-      status: a.id === "infinite" ? "live" : "wakes_on_click",
-      serviceUrl: `https://${a.webSubdomain}-${slug}.sprites.app`,
-      note:
-        a.id === "infinite"
-          ? "PM Brain + Approval Firewall + Box Proof"
-          : "Wakes on click · $0 idle",
-    }));
+    return [
+      {
+        id: "infinite",
+        name: "Infinite Command Center (Muse-Style Workspace)",
+        status: "live",
+        serviceUrl: `https://app-${slug}.sprites.app`,
+        note: "PM Brain + Approval Firewall + Box Proof",
+      },
+      ...AGENT_CATALOG.filter(
+        (a) => a.webSubdomain && picked.includes(a.id)
+      ).map((a) => ({
+        id: a.id,
+        name: a.webLabel || a.name,
+        status: "wakes_on_click" as const,
+        serviceUrl: `https://${a.webSubdomain}-${slug}.sprites.app`,
+        note: "Wakes on click · $0 idle",
+      })),
+    ];
   }
 
   async function handleInstallAgents() {
@@ -344,7 +351,7 @@ function OnboardingFlowInner() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          agents: selectedAgents,
+          agents: ["infinite", ...selectedAgents],
           spriteName: connectedSprite,
         }),
         signal: AbortSignal.timeout(20_000),
@@ -625,13 +632,16 @@ function OnboardingFlowInner() {
           >
             <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
               <div className="flex flex-col gap-1.5">
+                <div className="inline-flex w-fit items-center gap-2 rounded-full border border-[#e2dfd5] bg-white px-3 py-1 text-[11.5px] font-medium text-[#1c1b18]">
+                  <span className="size-2 rounded-full bg-[#16a34a]" />
+                  Infinite Command Center is always included
+                </div>
                 <h1 className="text-[32px] font-normal leading-[1.12] tracking-[-0.028em] sm:text-[36px]">
                   Which agents do you want on your cloud PC?
                 </h1>
                 <p className="max-w-[740px] text-[14.5px] leading-[1.55] text-[#6b6960]">
-                  Select what you need — Infinite installs them automatically,
-                  gives each web agent a live HTTPS URL, and saves a clean
-                  checkpoint.
+                  One-time default setup — pick any 1, 2, 3, or all platforms.
+                  You can always switch platforms per conversation inside Infinite.
                 </p>
               </div>
 
@@ -723,7 +733,9 @@ function OnboardingFlowInner() {
               >
                 {installing
                   ? "Installing on Sprite..."
-                  : `Install ${selectedAgents.length} Agents & Launch →`}
+                  : selectedAgents.length === 0
+                    ? "Launch Infinite (Built-In Gemini) →"
+                    : `Install ${selectedAgents.length} Agent${selectedAgents.length === 1 ? "" : "s"} & Launch →`}
               </button>
             </div>
           </motion.div>
@@ -776,7 +788,11 @@ function OnboardingFlowInner() {
                     </span>
                   </div>
                   <a
-                    href={WEBAPP_URL}
+                    href={`${WEBAPP_URL}?agents=${encodeURIComponent(
+                      selectedAgents
+                        .filter((a) => a !== "infinite" && a !== "vscode")
+                        .join(",")
+                    )}`}
                     className="inline-flex h-[42px] shrink-0 items-center justify-center rounded-full bg-[#2563eb] px-5 text-[13.5px] font-semibold text-white transition-colors hover:bg-[#1d4ed8]"
                   >
                     Open Infinite &rarr;

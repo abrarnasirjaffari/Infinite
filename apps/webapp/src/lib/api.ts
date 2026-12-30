@@ -30,6 +30,7 @@ import type {
   SpriteCheckpoint,
   SpriteCheckpointTestResult,
   SpriteStatusInfo,
+  TaskAgentPreferences,
   TeachPlaybook,
   VoicePartialPrewarmResult,
   WorkerCliEngine,
@@ -374,7 +375,8 @@ export async function createTask(
   instruction: string,
   budgetCapUsd: number,
   projectContext?: TaskProjectInput,
-  idempotencyKey?: string
+  idempotencyKey?: string,
+  agentPreferences?: TaskAgentPreferences
 ): Promise<AgentTask> {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -387,12 +389,31 @@ export async function createTask(
     {
       method: "POST",
       headers,
-      body: JSON.stringify({ instruction, budgetCapUsd, projectContext }),
+      body: JSON.stringify({
+        instruction,
+        budgetCapUsd,
+        projectContext,
+        agentPreferences,
+      }),
     },
     "Failed to start task",
     LONG_API_TIMEOUT_MS
   );
   return data.task;
+}
+
+export async function updateEnabledAgents(
+  engines: WorkerCliEngine[]
+): Promise<{ enabledEngines: WorkerCliEngine[] }> {
+  return requestJson<{ enabledEngines: WorkerCliEngine[] }>(
+    "/api/fly/agents/enabled",
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ engines }),
+    },
+    "Failed to update enabled agent platforms"
+  );
 }
 
 export async function sendTaskChatMessage(
@@ -421,7 +442,12 @@ export async function sendTaskChatMessage(
 
 export async function updateTaskMeta(
   taskId: string,
-  patch: { title?: string; pinned?: boolean; archived?: boolean }
+  patch: {
+    title?: string;
+    pinned?: boolean;
+    archived?: boolean;
+    agentPreferences?: TaskAgentPreferences;
+  }
 ): Promise<AgentTask> {
   const data = await requestJson<{ task: AgentTask }>(
     `/api/tasks/${encodeURIComponent(taskId)}`,

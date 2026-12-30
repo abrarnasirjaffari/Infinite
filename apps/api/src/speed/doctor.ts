@@ -172,7 +172,7 @@ export async function runInfiniteDoctor(): Promise<DoctorReport> {
             id: "worker_clis",
             name: "Sprite Worker CLIs & Teach Mode (SKILL.md)",
             status: "pass",
-            detail: `${installed.length}/4 CLIs installed (${installed.map((c) => c.label).join(", ") || "Zero-Key Gateway active"}) · ${ws.playbooks.length} SKILL.md playbooks · bot=${ws.gitBotIdentity.handle}`,
+            detail: `${installed.length}/${ws.clis.length} CLIs installed (${installed.map((c) => c.label).join(", ") || "Zero-Key Gateway active"}) · ${ws.playbooks.length} SKILL.md playbooks · bot=${ws.gitBotIdentity.handle}`,
             durationMs: Date.now() - t0,
           };
         } catch (err) {

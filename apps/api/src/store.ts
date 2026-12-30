@@ -2,6 +2,7 @@ import type {
   AgentProfile,
   AgentTask,
   ProjectContext,
+  TaskAgentPreferences,
 } from "@infinite/shared";
 
 const now = () =>
@@ -68,7 +69,8 @@ export const tasks: AgentTask[] = [];
 export function createNewTask(
   instruction: string,
   budgetCapUsd: number,
-  initialProjectContext?: ProjectContext
+  initialProjectContext?: ProjectContext,
+  agentPreferences?: TaskAgentPreferences
 ): AgentTask {
   const id = `task_${Date.now().toString(36).slice(-4)}${Math.floor(10 + Math.random() * 90)}`;
   const cleanInstruction = instruction.trim();
@@ -103,6 +105,7 @@ export function createNewTask(
       mode: "new",
       autoSnapshotRequired: false,
     },
+    agentPreferences,
     plan: null,
     workers: [
       {

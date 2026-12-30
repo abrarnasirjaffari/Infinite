@@ -41,6 +41,14 @@ export interface FastDecisionCheck {
   checkedAt: string;
 }
 
+export type AgentSelectionMode = "auto" | "custom";
+
+export interface TaskAgentPreferences {
+  mode: AgentSelectionMode;
+  selectedEngines: WorkerCliEngine[];
+  primaryEngine?: WorkerCliEngine;
+}
+
 export interface PmBrainPlan {
   id: string;
   goalSummary: string;
@@ -50,6 +58,7 @@ export interface PmBrainPlan {
   fastCheckModel: string;
   planningLatencyMs: number;
   firstStepDispatchedMs: number;
+  agentPreferences?: TaskAgentPreferences;
   budgetAllocation: {
     totalCapUsd: number;
     warningThresholdUsd: number;
@@ -61,6 +70,7 @@ export interface PmBrainPlan {
     title: string;
     responsibility: string;
     engine: SpecialistWorker["engine"];
+    selectionReason?: string;
     budgetUsd: number;
   }>;
   riskFlags: Array<{
@@ -93,6 +103,8 @@ export interface ChecklistItem {
   detail: string;
   status: "done" | "fixing" | "in_progress" | "waiting_approval" | "remaining";
   worker: string;
+  engine?: WorkerCliEngine;
+  selectionReason?: string;
   executiveRole?: ExecutiveRole;
   estimatedCostUsd?: number;
   requiresApproval?: boolean;
@@ -100,15 +112,43 @@ export interface ChecklistItem {
   updatedAt: string;
 }
 
-export type WorkerCliEngine = "opencode" | "claude-code" | "codex" | "gemini";
+export type WorkerCliEngine =
+  | "claude-code"
+  | "opencode"
+  | "codex"
+  | "antigravity"
+  | "cursor"
+  | "openclaw"
+  | "hermes"
+  | "gemini";
+
+export interface InstalledAgentPlatform {
+  engine: WorkerCliEngine;
+  brandId: string;
+  label: string;
+  shortTag: string;
+  category: "coding" | "agentic_ide" | "assistant" | "memory" | "planner";
+  strengths: string[];
+  enabled: boolean;
+  installedOnSprite: boolean;
+  version?: string;
+  serviceUrl?: string;
+  authMode: "sprite_connector" | "oauth_or_connector" | "zero_key_gateway";
+  keysOutsideSprite: true;
+}
 
 export interface WorkerCliAvailability {
   engine: WorkerCliEngine;
   label: string;
   binary: string;
   installed: boolean;
+  enabled?: boolean;
+  brandId?: string;
+  shortTag?: string;
+  strengths?: string[];
   version?: string;
   installCommand: string;
+  serviceUrl?: string;
   authMode: "sprite_connector" | "oauth_or_connector" | "zero_key_gateway";
   keysOutsideSprite: true;
 }
@@ -496,18 +536,32 @@ export interface WorkerRuntimeStatus {
     zeroRawKeysInSprite: true;
   };
   clis: WorkerCliAvailability[];
+  installedPlatforms?: InstalledAgentPlatform[];
+  enabledEngines?: WorkerCliEngine[];
   activeLocks: StepOwnerLock[];
   playbooks: TeachPlaybook[];
   recentRuns: WorkerRunRecord[];
   checkedAt: string;
 }
 
+export type AgentPlatformDisplayName =
+  | "Gemini"
+  | "OpenCode"
+  | "Claude Code"
+  | "Codex"
+  | "Antigravity"
+  | "Cursor"
+  | "OpenClaw"
+  | "Hermes Agent"
+  | "Playwright";
+
 export interface SpecialistWorker {
   id: string;
   role: string;
   executiveRole?: ExecutiveRole;
   responsibility?: string;
-  engine: "Gemini" | "OpenCode" | "Claude Code" | "Codex" | "Playwright";
+  engine: AgentPlatformDisplayName;
+  selectionReason?: string;
   status: "idle" | "working" | "done" | "fixing";
   currentAction: string;
   costUsd: number;
@@ -803,6 +857,7 @@ export interface AgentTask {
   activeCheckpointId: string;
   previewUrl: string;
   projectContext?: ProjectContext;
+  agentPreferences?: TaskAgentPreferences;
   plan?: PmBrainPlan | null;
   paused?: boolean;
   pinned?: boolean;

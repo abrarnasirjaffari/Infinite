@@ -9,9 +9,13 @@ import type {
   ChatMessageOption,
   ChatStreamDeltaEvent,
   InstantCommandAction,
+  InstalledAgentPlatform,
   LocalProjectEntry,
   ProjectContext,
   ProjectMode,
+  TaskAgentPreferences,
+  WorkerCliEngine,
+  WorkerRuntimeStatus,
 } from "@infinite/shared";
 import {
   AlertTriangle,
@@ -24,6 +28,7 @@ import {
   ChevronUp,
   Clock,
   Copy,
+  Cpu,
   FolderGit2,
   FolderOpen,
   FolderPlus,
@@ -52,13 +57,15 @@ interface ChatViewProps {
   tasks: AgentTask[];
   selectedTask: AgentTask | null;
   brainStatus: BrainStatusInfo | null;
+  workerStatus?: WorkerRuntimeStatus | null;
   localProjects: LocalProjectEntry[];
   onSelectTask: (taskId: string | null) => void;
   onStartGoal: (
     instruction: string,
     budgetCap: number,
     projectContext?: TaskProjectInput,
-    idempotencyKey?: string
+    idempotencyKey?: string,
+    agentPreferences?: TaskAgentPreferences
   ) => Promise<void>;
   onSendMessage: (
     taskId: string,
@@ -67,8 +74,14 @@ interface ChatViewProps {
   ) => Promise<void>;
   onUpdateTaskMeta: (
     taskId: string,
-    patch: { title?: string; pinned?: boolean; archived?: boolean }
+    patch: {
+      title?: string;
+      pinned?: boolean;
+      archived?: boolean;
+      agentPreferences?: TaskAgentPreferences;
+    }
   ) => Promise<void>;
+  onSaveDefaultPlatforms?: (engines: WorkerCliEngine[]) => Promise<void>;
   onDeleteTask: (taskId: string) => Promise<void>;
   onInspectProject: (input: TaskProjectInput) => Promise<ProjectContext | null>;
   onDecideApproval: (
@@ -314,15 +327,123 @@ function renderMuseText(text: string) {
   });
 }
 
+const FALLBACK_PLATFORMS: InstalledAgentPlatform[] = [
+  {
+    engine: "claude-code",
+    brandId: "claude",
+    label: "Claude Code",
+    shortTag: "Deep Coding",
+    category: "coding",
+    strengths: ["multi-file refactors", "backend APIs"],
+    enabled: true,
+    installedOnSprite: true,
+    authMode: "oauth_or_connector",
+    keysOutsideSprite: true,
+  },
+  {
+    engine: "opencode",
+    brandId: "opencode",
+    label: "OpenCode",
+    shortTag: "Fast UI & Code",
+    category: "coding",
+    strengths: ["frontend UI", "responsive CSS"],
+    enabled: true,
+    installedOnSprite: false,
+    authMode: "sprite_connector",
+    keysOutsideSprite: true,
+  },
+  {
+    engine: "antigravity",
+    brandId: "antigravity",
+    label: "Antigravity",
+    shortTag: "Agentic Workspace",
+    category: "agentic_ide",
+    strengths: ["agent-first builds", "browser QA"],
+    enabled: true,
+    installedOnSprite: true,
+    authMode: "zero_key_gateway",
+    keysOutsideSprite: true,
+  },
+  {
+    engine: "codex",
+    brandId: "codex",
+    label: "Codex",
+    shortTag: "Code & Tests",
+    category: "coding",
+    strengths: ["code generation", "tests"],
+    enabled: true,
+    installedOnSprite: true,
+    authMode: "oauth_or_connector",
+    keysOutsideSprite: true,
+  },
+  {
+    engine: "cursor",
+    brandId: "cursor",
+    label: "Cursor",
+    shortTag: "Fast Edits",
+    category: "agentic_ide",
+    strengths: ["scoped codebase edits"],
+    enabled: false,
+    installedOnSprite: false,
+    authMode: "oauth_or_connector",
+    keysOutsideSprite: true,
+  },
+  {
+    engine: "openclaw",
+    brandId: "openclaw",
+    label: "OpenClaw",
+    shortTag: "Channels & Ops",
+    category: "assistant",
+    strengths: ["Telegram & Slack ops"],
+    enabled: true,
+    installedOnSprite: false,
+    authMode: "sprite_connector",
+    keysOutsideSprite: true,
+  },
+  {
+    engine: "hermes",
+    brandId: "hermes",
+    label: "Hermes Agent",
+    shortTag: "Skills & Research",
+    category: "memory",
+    strengths: ["research briefs", "skills"],
+    enabled: true,
+    installedOnSprite: false,
+    authMode: "sprite_connector",
+    keysOutsideSprite: true,
+  },
+  {
+    engine: "gemini",
+    brandId: "gemini",
+    label: "Gemini",
+    shortTag: "Zero-Key Built-In",
+    category: "planner",
+    strengths: ["PM planning", "zero-key Sprite"],
+    enabled: true,
+    installedOnSprite: true,
+    authMode: "zero_key_gateway",
+    keysOutsideSprite: true,
+  },
+];
+
+function formatEngineLabel(
+  engine: WorkerCliEngine,
+  platforms: InstalledAgentPlatform[]
+): string {
+  return platforms.find((p) => p.engine === engine)?.label || engine;
+}
+
 export function ChatView({
   tasks,
   selectedTask,
   brainStatus,
+  workerStatus = null,
   localProjects,
   onSelectTask,
   onStartGoal,
   onSendMessage,
   onUpdateTaskMeta,
+  onSaveDefaultPlatforms,
   onDeleteTask,
   onInspectProject,
   onDecideApproval,
@@ -363,9 +484,139 @@ export function ChatView({
   const [inspectedPreview, setInspectedPreview] =
     useState<ProjectContext | null>(null);
   const [inspecting, setInspecting] = useState(false);
+  const [agentPickerOpen, setAgentPickerOpen] = useState(false);
+  const [agentMode, setAgentMode] = useState<"auto" | "custom">("auto");
+  const [selectedEngines, setSelectedEngines] = useState<WorkerCliEngine[]>([
+    "claude-code",
+    "opencode",
+    "antigravity",
+  ]);
+  const agentPickerRef = useRef<HTMLDivElement | null>(null);
   const threadEndRef = useRef<HTMLDivElement | null>(null);
   const submitLockRef = useRef(false);
   const lastSubmitAtRef = useRef(0);
+
+  const availablePlatforms = useMemo<InstalledAgentPlatform[]>(() => {
+    if (
+      workerStatus?.installedPlatforms &&
+      workerStatus.installedPlatforms.length > 0
+    ) {
+      return workerStatus.installedPlatforms;
+    }
+    return FALLBACK_PLATFORMS;
+  }, [workerStatus]);
+
+  useEffect(() => {
+    if (!agentPickerOpen) return;
+    function handleOutsideClick(e: MouseEvent) {
+      if (
+        agentPickerRef.current &&
+        !agentPickerRef.current.contains(e.target as Node)
+      ) {
+        setAgentPickerOpen(false);
+      }
+    }
+    function handleEsc(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setAgentPickerOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", handleOutsideClick);
+    document.addEventListener("keydown", handleEsc);
+    return () => {
+      document.removeEventListener("mousedown", handleOutsideClick);
+      document.removeEventListener("keydown", handleEsc);
+    };
+  }, [agentPickerOpen]);
+
+  const defaultEnabledEngines = useMemo<WorkerCliEngine[]>(() => {
+    const enabled = availablePlatforms
+      .filter((p) => p.enabled)
+      .map((p) => p.engine);
+    return enabled.length > 0
+      ? enabled
+      : ["claude-code", "opencode", "antigravity", "gemini"];
+  }, [availablePlatforms]);
+
+  // Active mode & selected engines: follows selectedTask per-conversation when open, or draft state on new chat
+  const activeAgentMode: "auto" | "custom" = selectedTask
+    ? selectedTask.agentPreferences?.mode === "custom" &&
+      (selectedTask.agentPreferences.selectedEngines?.length ?? 0) > 0
+      ? "custom"
+      : "auto"
+    : agentMode;
+
+  const activeSelectedEngines: WorkerCliEngine[] = selectedTask
+    ? activeAgentMode === "custom"
+      ? selectedTask.agentPreferences!.selectedEngines
+      : defaultEnabledEngines
+    : agentMode === "custom"
+      ? selectedEngines
+      : defaultEnabledEngines;
+
+  function applyConversationAgentPrefs(next: TaskAgentPreferences) {
+    if (selectedTask) {
+      void onUpdateTaskMeta(selectedTask.id, { agentPreferences: next });
+      return;
+    }
+    setAgentMode(next.mode);
+    if (next.mode === "custom" && next.selectedEngines.length > 0) {
+      setSelectedEngines(next.selectedEngines);
+    }
+  }
+
+  function toggleCustomEngine(engine: WorkerCliEngine) {
+    const base =
+      activeAgentMode === "auto" ? [] : [...activeSelectedEngines];
+    let nextEngines: WorkerCliEngine[];
+    if (base.includes(engine)) {
+      nextEngines = base.filter((e) => e !== engine);
+      if (nextEngines.length === 0) {
+        applyConversationAgentPrefs({
+          mode: "auto",
+          selectedEngines: defaultEnabledEngines,
+        });
+        return;
+      }
+    } else {
+      nextEngines = [...base, engine];
+    }
+    applyConversationAgentPrefs({
+      mode: "custom",
+      selectedEngines: nextEngines,
+      primaryEngine: nextEngines.length === 1 ? nextEngines[0] : undefined,
+    });
+  }
+
+  function selectSingleEngine(engine: WorkerCliEngine) {
+    applyConversationAgentPrefs({
+      mode: "custom",
+      selectedEngines: [engine],
+      primaryEngine: engine,
+    });
+    setAgentPickerOpen(false);
+  }
+
+  function selectAllEngines() {
+    const all = availablePlatforms.map((p) => p.engine);
+    applyConversationAgentPrefs({
+      mode: "custom",
+      selectedEngines: all,
+    });
+  }
+
+  const agentPillLabel =
+    activeAgentMode === "auto"
+      ? "Auto"
+      : activeSelectedEngines.length === 1
+        ? formatEngineLabel(activeSelectedEngines[0], availablePlatforms)
+        : `${activeSelectedEngines.length} Agents`;
+
+  const agentPillTitle =
+    activeAgentMode === "auto"
+      ? `Auto (one-time defaults: ${defaultEnabledEngines.map((e) => formatEngineLabel(e, availablePlatforms)).join(", ")})`
+      : `This conversation uses: ${activeSelectedEngines.map((e) => formatEngineLabel(e, availablePlatforms)).join(", ")}`;
 
   const threadMessages = useMemo<ChatMessage[]>(() => {
     if (!selectedTask) return [];
@@ -661,11 +912,28 @@ export function ChatView({
               }
             : { mode: "new" };
 
+      const agentPreferences: TaskAgentPreferences =
+        agentMode === "custom" && selectedEngines.length > 0
+          ? {
+              mode: "custom",
+              selectedEngines,
+              primaryEngine:
+                selectedEngines.length === 1 ? selectedEngines[0] : undefined,
+            }
+          : {
+              mode: "auto",
+              selectedEngines: availablePlatforms
+                .filter((p) => p.enabled)
+                .map((p) => p.engine),
+            };
+
+      setAgentPickerOpen(false);
       await onStartGoal(
         text,
         effectiveBudgetCap,
         projectContext,
-        makeSubmitIdempotencyKey("goal")
+        makeSubmitIdempotencyKey("goal"),
+        agentPreferences
       );
     } finally {
       submitLockRef.current = false;
@@ -1738,7 +2006,155 @@ export function ChatView({
               />
             </div>
 
-            <div className="flex shrink-0 items-center gap-[8px]">
+            <div className="flex shrink-0 items-center gap-[6px] sm:gap-[8px]">
+              <div ref={agentPickerRef} className="relative">
+                <button
+                  type="button"
+                  id="chat-agent-platform-picker"
+                  onClick={() => setAgentPickerOpen((v) => !v)}
+                  title={agentPillTitle}
+                  aria-haspopup="dialog"
+                  aria-expanded={agentPickerOpen}
+                  aria-label={`Agent platform: ${agentPillLabel}`}
+                  className={`inline-flex cursor-pointer items-center gap-[5px] rounded-full border px-[10px] py-[6px] text-[12px] font-medium transition-colors ${
+                    activeAgentMode === "custom"
+                      ? "border-[var(--accent-blue)]/50 bg-[var(--accent-blue)]/10 text-[var(--accent-blue)]"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                  }`}
+                >
+                  <Cpu className="size-[13px] shrink-0" />
+                  <span className="max-w-[96px] truncate">{agentPillLabel}</span>
+                  <ChevronDown className="size-[12px] shrink-0 opacity-70" />
+                </button>
+
+                {agentPickerOpen && (
+                  <div
+                    role="dialog"
+                    aria-label="Choose agent platforms for this conversation"
+                    className="absolute bottom-full right-0 z-40 mb-[10px] w-[320px] max-w-[calc(100vw-2rem)] rounded-[18px] border border-[var(--border-card)] bg-[var(--bg-card)] p-[12px] shadow-[var(--shadow-soft)]"
+                  >
+                    <div className="flex items-center justify-between gap-2 pb-[8px]">
+                      <div>
+                        <div className="text-[13px] font-semibold text-[var(--ink-primary)]">
+                          {selectedTask
+                            ? "Platforms for This Chat"
+                            : "Agent Platforms"}
+                        </div>
+                        <div className="text-[11px] text-[var(--ink-secondary)]">
+                          Pick 1, 2–3, all, or use Auto defaults
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          applyConversationAgentPrefs({
+                            mode: "auto",
+                            selectedEngines: defaultEnabledEngines,
+                          });
+                          setAgentPickerOpen(false);
+                        }}
+                        className={`cursor-pointer rounded-full px-[9px] py-[4px] text-[11px] font-semibold transition-colors ${
+                          activeAgentMode === "auto"
+                            ? "bg-[var(--accent-blue)] text-white"
+                            : "bg-[var(--bg-subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                        }`}
+                      >
+                        Auto
+                      </button>
+                    </div>
+
+                    <div className="flex max-h-[268px] flex-col gap-[3px] overflow-y-auto border-t border-[var(--border-subtle)] pt-[8px]">
+                      {availablePlatforms.map((plat) => {
+                        const isChecked =
+                          activeAgentMode === "custom"
+                            ? activeSelectedEngines.includes(plat.engine)
+                            : plat.enabled;
+                        return (
+                          <div
+                            key={plat.engine}
+                            className={`flex items-center justify-between gap-2 rounded-[10px] px-[8px] py-[6px] transition-colors ${
+                              activeAgentMode === "custom" && isChecked
+                                ? "bg-[var(--accent-blue)]/10"
+                                : "hover:bg-[var(--bg-subtle)]"
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => toggleCustomEngine(plat.engine)}
+                              className="flex min-w-0 flex-1 cursor-pointer items-center gap-[8px] text-left"
+                            >
+                              <span
+                                className={`flex size-[16px] shrink-0 items-center justify-center rounded-[5px] border transition-colors ${
+                                  isChecked
+                                    ? "border-[var(--accent-blue)] bg-[var(--accent-blue)] text-white"
+                                    : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-transparent"
+                                }`}
+                              >
+                                <Check className="size-[11px]" />
+                              </span>
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-[5px]">
+                                  <span className="truncate text-[12.5px] font-medium text-[var(--ink-primary)]">
+                                    {plat.label}
+                                  </span>
+                                  <span
+                                    title={
+                                      plat.installedOnSprite
+                                        ? "Ready inside Fly.io Sprite"
+                                        : "Zero-Key Sprite Connector ready"
+                                    }
+                                    className={`size-[6px] shrink-0 rounded-full ${
+                                      plat.installedOnSprite
+                                        ? "bg-[var(--accent-green)]"
+                                        : "bg-[var(--accent-blue)]"
+                                    }`}
+                                  />
+                                </div>
+                                <div className="truncate text-[10.5px] text-[var(--ink-secondary)]">
+                                  {plat.shortTag}
+                                </div>
+                              </div>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => selectSingleEngine(plat.engine)}
+                              title={`Use only ${plat.label} for this conversation`}
+                              className="shrink-0 cursor-pointer rounded-full border border-[var(--border-subtle)] px-[7px] py-[2px] text-[10.5px] font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--accent-blue)] hover:text-[var(--accent-blue)]"
+                            >
+                              Only
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <div className="mt-[8px] flex items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-[8px]">
+                      <button
+                        type="button"
+                        onClick={selectAllEngines}
+                        className="cursor-pointer text-[11px] font-medium text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
+                      >
+                        Select all ({availablePlatforms.length})
+                      </button>
+                      {activeAgentMode === "custom" &&
+                        onSaveDefaultPlatforms &&
+                        activeSelectedEngines.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void onSaveDefaultPlatforms(activeSelectedEngines);
+                              setAgentPickerOpen(false);
+                            }}
+                            className="cursor-pointer rounded-full bg-[var(--bg-subtle)] px-[9px] py-[3px] text-[11px] font-semibold text-[var(--accent-blue)] transition-colors hover:bg-[var(--accent-blue)]/12"
+                          >
+                            Save as default
+                          </button>
+                        )}
+                    </div>
+                  </div>
+                )}
+              </div>
+
               {!selectedTask &&
                 (editingBudget ? (
                   <input
@@ -1932,6 +2348,17 @@ export function ChatView({
               Workspace
             </span>
             {[
+              [
+                "Platforms",
+                selectedTask?.agentPreferences?.mode === "custom" &&
+                selectedTask.agentPreferences.selectedEngines.length > 0
+                  ? selectedTask.agentPreferences.selectedEngines
+                      .map((e) => formatEngineLabel(e, availablePlatforms))
+                      .join(" · ")
+                  : selectedTask
+                    ? "Auto (PM Brain)"
+                    : agentPillLabel,
+              ],
               [
                 "PM Brain",
                 selectedTask?.plan?.plannerModel ||

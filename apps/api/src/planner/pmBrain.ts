@@ -1,4 +1,5 @@
 import type {
+  AgentPlatformDisplayName,
   ChecklistItem,
   ExecutiveRole,
   FastDecisionCheck,
@@ -6,11 +7,22 @@ import type {
   ProjectContext,
   RiskyActionType,
   SpecialistWorker,
+  TaskAgentPreferences,
+  WorkerCliEngine,
 } from "@infinite/shared";
 import {
   createMemory,
   recallMemories,
 } from "../memory/pineconeMemory.js";
+import {
+  getEnabledWorkerEngines,
+  isValidWorkerCliEngine,
+} from "../sprites/agentInstaller.js";
+import {
+  engineToDisplayName,
+  getCliSpec,
+  normalizeWorkerEngine,
+} from "../workers/cliRunner.js";
 import {
   geminiClient,
   parseJsonFromModelText,
@@ -26,6 +38,7 @@ export interface PlanGenerationRequest {
   instruction: string;
   budgetCapUsd: number;
   projectContext?: ProjectContextInput;
+  agentPreferences?: TaskAgentPreferences;
   /** Choose primary (gemini-helium) or advanced (gemini-4-neon); defaults to auto-escalation */
   modelTier?: "primary" | "advanced";
   /** Optional streaming callbacks for Freefall-style act-while-streaming step dispatch */
@@ -95,10 +108,15 @@ interface RawGeminiPlan {
 }
 
 const VALID_EXEC_ROLES: ExecutiveRole[] = ["CEO", "CTO", "CFO", "CMO"];
-const VALID_ENGINES: SpecialistWorker["engine"][] = [
+const VALID_ENGINES: AgentPlatformDisplayName[] = [
   "Gemini",
-  "OpenCode",
   "Claude Code",
+  "OpenCode",
+  "Codex",
+  "Antigravity",
+  "Cursor",
+  "OpenClaw",
+  "Hermes Agent",
   "Playwright",
 ];
 const VALID_RISKS: RiskyActionType[] = [
@@ -123,11 +141,194 @@ function normalizeRole(raw?: string): ExecutiveRole {
   return VALID_EXEC_ROLES.includes(upper) ? upper : "CTO";
 }
 
+function resolveAllowedEngines(
+  prefs?: TaskAgentPreferences
+): {
+  mode: "auto" | "custom";
+  allowedEngines: WorkerCliEngine[];
+  effectivePrefs: TaskAgentPreferences;
+} {
+  if (prefs?.mode === "custom" && Array.isArray(prefs.selectedEngines)) {
+    const cleaned = Array.from(
+      new Set(prefs.selectedEngines.filter(isValidWorkerCliEngine))
+    );
+    if (cleaned.length > 0) {
+      return {
+        mode: "custom",
+        allowedEngines: cleaned,
+        effectivePrefs: {
+          mode: "custom",
+          selectedEngines: cleaned,
+          primaryEngine: cleaned.length === 1 ? cleaned[0] : prefs.primaryEngine,
+        },
+      };
+    }
+  }
+
+  const enabled = getEnabledWorkerEngines();
+  const pool: WorkerCliEngine[] =
+    enabled.length > 0
+      ? enabled
+      : ["claude-code", "opencode", "antigravity", "codex", "gemini"];
+  return {
+    mode: "auto",
+    allowedEngines: pool,
+    effectivePrefs: {
+      mode: "auto",
+      selectedEngines: pool,
+    },
+  };
+}
+
+function pickBestAllowedEngineForRole(
+  role: ExecutiveRole,
+  allowedEngines: WorkerCliEngine[],
+  mode: "auto" | "custom",
+  hintText = ""
+): { engine: WorkerCliEngine; display: AgentPlatformDisplayName; reason: string } {
+  const low = hintText.toLowerCase();
+
+  // If user explicitly locked a single platform for this task, honor it for build/design/ops roles
+  if (mode === "custom" && allowedEngines.length === 1) {
+    const only = allowedEngines[0];
+    const spec = getCliSpec(only);
+    return {
+      engine: only,
+      display: spec.label,
+      reason: `Selected by user for this task (${spec.shortTag})`,
+    };
+  }
+
+  const pickFirst = (candidates: WorkerCliEngine[]): WorkerCliEngine => {
+    for (const c of candidates) {
+      if (allowedEngines.includes(c)) return c;
+    }
+    return allowedEngines[0] || "gemini";
+  };
+
+  // Explicit intent keywords in step/goal
+  if (/(browser|visual|qa|multi-step|antigravity|screenshot|responsive)/i.test(low) && allowedEngines.includes("antigravity")) {
+    return {
+      engine: "antigravity",
+      display: "Antigravity",
+      reason: "Best fit for agent-first workspace builds & visual QA",
+    };
+  }
+  if (/(research|brief|memory|skill|lesson|competitor|audit)/i.test(low) && allowedEngines.includes("hermes")) {
+    return {
+      engine: "hermes",
+      display: "Hermes Agent",
+      reason: "Best fit for research briefs & self-improving memory",
+    };
+  }
+  if (/(telegram|slack|channel|message|notify|assistant)/i.test(low) && allowedEngines.includes("openclaw")) {
+    return {
+      engine: "openclaw",
+      display: "OpenClaw",
+      reason: "Best fit for multi-channel ops & assistant workflows",
+    };
+  }
+
+  if (role === "CTO") {
+    const chosen = pickFirst([
+      "claude-code",
+      "codex",
+      "antigravity",
+      "cursor",
+      "opencode",
+      "hermes",
+      "openclaw",
+      "gemini",
+    ]);
+    const spec = getCliSpec(chosen);
+    return {
+      engine: chosen,
+      display: spec.label,
+      reason: `Chosen for CTO engineering (${spec.strengths.slice(0, 2).join(" & ")})`,
+    };
+  }
+
+  if (role === "CMO") {
+    const chosen = pickFirst([
+      "opencode",
+      "antigravity",
+      "cursor",
+      "claude-code",
+      "openclaw",
+      "hermes",
+      "codex",
+      "gemini",
+    ]);
+    const spec = getCliSpec(chosen);
+    return {
+      engine: chosen,
+      display: spec.label,
+      reason: `Chosen for UI & design polish (${spec.strengths.slice(0, 2).join(" & ")})`,
+    };
+  }
+
+  if (role === "CEO") {
+    const chosen =
+      mode === "custom"
+        ? pickFirst(["gemini", "hermes", "antigravity", "claude-code", "openclaw", "opencode", "codex", "cursor"])
+        : pickFirst(["gemini", "hermes", "antigravity", "claude-code"]);
+    const spec = getCliSpec(chosen);
+    return {
+      engine: chosen,
+      display: spec.label,
+      reason: `Chosen for goal planning & orchestration (${spec.shortTag})`,
+    };
+  }
+
+  // CFO
+  const chosen =
+    mode === "custom"
+      ? pickFirst(["gemini", ...allowedEngines])
+      : pickFirst(["gemini", "hermes", "claude-code"]);
+  const spec = getCliSpec(chosen);
+  return {
+    engine: chosen,
+    display: spec.label,
+    reason: `Chosen for budget & Firewall governance (${spec.shortTag})`,
+  };
+}
+
 function normalizeEngine(
   raw?: string,
-  role?: ExecutiveRole
-): SpecialistWorker["engine"] {
-  const str = String(raw || "");
+  role?: ExecutiveRole,
+  allowedEngines?: WorkerCliEngine[],
+  mode: "auto" | "custom" = "auto",
+  hintText = "",
+  allowPlaywright = false
+): AgentPlatformDisplayName {
+  const str = String(raw || "").trim();
+  const isSpecial =
+    str.toLowerCase() === "playwright" ||
+    str.toLowerCase() === "blood browser";
+  if (isSpecial && allowPlaywright) return "Playwright";
+
+  if (allowedEngines && allowedEngines.length > 0) {
+    if (str) {
+      const normalizedCli = normalizeWorkerEngine(str);
+      // Only trust model's pick if it matches an allowed engine (or matches explicit string)
+      const matchedName = VALID_ENGINES.find(
+        (e) => e.toLowerCase() === str.toLowerCase()
+      );
+      if (
+        (matchedName || str.toLowerCase().includes("antigravity") || str.toLowerCase().includes("claude") || str.toLowerCase().includes("opencode") || str.toLowerCase().includes("codex") || str.toLowerCase().includes("cursor") || str.toLowerCase().includes("openclaw") || str.toLowerCase().includes("hermes") || str.toLowerCase().includes("gemini")) &&
+        allowedEngines.includes(normalizedCli)
+      ) {
+        return engineToDisplayName(normalizedCli);
+      }
+    }
+    return pickBestAllowedEngineForRole(
+      role || "CTO",
+      allowedEngines,
+      mode,
+      hintText
+    ).display;
+  }
+
   for (const engine of VALID_ENGINES) {
     if (str.toLowerCase() === engine.toLowerCase()) return engine;
   }
@@ -434,6 +635,15 @@ export async function generatePmBrainPlan(
 ): Promise<GeneratedBrainPlanResult> {
   const startedAt = Date.now();
   const budgetCapUsd = Math.max(1, Math.min(Number(req.budgetCapUsd) || 15, 500));
+  const { mode: agentSelectionMode, allowedEngines, effectivePrefs } =
+    resolveAllowedEngines(req.agentPreferences);
+  const allowedDisplayNames = allowedEngines.map((e) => engineToDisplayName(e));
+  const allowedPlatformMenu = allowedEngines
+    .map((e) => {
+      const s = getCliSpec(e);
+      return `${s.label} (${s.strengths.slice(0, 3).join(", ")})`;
+    })
+    .join(" | ");
 
   // Step A + Memory Recall in parallel: Resolve project context & recall Pinecone long-horizon memories
   const [projectContext, recalledMemories] = await Promise.all([
@@ -456,6 +666,7 @@ export async function generatePmBrainPlan(
     "You are Infinite's PM Brain — an autonomous executive Product Manager running on Fly.io Sprites.",
     "Turn 1 user instruction + hard budget cap + project context into a crisp, realistic execution plan.",
     "Assign dynamic executive roles from CEO, CTO, CFO, CMO (only pick what fits; always include CEO and CFO).",
+    `STRICT AGENT PLATFORM RULE: Only assign worker/engine platforms from this exact enabled list: [${allowedDisplayNames.join(", ")}] (plus "Playwright" for QA, "Approval Firewall" for gated actions, and "Box Vault" for proof archiving). Never assign a platform outside that enabled list.`,
     "For existing projects (GitHub repo or local folder), Step 1 MUST inspect the existing repo/folder and save a pre-edit Sprite snapshot, and delivery MUST use a safe Approval Firewall gate (e.g. Draft PR via infinite[bot] or gated deploy).",
     "Emit the checklist field BEFORE roles so Step 1 can dispatch while streaming.",
     "Keep every string SHORT and precise like a direct teammate — goalSummary must be <=18 words, plainSummary <=20 words, no essays or fluff.",
@@ -465,6 +676,8 @@ export async function generatePmBrainPlan(
   const plannerPrompt = [
     `USER GOAL: ${req.instruction}`,
     `HARD BUDGET CAP: $${budgetCapUsd.toFixed(2)} USD (80% warning at $${(budgetCapUsd * 0.8).toFixed(2)})`,
+    `AGENT SELECTION MODE: ${agentSelectionMode === "custom" ? "USER-LOCKED PLATFORMS" : "AUTO (ENABLED SPRITE PLATFORMS)"}`,
+    `ENABLED AGENT PLATFORMS & STRENGTHS: ${allowedPlatformMenu}`,
     `PROJECT MODE: ${projectContext.mode}`,
     projectContext.repoUrl
       ? `EXISTING GITHUB REPO: ${projectContext.repoUrl} (branch: ${projectContext.branch || "main"})`
@@ -491,7 +704,7 @@ export async function generatePmBrainPlan(
       "title": "Actionable step title (5-8 steps total)",
       "detail": "Concrete detail tailored to the user goal & detected stack",
       "executiveRole": "CEO" | "CTO" | "CFO" | "CMO",
-      "worker": "Gemini" | "OpenCode" | "Claude Code" | "Playwright" | "Approval Firewall" | "Box Vault",
+      "worker": "${allowedDisplayNames.join('" | "')}" | "Playwright" | "Approval Firewall" | "Box Vault",
       "estimatedCostUsd": 0.15,
       "requiresApproval": false
     }
@@ -501,7 +714,7 @@ export async function generatePmBrainPlan(
       "role": "CEO" | "CTO" | "CFO" | "CMO",
       "title": "Role title e.g. CTO · Full-Stack Builder",
       "responsibility": "Concrete 1-sentence responsibility for THIS specific goal",
-      "engine": "Gemini" | "OpenCode" | "Claude Code" | "Playwright",
+      "engine": "${allowedDisplayNames.join('" | "')}",
       "budgetSharePct": 10-60
     }
   ],
@@ -562,6 +775,18 @@ export async function generatePmBrainPlan(
             const execRole = normalizeRole(item.executiveRole);
             const dispatchedAtMs = Date.now() - startedAt;
             if (idx === 0) firstStepDispatchedMs = dispatchedAtMs;
+            const rawWorker = item.worker?.trim() || "";
+            const isInfraWorker = /^(approval firewall|box vault)$/i.test(rawWorker);
+            const resolvedWorker = isInfraWorker
+              ? rawWorker
+              : normalizeEngine(
+                  rawWorker,
+                  execRole,
+                  allowedEngines,
+                  agentSelectionMode,
+                  `${item.title || ""} ${item.detail || ""}`,
+                  true
+                );
             const liveStep: ChecklistItem = {
               id: `c_${idx + 1}`,
               title: item.title?.trim() || `Milestone ${idx + 1}`,
@@ -569,7 +794,12 @@ export async function generatePmBrainPlan(
                 item.detail?.trim() ||
                 "Execute cleanly inside persistent Fly.io Sprite.",
               status: idx === 0 ? "in_progress" : "remaining",
-              worker: item.worker?.trim() || normalizeEngine(undefined, execRole),
+              worker: resolvedWorker,
+              engine: isInfraWorker
+                ? undefined
+                : resolvedWorker === "Playwright"
+                  ? undefined
+                  : normalizeWorkerEngine(resolvedWorker),
               executiveRole: execRole,
               estimatedCostUsd: Number(
                 Math.max(0.02, Number(item.estimatedCostUsd) || 0.25).toFixed(2)
@@ -626,6 +856,7 @@ export async function generatePmBrainPlan(
     title: string;
     responsibility: string;
     engine: SpecialistWorker["engine"];
+    selectionReason: string;
     sharePct: number;
   }> = [];
 
@@ -633,33 +864,71 @@ export async function generatePmBrainPlan(
     const role = normalizeRole(r.role);
     if (seenRoles.has(role)) continue;
     seenRoles.add(role);
+    const resp =
+      r.responsibility?.trim() ||
+      "Deliver assigned milestone cleanly inside Fly.io Sprite.";
+    const engine = normalizeEngine(
+      r.engine,
+      role,
+      allowedEngines,
+      agentSelectionMode,
+      `${req.instruction} ${resp}`
+    );
+    const fallbackPick = pickBestAllowedEngineForRole(
+      role,
+      allowedEngines,
+      agentSelectionMode,
+      `${req.instruction} ${resp}`
+    );
+    const spec =
+      engine === "Playwright"
+        ? null
+        : getCliSpec(normalizeWorkerEngine(engine));
     normalizedRoleList.push({
       role,
       title: r.title?.trim() || defaultRoleTitle(role),
-      responsibility:
-        r.responsibility?.trim() ||
-        "Deliver assigned milestone cleanly inside Fly.io Sprite.",
-      engine: normalizeEngine(r.engine, role),
+      responsibility: resp,
+      engine,
+      selectionReason:
+        agentSelectionMode === "custom" && allowedEngines.length === 1
+          ? fallbackPick.reason
+          : spec
+            ? `${spec.label}: ${spec.strengths.slice(0, 2).join(" & ")}`
+            : "Visual & functional browser verification",
       sharePct: Math.max(5, Math.min(70, Number(r.budgetSharePct) || 25)),
     });
   }
 
   // Always guarantee CEO & CFO are present for Paperclip-style governance
   if (!seenRoles.has("CEO")) {
+    const ceoPick = pickBestAllowedEngineForRole(
+      "CEO",
+      allowedEngines,
+      agentSelectionMode,
+      req.instruction
+    );
     normalizedRoleList.unshift({
       role: "CEO",
       title: defaultRoleTitle("CEO"),
       responsibility: "Own goal alignment, milestone scope, and final sign-off.",
-      engine: "Gemini",
+      engine: ceoPick.display,
+      selectionReason: ceoPick.reason,
       sharePct: 15,
     });
   }
   if (!seenRoles.has("CFO")) {
+    const cfoPick = pickBestAllowedEngineForRole(
+      "CFO",
+      allowedEngines,
+      agentSelectionMode,
+      req.instruction
+    );
     normalizedRoleList.push({
       role: "CFO",
       title: defaultRoleTitle("CFO"),
       responsibility: `Guard $${budgetCapUsd.toFixed(2)} hard cap, 80% alerts, and Approval Firewall.`,
-      engine: "Gemini",
+      engine: cfoPick.display,
+      selectionReason: cfoPick.reason,
       sharePct: 10,
     });
   }
@@ -676,6 +945,7 @@ export async function generatePmBrainPlan(
       title: r.title,
       responsibility: r.responsibility,
       engine: r.engine,
+      selectionReason: r.selectionReason,
       budgetUsd,
     };
   });
@@ -687,11 +957,12 @@ export async function generatePmBrainPlan(
     executiveRole: r.role,
     responsibility: r.responsibility,
     engine: r.engine,
+    selectionReason: r.selectionReason,
     status: idx === 0 ? "working" : "idle",
     currentAction:
       idx === 0
-        ? "Plan ready — dispatching Step 1 immediately"
-        : `Standing by ($${r.budgetUsd.toFixed(2)} allocated)`,
+        ? `Plan ready (${r.engine}) — dispatching Step 1 immediately`
+        : `Standing by · ${r.engine} ($${r.budgetUsd.toFixed(2)} allocated)`,
     costUsd: idx === 0 ? 0.08 : 0,
     budgetUsd: r.budgetUsd,
   }));
@@ -729,13 +1000,37 @@ export async function generatePmBrainPlan(
       firstStepDispatchedMs = dispatchedAtMs;
     }
 
+    const rawWorker = item.worker?.trim() || "";
+    const isInfraWorker = /^(approval firewall|box vault)$/i.test(rawWorker);
+    const resolvedWorker = isInfraWorker
+      ? rawWorker
+      : normalizeEngine(
+          rawWorker,
+          execRole,
+          allowedEngines,
+          agentSelectionMode,
+          `${item.title || ""} ${item.detail || ""}`,
+          true
+        );
+    const stepEngine =
+      isInfraWorker || resolvedWorker === "Playwright"
+        ? undefined
+        : normalizeWorkerEngine(resolvedWorker);
+    const stepPickReason = stepEngine
+      ? agentSelectionMode === "custom" && allowedEngines.length === 1
+        ? `User-selected platform (${getCliSpec(stepEngine).shortTag})`
+        : `${getCliSpec(stepEngine).label}: ${getCliSpec(stepEngine).strengths.slice(0, 2).join(" & ")}`
+      : undefined;
+
     const step: ChecklistItem = {
       id: `c_${i + 1}`,
       title: item.title?.trim() || `Milestone ${i + 1}`,
       detail:
         item.detail?.trim() || "Execute cleanly inside persistent Fly.io Sprite.",
       status: i === 0 ? "in_progress" : "remaining",
-      worker: item.worker?.trim() || normalizeEngine(undefined, execRole),
+      worker: resolvedWorker,
+      engine: stepEngine,
+      selectionReason: stepPickReason,
       executiveRole: execRole,
       estimatedCostUsd: estCost,
       requiresApproval: Boolean(item.requiresApproval),
@@ -791,6 +1086,7 @@ export async function generatePmBrainPlan(
     fastCheckModel: fastIntake.check.model,
     planningLatencyMs,
     firstStepDispatchedMs: firstStepDispatchedMs || planningLatencyMs,
+    agentPreferences: effectivePrefs,
     budgetAllocation: {
       totalCapUsd: budgetCapUsd,
       warningThresholdUsd: Number((budgetCapUsd * 0.8).toFixed(2)),

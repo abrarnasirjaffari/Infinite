@@ -16,7 +16,11 @@ import {
 } from "./sprites/flyAuth.js";
 import {
   AgentInstallValidationError,
+  ALL_WORKER_ENGINES,
+  getInstalledAgentsManifest,
   installSelectedAgentsOnSprite,
+  isValidWorkerCliEngine,
+  updateEnabledWorkerEngines,
 } from "./sprites/agentInstaller.js";
 import {
   clearWorkOSSessionCookie,
@@ -142,6 +146,7 @@ import type {
   PermissionMode,
   ProjectMode,
   RiskyActionType,
+  TaskAgentPreferences,
   WorkerCliEngine,
 } from "@infinite/shared";
 
@@ -583,6 +588,12 @@ async function runTaskMilestonesFromIndex(
       broadcast("task:update", task);
 
       try {
+        const preferredEngine =
+          step.engine ||
+          (task.agentPreferences?.mode === "custom" &&
+          task.agentPreferences.selectedEngines.length === 1
+            ? task.agentPreferences.selectedEngines[0]
+            : undefined);
         const runRecord = await executeWorkerStepOnSprite({
           taskId: task.id,
           taskTitle: task.title,
@@ -594,6 +605,7 @@ async function runTaskMilestonesFromIndex(
           workerLabel: step.worker || ownerWorker?.engine || "OpenCode",
           workerId: ownerWorker?.id || "w_cto_1",
           projectContext: task.projectContext,
+          preferredEngine,
         });
         task.workerRuns = [runRecord, ...(task.workerRuns || [])];
         task.activeLocks = listActiveStepLocks(task.id);
@@ -952,6 +964,7 @@ async function runGeminiPmBrainLoop(
       instruction: task.instruction,
       budgetCapUsd: task.budgetCapUsd,
       projectContext: projectInput,
+      agentPreferences: task.agentPreferences,
       callbacks: {
         onProjectInspected: (ctx) => {
           if (task.status === "stopped") return;
@@ -1026,6 +1039,9 @@ async function runGeminiPmBrainLoop(
 
     task.title = planned.title;
     task.projectContext = planned.projectContext;
+    if (planned.plan.agentPreferences) {
+      task.agentPreferences = planned.plan.agentPreferences;
+    }
     task.plan = planned.plan;
     task.workers = planned.workers;
     task.checklist = planned.checklist;
@@ -2921,6 +2937,68 @@ function parseStrictBudgetCapUsd(raw: unknown, defaultVal?: number): number | nu
   return Math.round(n * 100) / 100;
 }
 
+function parseTaskAgentPreferences(
+  raw: unknown
+):
+  | { ok: true; value?: TaskAgentPreferences }
+  | { ok: false; error: string } {
+  if (raw === undefined || raw === null) {
+    return { ok: true, value: undefined };
+  }
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    return { ok: false, error: "agentPreferences must be an object." };
+  }
+  const obj = raw as Record<string, unknown>;
+  const mode = obj.mode === undefined ? "auto" : obj.mode;
+  if (mode !== "auto" && mode !== "custom") {
+    return {
+      ok: false,
+      error: 'agentPreferences.mode must be "auto" or "custom".',
+    };
+  }
+  if (mode === "auto") {
+    return {
+      ok: true,
+      value: {
+        mode: "auto",
+        selectedEngines: getInstalledAgentsManifest().enabledEngines,
+      },
+    };
+  }
+  if (!Array.isArray(obj.selectedEngines) || obj.selectedEngines.length === 0) {
+    return {
+      ok: false,
+      error: `When mode is "custom", selectedEngines must contain at least one valid platform (${ALL_WORKER_ENGINES.join(", ")}).`,
+    };
+  }
+  const invalid = obj.selectedEngines.filter((e) => !isValidWorkerCliEngine(e));
+  if (invalid.length > 0) {
+    return {
+      ok: false,
+      error: `Unsupported agent platform(s): ${invalid.slice(0, 5).map(String).join(", ")}. Supported: ${ALL_WORKER_ENGINES.join(", ")}.`,
+    };
+  }
+  const selectedEngines = Array.from(
+    new Set(obj.selectedEngines as WorkerCliEngine[])
+  );
+  const primaryEngine =
+    typeof obj.primaryEngine === "string" &&
+    isValidWorkerCliEngine(obj.primaryEngine) &&
+    selectedEngines.includes(obj.primaryEngine)
+      ? obj.primaryEngine
+      : selectedEngines.length === 1
+        ? selectedEngines[0]
+        : undefined;
+  return {
+    ok: true,
+    value: {
+      mode: "custom",
+      selectedEngines,
+      primaryEngine,
+    },
+  };
+}
+
 app.post("/api/tasks", (req, res) => {
   if (typeof req.body?.instruction !== "string") {
     res.status(400).json({ error: "Instruction must be a non-empty string." });
@@ -2957,6 +3035,15 @@ app.post("/api/tasks", (req, res) => {
     });
     return;
   }
+
+  const agentPrefsParsed = parseTaskAgentPreferences(
+    req.body?.agentPreferences
+  );
+  if (!agentPrefsParsed.ok) {
+    res.status(400).json({ error: agentPrefsParsed.error });
+    return;
+  }
+  const agentPreferences = agentPrefsParsed.value;
 
   const rawProj = req.body?.projectContext as ProjectContextInput | undefined;
   try {
@@ -2998,6 +3085,9 @@ app.post("/api/tasks", (req, res) => {
     initialProjectMode,
     rawProj?.repoUrl || "",
     rawProj?.localPath || "",
+    agentPreferences
+      ? `${agentPreferences.mode}:${agentPreferences.selectedEngines.slice().sort().join(",")}`
+      : "auto",
   ]);
   const recentDup = recentTaskFingerprintCache.get(taskFingerprint);
   if (recentDup) {
@@ -3014,13 +3104,18 @@ app.post("/api/tasks", (req, res) => {
     }
   }
 
-  const task = createNewTask(instruction, budgetCapUsd, {
-    mode: initialProjectMode,
-    repoUrl: rawProj?.repoUrl,
-    branch: rawProj?.branch,
-    localPath: rawProj?.localPath,
-    autoSnapshotRequired: initialProjectMode !== "new",
-  });
+  const task = createNewTask(
+    instruction,
+    budgetCapUsd,
+    {
+      mode: initialProjectMode,
+      repoUrl: rawProj?.repoUrl,
+      branch: rawProj?.branch,
+      localPath: rawProj?.localPath,
+      autoSnapshotRequired: initialProjectMode !== "new",
+    },
+    agentPreferences
+  );
   const nowMs = Date.now();
   recentTaskFingerprintCache.set(taskFingerprint, {
     taskId: task.id,
@@ -3082,6 +3177,30 @@ app.patch("/api/tasks/:id", async (req, res) => {
     if (task.archived) {
       task.pinned = false;
     }
+    changed = true;
+  }
+
+  if (req.body?.agentPreferences !== undefined) {
+    const parsedPrefs = parseTaskAgentPreferences(req.body.agentPreferences);
+    if (!parsedPrefs.ok) {
+      res.status(400).json({ error: parsedPrefs.error });
+      return;
+    }
+    task.agentPreferences = parsedPrefs.value;
+    if (task.plan && parsedPrefs.value) {
+      task.plan.agentPreferences = parsedPrefs.value;
+    }
+    const modeDesc =
+      parsedPrefs.value?.mode === "custom"
+        ? parsedPrefs.value.selectedEngines.join(", ")
+        : "Auto (PM Brain defaults)";
+    task.logs.push({
+      id: `l_${Date.now()}_plat`,
+      timestamp: tsNow(),
+      actor: "Platform Router",
+      level: "info",
+      message: `Updated conversation platforms -> ${modeDesc}`,
+    });
     changed = true;
   }
 
@@ -3199,10 +3318,17 @@ app.post("/api/tasks/:id/message", async (req, res) => {
         .map((m) => `${m.role === "user" ? "User" : "Infinite"}: ${m.text}`)
         .join("\n");
 
+      const activePlatformsDesc =
+        task.agentPreferences?.mode === "custom" &&
+        task.agentPreferences.selectedEngines.length > 0
+          ? task.agentPreferences.selectedEngines.join(", ")
+          : `Auto (${getInstalledAgentsManifest().enabledEngines.join(", ")})`;
+
       const prompt = [
         `TASK: ${task.title}`,
         `STATUS: ${task.status} (${task.statusHeadline})`,
         `BUDGET: $${task.spentUsd.toFixed(2)} / $${task.budgetCapUsd.toFixed(2)}`,
+        `AGENT PLATFORMS FOR THIS CONVERSATION: ${activePlatformsDesc}`,
         task.pendingApproval
           ? `PENDING APPROVAL: ${task.pendingApproval.title} ($${task.pendingApproval.estimatedCostUsd.toFixed(2)})`
           : "",
@@ -4063,6 +4189,66 @@ app.post("/api/fly/connect-token", async (req, res) => {
   }
 });
 
+app.get("/api/fly/agents/installed", async (_req, res) => {
+  try {
+    const manifest = getInstalledAgentsManifest();
+    const workers = await getWorkerRuntimeStatus(false);
+    res.json({
+      manifest,
+      installedPlatforms: workers.installedPlatforms || [],
+      enabledEngines: manifest.enabledEngines,
+    });
+  } catch (err) {
+    res.status(500).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : "Failed to load installed agent platforms.",
+    });
+  }
+});
+
+app.put("/api/fly/agents/enabled", async (req, res) => {
+  try {
+    if (!Array.isArray(req.body?.engines)) {
+      res.status(400).json({
+        error: `engines must be an array of valid platform IDs (${ALL_WORKER_ENGINES.join(", ")}).`,
+      });
+      return;
+    }
+    const invalid = req.body.engines.filter(
+      (e: unknown) => !isValidWorkerCliEngine(e)
+    );
+    if (invalid.length > 0) {
+      res.status(400).json({
+        error: `Unsupported agent platform(s): ${invalid.slice(0, 5).map(String).join(", ")}`,
+      });
+      return;
+    }
+    const manifest = await updateEnabledWorkerEngines(
+      req.body.engines as WorkerCliEngine[]
+    );
+    const workers = await getWorkerRuntimeStatus(false);
+    broadcast("workers:update", workers);
+    res.json({
+      manifest,
+      installedPlatforms: workers.installedPlatforms || [],
+      enabledEngines: manifest.enabledEngines,
+    });
+  } catch (err) {
+    if (err instanceof AgentInstallValidationError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : "Failed to update enabled agent platforms.",
+    });
+  }
+});
+
 app.post("/api/fly/agents/install", async (req, res) => {
   try {
     if (req.body?.agents !== undefined && !Array.isArray(req.body.agents)) {
@@ -4078,11 +4264,23 @@ app.post("/api/fly/agents/install", async (req, res) => {
     }
     const agents = Array.isArray(req.body?.agents)
       ? req.body.agents
-      : ["infinite", "claude", "opencode", "openclaw", "hermes", "codex", "vscode"];
+      : [
+          "infinite",
+          "claude",
+          "opencode",
+          "openclaw",
+          "hermes",
+          "codex",
+          "antigravity",
+          "vscode",
+        ];
     const result = await installSelectedAgentsOnSprite({
       agents,
       spriteName: req.body?.spriteName,
     });
+    void getWorkerRuntimeStatus(false)
+      .then((workers) => broadcast("workers:update", workers))
+      .catch(() => undefined);
     res.json(result);
   } catch (err) {
     if (err instanceof AgentInstallValidationError) {

@@ -30,6 +30,7 @@ import type {
   SpeedClockSummary,
   SpriteCheckpointTestResult,
   SpriteStatusInfo,
+  TaskAgentPreferences,
   WorkerCliEngine,
   WorkerRuntimeStatus,
   WorkOSAuthSession,
@@ -91,6 +92,7 @@ import {
   unpairChannelTarget,
   updateAgentIdentity,
   updateBudgetCap,
+  updateEnabledAgents,
   updateFirewallPolicy,
   updateMemoryEntry,
   updateScopedPermission,
@@ -796,6 +798,10 @@ export function InfiniteWorkspace() {
               if (isPlainRecord(msg.payload)) {
                 setTelemetry(msg.payload as unknown as PostHogTelemetrySummary);
               }
+            } else if (msg.event === "workers:update") {
+              if (isPlainRecord(msg.payload) && Array.isArray(msg.payload.clis)) {
+                setWorkerStatus(msg.payload as unknown as WorkerRuntimeStatus);
+              }
             } else if (msg.event === "worker:run") {
               if (isPlainRecord(msg.payload) && typeof msg.payload.id === "string") {
                 setWorkerStatus((prev) =>
@@ -868,13 +874,55 @@ export function InfiniteWorkspace() {
     }
   }
 
+  // Sync agents selected during Website Onboarding (?agents=claude,opencode,antigravity,...)
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const rawAgents = params.get("agents");
+    if (!rawAgents) return;
+    const brandMap: Record<string, WorkerCliEngine> = {
+      claude: "claude-code",
+      "claude-code": "claude-code",
+      opencode: "opencode",
+      codex: "codex",
+      antigravity: "antigravity",
+      cursor: "cursor",
+      openclaw: "openclaw",
+      hermes: "hermes",
+      gemini: "gemini",
+    };
+    const mapped = Array.from(
+      new Set(
+        rawAgents
+          .split(",")
+          .map((s) => brandMap[s.trim().toLowerCase()])
+          .filter((e): e is WorkerCliEngine => Boolean(e))
+      )
+    );
+    params.delete("agents");
+    const qs = params.toString();
+    window.history.replaceState(
+      {},
+      "",
+      `${window.location.pathname}${qs ? `?${qs}` : ""}${window.location.hash}`
+    );
+    if (mapped.length > 0) {
+      if (!mapped.includes("gemini")) mapped.push("gemini");
+      void updateEnabledAgents(mapped)
+        .then(() => fetchWorkerStatus())
+        .then((ws) => setWorkerStatus(ws))
+        .catch(() => undefined);
+    }
+  }, []);
+
   const submitInFlightRef = useRef(false);
 
   async function handleStartGoal(
     instruction: string,
     budgetCap: number,
     projectContext?: TaskProjectInput,
-    idempotencyKey?: string
+    idempotencyKey?: string,
+    agentPreferences?: TaskAgentPreferences
   ) {
     if (!apiConnected) {
       showToast("Control Plane API is offline — start `pnpm dev:api` first.");
@@ -891,17 +939,23 @@ export function InfiniteWorkspace() {
         instruction,
         budgetCap,
         projectContext,
-        key
+        key,
+        agentPreferences
       );
       setTasks((prev) => {
         const exists = prev.some((t) => t.id === created.id);
         return exists ? prev : [created, ...prev];
       });
       setSelectedId(created.id);
+      const customNote =
+        agentPreferences?.mode === "custom" &&
+        agentPreferences.selectedEngines.length > 0
+          ? ` using ${agentPreferences.selectedEngines.join(", ")}`
+          : "";
       showToast(
         projectContext?.mode && projectContext.mode !== "new"
-          ? "Gemini PM Brain inspecting existing project & streaming plan..."
-          : "Gemini PM Brain planning & streaming Step 1..."
+          ? `Gemini PM Brain inspecting existing project & streaming plan${customNote}...`
+          : `Gemini PM Brain planning & streaming Step 1${customNote}...`
       );
     } catch (err) {
       showToast(
@@ -947,7 +1001,12 @@ export function InfiniteWorkspace() {
 
   async function handleUpdateTaskMeta(
     taskId: string,
-    patch: { title?: string; pinned?: boolean; archived?: boolean }
+    patch: {
+      title?: string;
+      pinned?: boolean;
+      archived?: boolean;
+      agentPreferences?: TaskAgentPreferences;
+    }
   ) {
     if (!apiConnected) {
       showToast("Control Plane API is offline — cannot update chat.");
@@ -967,9 +1026,36 @@ export function InfiniteWorkspace() {
           setSelectedId(null);
         }
         showToast(patch.archived ? "Chat archived." : "Chat restored from archive.");
+      } else if (patch.agentPreferences !== undefined) {
+        const desc =
+          patch.agentPreferences.mode === "custom"
+            ? patch.agentPreferences.selectedEngines.join(", ")
+            : "Auto (default platforms)";
+        showToast(`Conversation platforms updated: ${desc}`);
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Failed to update chat.");
+    }
+  }
+
+  async function handleUpdateEnabledEngines(engines: WorkerCliEngine[]) {
+    if (!apiConnected) {
+      showToast("Control Plane API is offline — cannot save default platforms.");
+      return;
+    }
+    try {
+      await updateEnabledAgents(engines);
+      const refreshed = await fetchWorkerStatus();
+      setWorkerStatus(refreshed);
+      showToast(
+        `Saved ${engines.length} default platform${engines.length === 1 ? "" : "s"} for all new chats.`
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error
+          ? err.message
+          : "Failed to save default agent platforms."
+      );
     }
   }
 
@@ -1942,11 +2028,13 @@ export function InfiniteWorkspace() {
             tasks={tasks}
             selectedTask={selectedTask}
             brainStatus={brainStatus}
+            workerStatus={workerStatus}
             localProjects={localProjects}
             onSelectTask={(id) => setSelectedId(id)}
             onStartGoal={handleStartGoal}
             onSendMessage={handleSendChatMessage}
             onUpdateTaskMeta={handleUpdateTaskMeta}
+            onSaveDefaultPlatforms={handleUpdateEnabledEngines}
             onDeleteTask={handleDeleteTask}
             onInspectProject={handleInspectProject}
             onDecideApproval={handleDecideApproval}
@@ -2029,12 +2117,14 @@ export function InfiniteWorkspace() {
           <SettingsView
             profile={profile}
             spriteStatus={spriteStatus}
+            workerStatus={workerStatus}
             authSession={authSession}
             agentIdentity={agentIdentity}
             channelStatus={channelStatus}
             desktopRuntime={desktopRuntime}
             theme={theme}
             onToggleTheme={handleToggleTheme}
+            onUpdateEnabledEngines={handleUpdateEnabledEngines}
             onUpdateProfile={(next) => {
               setProfile(next);
               showToast("Agent profile updated.");

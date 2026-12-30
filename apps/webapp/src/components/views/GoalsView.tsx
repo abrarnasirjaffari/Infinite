@@ -549,21 +549,36 @@ export function GoalsView({
             <div className="flex flex-wrap gap-[6px]">
               {(
                 workerStatus?.clis || [
-                  { engine: "opencode", label: "OpenCode", installed: false },
-                  { engine: "claude-code", label: "Claude Code", installed: true },
-                  { engine: "codex", label: "Codex CLI", installed: true },
-                  { engine: "gemini", label: "Gemini CLI", installed: true },
+                  { engine: "claude-code", label: "Claude Code", installed: true, enabled: true },
+                  { engine: "opencode", label: "OpenCode", installed: false, enabled: true },
+                  { engine: "antigravity", label: "Antigravity", installed: true, enabled: true },
+                  { engine: "codex", label: "Codex", installed: true, enabled: true },
+                  { engine: "cursor", label: "Cursor", installed: false, enabled: false },
+                  { engine: "openclaw", label: "OpenClaw", installed: false, enabled: true },
+                  { engine: "hermes", label: "Hermes Agent", installed: false, enabled: true },
+                  { engine: "gemini", label: "Gemini", installed: true, enabled: true },
                 ]
               ).map((cli) => (
                 <span
                   key={cli.engine}
-                  className="inline-flex items-center gap-[5px] rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-[10px] py-[4px] text-[11.5px] text-[var(--ink-primary)]"
+                  title={
+                    cli.installed
+                      ? `${cli.label} installed inside Sprite`
+                      : `${cli.label} ready via Zero-Key Sprite Connector`
+                  }
+                  className={`inline-flex items-center gap-[5px] rounded-full border px-[10px] py-[4px] text-[11.5px] ${
+                    cli.enabled === false
+                      ? "border-[var(--border-subtle)] bg-transparent text-[var(--ink-secondary)] opacity-70"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--ink-primary)]"
+                  }`}
                 >
                   <span
                     className={`size-[6px] rounded-full ${
                       cli.installed
                         ? "bg-[var(--accent-green)]"
-                        : "bg-[var(--accent-blue)]"
+                        : cli.enabled === false
+                          ? "bg-[var(--ink-secondary)]/40"
+                          : "bg-[var(--accent-blue)]"
                     }`}
                   />
                   {cli.label}

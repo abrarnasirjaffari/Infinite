@@ -11,6 +11,8 @@ import type {
   ScopedPermissionRule,
   SpriteCheckpointTestResult,
   SpriteStatusInfo,
+  WorkerCliEngine,
+  WorkerRuntimeStatus,
   WorkOSAuthSession,
 } from "@infinite/shared";
 import type { DesktopRuntimeInfo } from "@/lib/desktopBridge";
@@ -19,12 +21,14 @@ import { AppLogoOrb } from "../AppLogoOrb";
 interface SettingsViewProps {
   profile: AgentProfile;
   spriteStatus: SpriteStatusInfo | null;
+  workerStatus?: WorkerRuntimeStatus | null;
   authSession: WorkOSAuthSession | null;
   agentIdentity: DedicatedAgentIdentity | null;
   channelStatus: ChannelStatusSummary | null;
   desktopRuntime: DesktopRuntimeInfo | null;
   theme: "light" | "dark";
   onToggleTheme: () => void;
+  onUpdateEnabledEngines?: (engines: WorkerCliEngine[]) => Promise<void>;
   onUpdateProfile: (next: AgentProfile) => void;
   onSyncConnectors: () => Promise<void>;
   onTestCheckpointRestore: () => Promise<SpriteCheckpointTestResult | null>;
@@ -138,12 +142,14 @@ const MODE_LABELS: Array<{ value: PermissionMode; label: string }> = [
 export function SettingsView({
   profile,
   spriteStatus,
+  workerStatus = null,
   authSession,
   agentIdentity,
   channelStatus,
   desktopRuntime,
   theme,
   onToggleTheme,
+  onUpdateEnabledEngines,
   onUpdateProfile,
   onSyncConnectors,
   onTestCheckpointRestore,
@@ -357,6 +363,77 @@ export function SettingsView({
             </div>
           </form>
         )}
+      </div>
+
+      {/* Default Agent Platforms (One-Time Workspace Setup) */}
+      <div className="flex flex-col gap-[16px] rounded-[22px] border border-[var(--border-card)] bg-[var(--bg-card)] p-[24px]">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-[16px] font-semibold text-[var(--ink-primary)]">
+              Default Agent Platforms (One-Time Setup)
+            </h2>
+            <p className="mt-0.5 text-[13px] text-[var(--ink-secondary)]">
+              Choose which platforms Infinite uses automatically across new
+              chats. You can still pick any 1, 2, 3, or custom combo per
+              conversation in Chat.
+            </p>
+          </div>
+          <span className="rounded-full bg-[var(--accent-blue)]/12 px-3 py-1 text-[11.5px] font-semibold text-[var(--accent-blue)]">
+            {(workerStatus?.enabledEngines?.length ?? 7)} enabled by default
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+          {(workerStatus?.installedPlatforms ?? []).map((plat) => {
+            const isEnabled = plat.enabled;
+            return (
+              <button
+                key={plat.engine}
+                type="button"
+                onClick={() => {
+                  if (!onUpdateEnabledEngines) return;
+                  const current =
+                    workerStatus?.enabledEngines &&
+                    workerStatus.enabledEngines.length > 0
+                      ? workerStatus.enabledEngines
+                      : (workerStatus?.installedPlatforms || [])
+                          .filter((p) => p.enabled)
+                          .map((p) => p.engine);
+                  const next = isEnabled
+                    ? current.filter((e) => e !== plat.engine)
+                    : Array.from(new Set([...current, plat.engine]));
+                  if (next.length === 0) return;
+                  void onUpdateEnabledEngines(next);
+                }}
+                aria-pressed={isEnabled}
+                className={`flex cursor-pointer flex-col gap-1.5 rounded-[14px] border p-3.5 text-left transition-colors ${
+                  isEnabled
+                    ? "border-[var(--accent-blue)]/60 bg-[var(--accent-blue)]/8"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-subtle)]/50 opacity-75 hover:opacity-100"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[13.5px] font-semibold text-[var(--ink-primary)]">
+                    {plat.label}
+                  </span>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${
+                      isEnabled
+                        ? "bg-[var(--accent-green)]/15 text-[var(--accent-green)]"
+                        : "bg-[var(--bg-card)] text-[var(--ink-secondary)]"
+                    }`}
+                  >
+                    {isEnabled ? "Default On" : "Off"}
+                  </span>
+                </div>
+                <span className="text-[11.5px] text-[var(--ink-secondary)]">
+                  {plat.shortTag} ·{" "}
+                  {plat.installedOnSprite ? "In Sprite" : "Zero-Key Bridge"}
+                </span>
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {/* Dedicated Agent Identity Card (Own Email, GitHub Bot & X) */}

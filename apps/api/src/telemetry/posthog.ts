@@ -39,13 +39,29 @@ function getPostHogConfig() {
   };
 }
 
+const SENSITIVE_PROP_KEY_RE =
+  /(?:secret|token|password|passwd|api[_-]?key|auth|cookie|credential|private[_-]?key)/i;
+
 function scrubProperties(
   raw: Record<string, string | number | boolean | undefined>
 ): Record<string, string | number | boolean | undefined> {
   const clean: Record<string, string | number | boolean | undefined> = {};
+  let count = 0;
   for (const [k, v] of Object.entries(raw)) {
+    if (count >= 20) break;
     if (v === undefined) continue;
-    clean[k] = typeof v === "string" ? scrubSecrets(v).slice(0, 300) : v;
+    const safeKey = k.replace(/[\u0000-\u001F\u007F-\u009F]/g, "").trim().slice(0, 64);
+    if (!safeKey) continue;
+    if (SENSITIVE_PROP_KEY_RE.test(safeKey)) {
+      clean[safeKey] = "[REDACTED]";
+    } else if (typeof v === "string") {
+      clean[safeKey] = scrubSecrets(v).slice(0, 300);
+    } else if (typeof v === "number" && Number.isFinite(v)) {
+      clean[safeKey] = v;
+    } else if (typeof v === "boolean") {
+      clean[safeKey] = v;
+    }
+    count += 1;
   }
   return clean;
 }
@@ -79,9 +95,10 @@ class PostHogTelemetryService {
   }
 
   private persistToDisk() {
+    let tmp = "";
     try {
       fs.mkdirSync(path.dirname(POSTHOG_LOCAL_PATH), { recursive: true });
-      const tmp = `${POSTHOG_LOCAL_PATH}.tmp`;
+      tmp = `${POSTHOG_LOCAL_PATH}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}`;
       fs.writeFileSync(
         tmp,
         JSON.stringify(

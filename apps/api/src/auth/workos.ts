@@ -552,7 +552,12 @@ export async function completeWorkOSCallback(
 }
 
 export function clearWorkOSSessionCookie(res: Response) {
-  res.clearCookie(SESSION_COOKIE, { path: "/" });
+  res.clearCookie(SESSION_COOKIE, {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
+    path: "/",
+  });
 }
 
 export async function verifyWorkOSCredentials(): Promise<{

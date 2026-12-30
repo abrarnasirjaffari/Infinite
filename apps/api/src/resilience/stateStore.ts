@@ -221,12 +221,23 @@ export async function persistTaskState(
   ensureLocalStateDir();
   const safeId = sanitizeTaskId(task.id);
   const filePath = path.join(LOCAL_STATE_DIR, `${safeId}.json`);
-  const tmpPath = `${filePath}.tmp`;
+  const writeAtomic = (payload: string) => {
+    const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}`;
+    try {
+      fs.writeFileSync(tmpPath, payload, "utf8");
+      fs.renameSync(tmpPath, filePath);
+    } catch (err) {
+      try {
+        if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+      } catch {
+        // ignore cleanup error
+      }
+      throw err;
+    }
+  };
   res.persistedToLocalDisk = true;
 
-  const json = JSON.stringify(task, null, 2);
-  fs.writeFileSync(tmpPath, json, "utf8");
-  fs.renameSync(tmpPath, filePath);
+  writeAtomic(JSON.stringify(task, null, 2));
 
   if (options?.mirrorToSprite && spriteRuntime.isLive) {
     const compactJson = JSON.stringify(task);
@@ -240,12 +251,23 @@ export async function persistTaskState(
     res.persistedToSpriteDisk =
       execRes.exitCode === 0 && execRes.stdout.includes("SAVED");
     // Re-write local flag cleanly
-    const updatedJson = JSON.stringify(task, null, 2);
-    fs.writeFileSync(tmpPath, updatedJson, "utf8");
-    fs.renameSync(tmpPath, filePath);
+    writeAtomic(JSON.stringify(task, null, 2));
   }
 
   return res;
+}
+
+function isValidPersistedTask(value: unknown): value is AgentTask {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const obj = value as Record<string, unknown>;
+  return (
+    typeof obj.id === "string" &&
+    obj.id.trim().length > 0 &&
+    typeof obj.title === "string" &&
+    Array.isArray(obj.checklist) &&
+    Array.isArray(obj.checkpoints) &&
+    Array.isArray(obj.logs)
+  );
 }
 
 export function loadPersistedTaskById(taskId: string): AgentTask | null {
@@ -253,7 +275,8 @@ export function loadPersistedTaskById(taskId: string): AgentTask | null {
   const filePath = path.join(LOCAL_STATE_DIR, `${safeId}.json`);
   if (!fs.existsSync(filePath)) return null;
   try {
-    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as AgentTask;
+    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    if (!isValidPersistedTask(parsed)) return null;
     ensureTaskResilience(parsed);
     return parsed;
   } catch {
@@ -270,8 +293,8 @@ export function loadAllPersistedTasks(): AgentTask[] {
   for (const f of files) {
     try {
       const raw = fs.readFileSync(path.join(LOCAL_STATE_DIR, f), "utf8");
-      const parsed = JSON.parse(raw) as AgentTask;
-      if (parsed && parsed.id && Array.isArray(parsed.checklist)) {
+      const parsed = JSON.parse(raw);
+      if (isValidPersistedTask(parsed)) {
         ensureTaskResilience(parsed);
         loaded.push(parsed);
       }

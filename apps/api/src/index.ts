@@ -293,7 +293,90 @@ app.use(
     },
   })
 );
-app.use((req, _res, next) => {
+const SAFE_ID_SEGMENT_RE = /^[A-Za-z0-9._-]{1,64}$/;
+const SAFE_SPRITE_FORK_NAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+const SAFE_REPO_SLUG_RE = /^[A-Za-z0-9._-]{1,64}\/[A-Za-z0-9._-]{1,100}$/;
+const SAFE_EMAIL_RE = /^[^\s@<>'"\\]{1,64}@[^\s@<>'"\\]{1,189}$/;
+const SAFE_PLAYBOOK_SLUG_DELETE_RE = /^[a-z0-9][a-z0-9-]{0,47}$/;
+const SAFE_TELEMETRY_EVENT_RE = /^[a-zA-Z0-9._:-]{1,80}$/;
+
+function createRateLimiter(options: {
+  windowMs: number;
+  max: number;
+  label: string;
+}): express.RequestHandler {
+  const buckets = new Map<string, { count: number; resetAt: number }>();
+  return (req, res, next) => {
+    const now = Date.now();
+    // Prune expired buckets periodically to keep memory bounded
+    if (buckets.size > 1000) {
+      for (const [k, v] of buckets) {
+        if (v.resetAt <= now) buckets.delete(k);
+      }
+    }
+    const clientIp =
+      (typeof req.ip === "string" && req.ip) ||
+      req.socket?.remoteAddress ||
+      "local";
+    const key = `${options.label}:${clientIp}`;
+    const existing = buckets.get(key);
+    if (!existing || existing.resetAt <= now) {
+      buckets.set(key, { count: 1, resetAt: now + options.windowMs });
+      res.setHeader("X-RateLimit-Limit", String(options.max));
+      res.setHeader("X-RateLimit-Remaining", String(options.max - 1));
+      next();
+      return;
+    }
+    if (existing.count >= options.max) {
+      const retryAfterSec = Math.max(
+        1,
+        Math.ceil((existing.resetAt - now) / 1000)
+      );
+      res.setHeader("Retry-After", String(retryAfterSec));
+      res.setHeader("X-RateLimit-Limit", String(options.max));
+      res.setHeader("X-RateLimit-Remaining", "0");
+      res.status(429).json({
+        error: `Rate limit exceeded for ${options.label}. Retry in ${retryAfterSec}s.`,
+        retryAfterSec,
+      });
+      return;
+    }
+    existing.count += 1;
+    res.setHeader("X-RateLimit-Limit", String(options.max));
+    res.setHeader(
+      "X-RateLimit-Remaining",
+      String(Math.max(0, options.max - existing.count))
+    );
+    next();
+  };
+}
+
+const sensitiveAuthRateLimit = createRateLimiter({
+  windowMs: 60_000,
+  max: 30,
+  label: "auth_and_onboarding",
+});
+
+const pairingRateLimit = createRateLimiter({
+  windowMs: 60_000,
+  max: 20,
+  label: "channel_pairing",
+});
+
+app.use((req, res, next) => {
+  if (req.originalUrl && /%00|\0/i.test(req.originalUrl)) {
+    res.status(400).json({ error: "Null bytes are not allowed in request URL." });
+    return;
+  }
+  const contentType = String(req.headers["content-type"] || "").toLowerCase();
+  if (
+    contentType.includes("application/json") &&
+    req.body !== undefined &&
+    (req.body === null || typeof req.body !== "object" || Array.isArray(req.body))
+  ) {
+    res.status(400).json({ error: "JSON request body must be a JSON object." });
+    return;
+  }
   if (req.body && typeof req.body === "object") {
     stripPrototypePollutionKeys(req.body);
   }
@@ -302,6 +385,10 @@ app.use((req, _res, next) => {
   }
   next();
 });
+app.use("/api/auth/login", sensitiveAuthRateLimit);
+app.use("/api/auth/callback", sensitiveAuthRateLimit);
+app.use("/api/fly", sensitiveAuthRateLimit);
+app.use("/api/channels/pair/claim", pairingRateLimit);
 
 const server = http.createServer(app);
 const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
@@ -1075,12 +1162,32 @@ app.get("/api/sprite/checkpoints", async (_req, res) => {
 
 app.post("/api/sprite/checkpoints", async (req, res) => {
   try {
-    const comment = String(
-      req.body?.comment ?? "Manual checkpoint from Infinite Control Plane"
-    ).trim();
-    const customId = req.body?.id ? String(req.body.id).trim() : undefined;
+    const commentCheck = validateStructuredStringField(req.body?.comment, {
+      fieldName: "comment",
+      maxLength: 240,
+      required: false,
+    });
+    if (!commentCheck.ok) {
+      res.status(commentCheck.status).json({ error: commentCheck.error });
+      return;
+    }
+    const comment =
+      commentCheck.value || "Manual checkpoint from Infinite Control Plane";
+    let customId: string | undefined;
+    if (req.body?.id !== undefined) {
+      if (
+        typeof req.body.id !== "string" ||
+        !SAFE_ID_SEGMENT_RE.test(req.body.id.trim()) ||
+        req.body.id.includes("..")
+      ) {
+        res.status(400).json({ error: "Invalid checkpoint id format." });
+        return;
+      }
+      customId = req.body.id.trim();
+    }
     const checkpoint = await spriteRuntime.createCheckpoint(comment, customId);
-    const taskId = req.body?.taskId ? String(req.body.taskId) : undefined;
+    const taskId =
+      typeof req.body?.taskId === "string" ? req.body.taskId.trim() : undefined;
     if (taskId) {
       const task = tasks.find((t) => t.id === taskId);
       if (task) {
@@ -1105,9 +1212,17 @@ app.post("/api/sprite/checkpoints", async (req, res) => {
 });
 
 app.post("/api/sprite/restore", async (req, res) => {
-  const checkpointId = String(req.body?.checkpointId ?? "").trim();
-  if (!checkpointId) {
-    res.status(400).json({ error: "checkpointId is required." });
+  if (typeof req.body?.checkpointId !== "string") {
+    res.status(400).json({ error: "checkpointId must be a string." });
+    return;
+  }
+  const checkpointId = req.body.checkpointId.trim();
+  if (
+    !checkpointId ||
+    !SAFE_ID_SEGMENT_RE.test(checkpointId) ||
+    checkpointId.includes("..")
+  ) {
+    res.status(400).json({ error: "Invalid checkpointId format." });
     return;
   }
   try {
@@ -1125,12 +1240,29 @@ app.post("/api/sprite/restore", async (req, res) => {
 });
 
 app.post("/api/sprite/fork", async (req, res) => {
-  const checkpointId = String(req.body?.checkpointId ?? "").trim();
-  const newSpriteName = String(req.body?.newSpriteName ?? "").trim();
-  if (!checkpointId || !newSpriteName) {
+  if (
+    typeof req.body?.checkpointId !== "string" ||
+    typeof req.body?.newSpriteName !== "string"
+  ) {
     res
       .status(400)
-      .json({ error: "checkpointId and newSpriteName are required." });
+      .json({ error: "checkpointId and newSpriteName must be strings." });
+    return;
+  }
+  const checkpointId = req.body.checkpointId.trim();
+  const newSpriteName = req.body.newSpriteName.trim();
+  if (
+    !checkpointId ||
+    !SAFE_ID_SEGMENT_RE.test(checkpointId) ||
+    checkpointId.includes("..")
+  ) {
+    res.status(400).json({ error: "Invalid checkpointId format." });
+    return;
+  }
+  if (!SAFE_SPRITE_FORK_NAME_RE.test(newSpriteName)) {
+    res.status(400).json({
+      error: "Invalid newSpriteName (1–63 alphanumeric/hyphen characters).",
+    });
     return;
   }
   try {
@@ -1285,15 +1417,47 @@ app.put("/api/agent-identity/:id", (req, res) => {
     res.status(auth.status).json({ error: auth.error });
     return;
   }
-  const updated = agentIdentityRuntime.updateAccount(
-    req.params.id as AgentIdentityId,
-    {
-      handle: req.body?.handle,
-      mode: req.body?.mode,
-      status: req.body?.status,
-      filterOtpEmails: req.body?.filterOtpEmails,
-    }
-  );
+  const id = req.params.id;
+  if (!["agentmail", "github_bot", "x_handle"].includes(id)) {
+    res.status(404).json({ error: "Agent identity account not found." });
+    return;
+  }
+  if (
+    req.body?.handle !== undefined &&
+    (typeof req.body.handle !== "string" || req.body.handle.length > 120)
+  ) {
+    res.status(400).json({ error: "handle must be a string (max 120 chars)." });
+    return;
+  }
+  if (
+    req.body?.mode !== undefined &&
+    (typeof req.body.mode !== "string" ||
+      !["allowed", "ask_first", "off"].includes(req.body.mode))
+  ) {
+    res.status(400).json({ error: "mode must be allowed, ask_first, or off." });
+    return;
+  }
+  if (
+    req.body?.status !== undefined &&
+    (typeof req.body.status !== "string" ||
+      !["connected", "paused", "setup_required"].includes(req.body.status))
+  ) {
+    res.status(400).json({ error: "status must be connected, paused, or setup_required." });
+    return;
+  }
+  if (
+    req.body?.filterOtpEmails !== undefined &&
+    typeof req.body.filterOtpEmails !== "boolean"
+  ) {
+    res.status(400).json({ error: "filterOtpEmails must be a boolean." });
+    return;
+  }
+  const updated = agentIdentityRuntime.updateAccount(id as AgentIdentityId, {
+    handle: req.body?.handle,
+    mode: req.body?.mode,
+    status: req.body?.status,
+    filterOtpEmails: req.body?.filterOtpEmails,
+  });
   if (!updated) {
     res.status(404).json({ error: "Agent identity account not found." });
     return;
@@ -1348,22 +1512,44 @@ app.post("/api/agent-identity/mail/ingest", (req, res) => {
 });
 
 app.post("/api/agent-identity/mail/send-request", async (req, res) => {
-  const taskId = String(req.body?.taskId || tasks[0]?.id || "");
+  const taskId = typeof req.body?.taskId === "string" ? req.body.taskId.trim() : tasks[0]?.id || "";
   const task = tasks.find((t) => t.id === taskId) || tasks[0];
   if (!task) {
     res.status(404).json({ error: "No task available." });
     return;
   }
-  const to = String(req.body?.to || "").trim();
-  if (!to || !to.includes("@")) {
-    res.status(400).json({ error: "A valid recipient email (`to`) is required." });
+  if (typeof req.body?.to !== "string") {
+    res.status(400).json({ error: "Recipient email (`to`) must be a string." });
+    return;
+  }
+  const to = req.body.to.trim();
+  if (!to || to.length > 254 || !SAFE_EMAIL_RE.test(to) || /[\r\n\0]/.test(req.body.to)) {
+    res.status(400).json({ error: "A valid recipient email (`to`) without control characters is required." });
+    return;
+  }
+  const subjectCheck = validateStructuredStringField(req.body?.subject, {
+    fieldName: "subject",
+    maxLength: 200,
+    required: false,
+  });
+  if (!subjectCheck.ok) {
+    res.status(subjectCheck.status).json({ error: subjectCheck.error });
+    return;
+  }
+  const bodyCheck = validateStructuredStringField(req.body?.body, {
+    fieldName: "body",
+    maxLength: 4000,
+    required: false,
+  });
+  if (!bodyCheck.ok) {
+    res.status(bodyCheck.status).json({ error: bodyCheck.error });
     return;
   }
   const result = await agentIdentityRuntime.queueOutboundEmail({
     task,
     to,
-    subject: String(req.body?.subject || "Launch update from Infinite"),
-    body: String(req.body?.body || "All checks passed and ready to publish."),
+    subject: subjectCheck.value || "Launch update from Infinite",
+    body: bodyCheck.value || "All checks passed and ready to publish.",
   });
   if (!result.ok) {
     res.status(403).json(result);
@@ -1375,11 +1561,20 @@ app.post("/api/agent-identity/mail/send-request", async (req, res) => {
 });
 
 app.post("/api/agent-identity/github/mint-token", async (req, res) => {
-  const repository = String(
-    req.body?.repository || "abrarnasirjaffari/Infinite"
-  );
+  const rawRepo =
+    req.body?.repository === undefined
+      ? "abrarnasirjaffari/Infinite"
+      : req.body.repository;
+  if (
+    typeof rawRepo !== "string" ||
+    !SAFE_REPO_SLUG_RE.test(rawRepo.trim()) ||
+    rawRepo.includes("..")
+  ) {
+    res.status(400).json({ error: "repository must be a valid owner/repo slug." });
+    return;
+  }
   const result = await agentIdentityRuntime.mintGithubBotScopedToken(
-    repository
+    rawRepo.trim()
   );
   if (!result.ok) {
     res.status(403).json(result);
@@ -1391,12 +1586,24 @@ app.post("/api/agent-identity/github/mint-token", async (req, res) => {
 });
 
 app.post("/api/agent-identity/github/draft-pr", async (req, res) => {
+  const rawRepo =
+    req.body?.repository === undefined
+      ? "abrarnasirjaffari/Infinite"
+      : req.body.repository;
+  if (
+    typeof rawRepo !== "string" ||
+    !SAFE_REPO_SLUG_RE.test(rawRepo.trim()) ||
+    rawRepo.includes("..")
+  ) {
+    res.status(400).json({ error: "repository must be a valid owner/repo slug." });
+    return;
+  }
   const result = await agentIdentityRuntime.openDraftPrAsBot({
-    repository: String(req.body?.repository || "abrarnasirjaffari/Infinite"),
-    branch: String(req.body?.branch || "infinite/update"),
-    base: req.body?.base ? String(req.body.base) : "main",
-    title: String(req.body?.title || "Automated Draft PR via infinite[bot]"),
-    body: String(req.body?.body || "Opened by Dedicated Agent Identity."),
+    repository: rawRepo.trim(),
+    branch: typeof req.body?.branch === "string" ? req.body.branch.trim().slice(0, 120) : "infinite/update",
+    base: typeof req.body?.base === "string" ? req.body.base.trim().slice(0, 80) : "main",
+    title: typeof req.body?.title === "string" ? req.body.title.trim().slice(0, 200) : "Automated Draft PR via infinite[bot]",
+    body: typeof req.body?.body === "string" ? req.body.body.trim().slice(0, 4000) : "Opened by Dedicated Agent Identity.",
     attemptSelfMerge: Boolean(req.body?.attemptSelfMerge),
   });
   if (!result.ok) {
@@ -1409,16 +1616,24 @@ app.post("/api/agent-identity/github/draft-pr", async (req, res) => {
 });
 
 app.post("/api/agent-identity/x/draft-post", async (req, res) => {
-  const taskId = String(req.body?.taskId || tasks[0]?.id || "");
+  const taskId = typeof req.body?.taskId === "string" ? req.body.taskId.trim() : tasks[0]?.id || "";
   const task = tasks.find((t) => t.id === taskId) || tasks[0];
   if (!task) {
     res.status(404).json({ error: "No task available." });
     return;
   }
-  const text = String(
-    req.body?.text ||
-      "Just shipped a new build with Infinite on Fly.io Sprites — verified by Blood Browser QA and gated by Approval Firewall."
-  );
+  const textCheck = validateStructuredStringField(req.body?.text, {
+    fieldName: "text",
+    maxLength: 280,
+    required: false,
+  });
+  if (!textCheck.ok) {
+    res.status(textCheck.status).json({ error: textCheck.error });
+    return;
+  }
+  const text =
+    textCheck.value ||
+    "Just shipped a new build with Infinite on Fly.io Sprites — verified by Blood Browser QA and gated by Approval Firewall.";
   const result = await agentIdentityRuntime.queueApprovalGatedXPost({
     task,
     text,
@@ -1474,11 +1689,17 @@ app.post("/api/brain/inspect-project", async (req, res) => {
 
 app.post("/api/brain/fast-check", async (req, res) => {
   try {
-    const kind = String(req.body?.kind || "intake");
+    const kind = typeof req.body?.kind === "string" ? req.body.kind : "intake";
     if (kind === "step_risk") {
       const check = await runFastStepRiskCheck({
-        stepTitle: String(req.body?.stepTitle || "Execute action"),
-        stepDetail: String(req.body?.stepDetail || ""),
+        stepTitle:
+          typeof req.body?.stepTitle === "string"
+            ? req.body.stepTitle.trim().slice(0, 200)
+            : "Execute action",
+        stepDetail:
+          typeof req.body?.stepDetail === "string"
+            ? req.body.stepDetail.trim().slice(0, 1000)
+            : "",
         estimatedCostUsd: Number(req.body?.estimatedCostUsd ?? 0.2),
         remainingBudgetUsd: Number(req.body?.remainingBudgetUsd ?? 10),
         totalBudgetCapUsd: Number(req.body?.totalBudgetCapUsd ?? 15),
@@ -1487,23 +1708,37 @@ app.post("/api/brain/fast-check", async (req, res) => {
       return;
     }
 
-    const instruction = String(req.body?.instruction || "").trim();
-    if (!instruction) {
-      res.status(400).json({ error: "instruction is required." });
+    const instrCheck = validateStructuredStringField(req.body?.instruction, {
+      fieldName: "instruction",
+      maxLength: 4000,
+      required: true,
+    });
+    if (!instrCheck.ok) {
+      res.status(instrCheck.status).json({ error: instrCheck.error });
       return;
     }
-    const budgetCapUsd = Number(req.body?.budgetCapUsd ?? 15);
+    const budgetCapUsd = parseStrictBudgetCapUsd(req.body?.budgetCapUsd, 15);
+    if (budgetCapUsd === null) {
+      res.status(400).json({
+        error: `Budget cap must be a finite number between $${MIN_BUDGET_CAP_USD} and $${MAX_BUDGET_CAP_USD}.`,
+      });
+      return;
+    }
     const projectContext = await resolveProjectContext(
-      instruction,
+      instrCheck.value!,
       req.body?.projectContext
     );
     const result = await runFastIntakeCheck(
-      instruction,
+      instrCheck.value!,
       budgetCapUsd,
       projectContext
     );
     res.json({ ...result, projectContext });
   } catch (err) {
+    if (err instanceof ProjectValidationError) {
+      res.status(err.statusCode).json({ error: err.message });
+      return;
+    }
     res.status(500).json({
       error:
         err instanceof Error ? err.message : "Fast Flash-Lite check failed",
@@ -1512,20 +1747,34 @@ app.post("/api/brain/fast-check", async (req, res) => {
 });
 
 app.post("/api/brain/plan", async (req, res) => {
-  const instruction = String(req.body?.instruction ?? "").trim();
-  const budgetCapUsd = Number(req.body?.budgetCapUsd ?? 15);
-  if (!instruction) {
-    res.status(400).json({ error: "instruction is required." });
+  const instrCheck = validateStructuredStringField(req.body?.instruction, {
+    fieldName: "instruction",
+    maxLength: 4000,
+    required: true,
+  });
+  if (!instrCheck.ok) {
+    res.status(instrCheck.status).json({ error: instrCheck.error });
+    return;
+  }
+  const budgetCapUsd = parseStrictBudgetCapUsd(req.body?.budgetCapUsd, 15);
+  if (budgetCapUsd === null) {
+    res.status(400).json({
+      error: `Budget cap must be a finite number between $${MIN_BUDGET_CAP_USD} and $${MAX_BUDGET_CAP_USD}.`,
+    });
     return;
   }
   try {
     const result = await generatePmBrainPlan({
-      instruction,
+      instruction: instrCheck.value!,
       budgetCapUsd,
       projectContext: req.body?.projectContext,
     });
     res.json(result);
   } catch (err) {
+    if (err instanceof ProjectValidationError) {
+      res.status(err.statusCode).json({ error: err.message });
+      return;
+    }
     res.status(500).json({
       error:
         err instanceof Error
@@ -1551,11 +1800,36 @@ app.get("/api/workers/status", async (req, res) => {
 });
 
 app.post("/api/workers/run-step", async (req, res) => {
-  const taskId = String(req.body?.taskId || tasks[0]?.id || "task_manual");
+  const stepTitleCheck = validateStructuredStringField(req.body?.stepTitle, {
+    fieldName: "stepTitle",
+    maxLength: 200,
+    required: true,
+  });
+  if (!stepTitleCheck.ok) {
+    res.status(stepTitleCheck.status).json({ error: stepTitleCheck.error });
+    return;
+  }
+  const rawTaskId =
+    req.body?.taskId === undefined
+      ? tasks[0]?.id || "task_manual"
+      : req.body.taskId;
+  if (
+    typeof rawTaskId !== "string" ||
+    !SAFE_ID_SEGMENT_RE.test(rawTaskId.trim()) ||
+    rawTaskId.includes("..")
+  ) {
+    res.status(400).json({ error: "Invalid taskId format." });
+    return;
+  }
+  const taskId = rawTaskId.trim();
   const task = tasks.find((t) => t.id === taskId);
-  const stepTitle = String(req.body?.stepTitle || "").trim();
-  if (!stepTitle) {
-    res.status(400).json({ error: "stepTitle is required." });
+  const stepTitle = stepTitleCheck.value!;
+  const rawRole = req.body?.executiveRole === undefined ? "CTO" : req.body.executiveRole;
+  if (
+    typeof rawRole !== "string" ||
+    !["CEO", "CTO", "CFO", "CMO"].includes(rawRole)
+  ) {
+    res.status(400).json({ error: "executiveRole must be CEO, CTO, CFO, or CMO." });
     return;
   }
 
@@ -1563,19 +1837,33 @@ app.post("/api/workers/run-step", async (req, res) => {
     const run = await executeWorkerStepOnSprite({
       taskId,
       taskTitle: task?.title || stepTitle,
-      instruction: String(
-        req.body?.instruction || task?.instruction || stepTitle
-      ),
-      stepId: String(req.body?.stepId || `step_${Date.now().toString().slice(-4)}`),
+      instruction:
+        typeof req.body?.instruction === "string"
+          ? req.body.instruction.trim().slice(0, 4000)
+          : task?.instruction || stepTitle,
+      stepId:
+        typeof req.body?.stepId === "string" && SAFE_ID_SEGMENT_RE.test(req.body.stepId.trim())
+          ? req.body.stepId.trim()
+          : `step_${Date.now().toString().slice(-4)}`,
       stepTitle,
-      stepDetail: String(req.body?.stepDetail || stepTitle),
-      executiveRole: (req.body?.executiveRole || "CTO") as ExecutiveRole,
-      workerLabel: String(req.body?.workerLabel || "OpenCode"),
-      workerId: String(req.body?.workerId || `w_manual_${Date.now().toString().slice(-3)}`),
+      stepDetail:
+        typeof req.body?.stepDetail === "string"
+          ? req.body.stepDetail.trim().slice(0, 1000)
+          : stepTitle,
+      executiveRole: rawRole as ExecutiveRole,
+      workerLabel:
+        typeof req.body?.workerLabel === "string"
+          ? req.body.workerLabel.trim().slice(0, 64)
+          : "OpenCode",
+      workerId:
+        typeof req.body?.workerId === "string" && SAFE_ID_SEGMENT_RE.test(req.body.workerId.trim())
+          ? req.body.workerId.trim()
+          : `w_manual_${Date.now().toString().slice(-3)}`,
       projectContext: req.body?.projectContext || task?.projectContext,
-      preferredEngine: req.body?.engine
-        ? normalizeWorkerEngine(String(req.body.engine))
-        : undefined,
+      preferredEngine:
+        typeof req.body?.engine === "string"
+          ? normalizeWorkerEngine(req.body.engine)
+          : undefined,
     });
     if (task) {
       task.workerRuns = [run, ...(task.workerRuns || [])];
@@ -1661,7 +1949,12 @@ app.post("/api/playbooks/sync", async (_req, res) => {
 });
 
 app.delete("/api/playbooks/:slug", async (req, res) => {
-  const deleted = await deletePlaybook(req.params.slug);
+  const slug = req.params.slug;
+  if (!SAFE_PLAYBOOK_SLUG_DELETE_RE.test(slug) || slug.includes("..")) {
+    res.status(400).json({ error: "Invalid playbook slug format." });
+    return;
+  }
+  const deleted = await deletePlaybook(slug);
   if (!deleted) {
     res.status(404).json({
       error: "Playbook not found or is a protected built-in playbook.",
@@ -1679,7 +1972,14 @@ app.post("/api/tasks/:id/command", async (req, res) => {
     return;
   }
 
-  const rawAction = String(req.body?.action || req.body?.text || "").trim();
+  const rawField = req.body?.action !== undefined ? req.body.action : req.body?.text;
+  if (typeof rawField !== "string") {
+    res.status(400).json({
+      error: "action must be a string (stop, pause, resume, undo, or approve).",
+    });
+    return;
+  }
+  const rawAction = rawField.trim();
   const action: InstantCommandAction | null =
     (["stop", "pause", "resume", "undo", "approve"].includes(
       rawAction.toLowerCase()
@@ -2724,7 +3024,11 @@ app.patch("/api/tasks/:id", async (req, res) => {
     changed = true;
   }
 
-  if (typeof req.body?.pinned === "boolean") {
+  if (req.body?.pinned !== undefined) {
+    if (typeof req.body.pinned !== "boolean") {
+      res.status(400).json({ error: "pinned must be a boolean." });
+      return;
+    }
     task.pinned = req.body.pinned;
     if (task.pinned) {
       task.archived = false;
@@ -2732,7 +3036,11 @@ app.patch("/api/tasks/:id", async (req, res) => {
     changed = true;
   }
 
-  if (typeof req.body?.archived === "boolean") {
+  if (req.body?.archived !== undefined) {
+    if (typeof req.body.archived !== "boolean") {
+      res.status(400).json({ error: "archived must be a boolean." });
+      return;
+    }
     task.archived = req.body.archived;
     if (task.archived) {
       task.pinned = false;
@@ -3511,9 +3819,24 @@ app.get("/api/telemetry/status", (_req, res) => {
 });
 
 app.post("/api/telemetry/track", async (req, res) => {
-  const event = String(req.body?.event || "").trim();
-  if (!event) {
-    res.status(400).json({ error: "event is required." });
+  if (typeof req.body?.event !== "string") {
+    res.status(400).json({ error: "event must be a non-empty string." });
+    return;
+  }
+  const event = req.body.event.trim();
+  if (!event || !SAFE_TELEMETRY_EVENT_RE.test(event)) {
+    res.status(400).json({
+      error: "event must be 1–80 alphanumeric/._:- characters.",
+    });
+    return;
+  }
+  if (
+    req.body?.properties !== undefined &&
+    (req.body.properties === null ||
+      typeof req.body.properties !== "object" ||
+      Array.isArray(req.body.properties))
+  ) {
+    res.status(400).json({ error: "properties must be a JSON object." });
     return;
   }
   const session = getAuthSessionFromRequest(req);
@@ -3521,10 +3844,7 @@ app.post("/api/telemetry/track", async (req, res) => {
   const record = await posthogTelemetry.track({
     event,
     distinctId,
-    properties:
-      req.body?.properties && typeof req.body.properties === "object"
-        ? req.body.properties
-        : {},
+    properties: req.body?.properties || {},
   });
   const summary = posthogTelemetry.getSummary();
   broadcast("telemetry:update", summary);
@@ -3678,7 +3998,11 @@ app.post("/api/fly/agents/install", async (req, res) => {
 
 liveCallWss.on("connection", (ws, req) => {
   const parsedUrl = new URL(req.url || "/ws/live-call", "http://localhost");
-  const initialTaskId = parsedUrl.searchParams.get("taskId");
+  const rawTaskId = parsedUrl.searchParams.get("taskId");
+  const initialTaskId =
+    rawTaskId && SAFE_ID_SEGMENT_RE.test(rawTaskId) && !rawTaskId.includes("..")
+      ? rawTaskId
+      : null;
   const session = getAuthSessionFromRequest(req as unknown as express.Request);
   const decidedBy = session.user
     ? `${session.user.firstName}${session.user.lastName ? " " + session.user.lastName : ""}`
@@ -3713,6 +4037,11 @@ liveCallWss.on("connection", (ws, req) => {
       broadcast("voice:update", getDeepgramVoiceStatus());
     },
   });
+});
+
+// Clean JSON 404 for unknown /api/* routes (never leak Express default HTML)
+app.use("/api", (_req, res) => {
+  res.status(404).json({ error: "API route not found." });
 });
 
 app.use(

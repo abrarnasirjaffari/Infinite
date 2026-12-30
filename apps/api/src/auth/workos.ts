@@ -1,4 +1,7 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { Request, Response } from "express";
 import { WorkOS } from "@workos-inc/node";
 import type {
@@ -8,6 +11,14 @@ import type {
   WorkOSRole,
   WorkOSUser,
 } from "@infinite/shared";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const WORKSPACE_ROOT = path.resolve(__dirname, "../../../..");
+const PERMISSIONS_STATE_PATH = path.join(
+  WORKSPACE_ROOT,
+  ".infinite",
+  "permissions.json"
+);
 
 const SESSION_COOKIE = "infinite_wos_session";
 const PKCE_TTL_MS = 10 * 60 * 1000;
@@ -89,6 +100,53 @@ const defaultPermissions: ScopedPermissionRule[] = [
 let permissionRules: ScopedPermissionRule[] = defaultPermissions.map((p) => ({
   ...p,
 }));
+let permissionsVersion = 1;
+
+function loadPersistedPermissions() {
+  try {
+    if (!fs.existsSync(PERMISSIONS_STATE_PATH)) return;
+    const raw = fs.readFileSync(PERMISSIONS_STATE_PATH, "utf8");
+    const parsed = JSON.parse(raw) as {
+      version?: number;
+      modes?: Record<string, PermissionMode>;
+    };
+    if (parsed?.modes && typeof parsed.modes === "object") {
+      for (const rule of permissionRules) {
+        const saved = parsed.modes[rule.id];
+        if (saved === "allowed" || saved === "ask_first" || saved === "off") {
+          rule.mode = saved;
+        }
+      }
+    }
+    if (typeof parsed?.version === "number" && Number.isFinite(parsed.version)) {
+      permissionsVersion = Math.max(1, Math.floor(parsed.version));
+    }
+  } catch {
+    // ignore corrupt permissions cache; fall back to safe defaults
+  }
+}
+
+function persistPermissionsAtomic() {
+  try {
+    const dir = path.dirname(PERMISSIONS_STATE_PATH);
+    fs.mkdirSync(dir, { recursive: true });
+    const modes: Record<string, PermissionMode> = {};
+    for (const rule of permissionRules) {
+      modes[rule.id] = rule.mode;
+    }
+    const tmp = `${PERMISSIONS_STATE_PATH}.tmp.${process.pid}.${Date.now()}`;
+    fs.writeFileSync(
+      tmp,
+      JSON.stringify({ version: permissionsVersion, modes }, null, 2),
+      "utf8"
+    );
+    fs.renameSync(tmp, PERMISSIONS_STATE_PATH);
+  } catch {
+    // non-fatal on read-only fs
+  }
+}
+
+loadPersistedPermissions();
 
 const devFallbackUser: WorkOSUser = {
   id: "user_local_owner",
@@ -200,14 +258,20 @@ export function getPermissions(): ScopedPermissionRule[] {
   return permissionRules.map((p) => ({ ...p }));
 }
 
+export function getPermissionsVersion(): number {
+  return permissionsVersion;
+}
+
 export function updatePermissionMode(
   id: string,
   mode: PermissionMode
-): ScopedPermissionRule | null {
+): { rule: ScopedPermissionRule; version: number } | null {
   const rule = permissionRules.find((p) => p.id === id);
   if (!rule) return null;
   rule.mode = mode;
-  return { ...rule };
+  permissionsVersion += 1;
+  persistPermissionsAtomic();
+  return { rule: { ...rule }, version: permissionsVersion };
 }
 
 export function roleAllows(

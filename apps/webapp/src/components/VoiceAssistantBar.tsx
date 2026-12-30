@@ -486,10 +486,10 @@ export function VoiceAssistantBar({
       <div
         role="dialog"
         aria-label="Live Call with Infinite"
-        className="fixed bottom-6 left-1/2 z-50 w-[min(660px,calc(100vw-32px))] -translate-x-1/2 rounded-[24px] border border-[var(--border-card)] bg-[var(--bg-card)] p-4 shadow-2xl"
+        className="fixed bottom-[70px] left-1/2 z-50 w-[min(660px,calc(100vw-24px))] -translate-x-1/2 rounded-[24px] border border-[var(--border-card)] bg-[var(--bg-card)] p-3.5 shadow-2xl sm:bottom-6 sm:w-[min(660px,calc(100vw-32px))] sm:p-4"
       >
         {/* Live Call Top Bar */}
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex min-w-0 items-center gap-3">
             <div
               className={`relative flex size-10 shrink-0 items-center justify-center rounded-full text-white transition-colors ${
@@ -711,7 +711,11 @@ export function VoiceAssistantBar({
       : [];
 
   return (
-    <div className="fixed bottom-6 left-1/2 z-50 w-[min(640px,calc(100vw-32px))] -translate-x-1/2 rounded-[24px] border border-[var(--border-card)] bg-[var(--bg-card)] p-4 shadow-2xl">
+    <div
+      role="dialog"
+      aria-label="Deepgram Voice Panel"
+      className="fixed bottom-[70px] left-1/2 z-50 w-[min(640px,calc(100vw-24px))] -translate-x-1/2 rounded-[24px] border border-[var(--border-card)] bg-[var(--bg-card)] p-3.5 shadow-2xl sm:bottom-6 sm:w-[min(640px,calc(100vw-32px))] sm:p-4"
+    >
       <div className="flex items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
           <button

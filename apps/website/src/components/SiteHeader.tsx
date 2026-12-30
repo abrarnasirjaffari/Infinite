@@ -23,13 +23,11 @@ export function SiteHeader({ active }: { active: ActiveNav }) {
       <div className="mx-auto flex max-w-[1440px] items-center justify-between px-6 py-4 lg:px-[80px]">
         <Link
           href="/"
-          className="group flex shrink-0 items-center gap-[10px] transition-transform duration-200 active:scale-[0.98]"
+          aria-label="Infinite Home"
+          className="group flex shrink-0 items-center transition-transform duration-200 active:scale-[0.97]"
         >
-          <span className="transition-transform duration-300 ease-out group-hover:rotate-12 group-hover:scale-105">
-            <LogoOrb size={28} />
-          </span>
-          <span className="text-[16px] font-semibold tracking-[-0.015em] text-[#1c1b18]">
-            Infinite
+          <span className="transition-transform duration-200 ease-out group-hover:scale-105">
+            <LogoOrb size={40} />
           </span>
         </Link>
 

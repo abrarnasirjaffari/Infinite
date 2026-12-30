@@ -115,7 +115,36 @@
   </head>
   <body>
     <main class="card">
-      <span class="badge">Tauri v2 · System Tray + Native OS Approval Alerts</span>
+      <div style="display:flex;align-items:center;gap:12px;margin-bottom:12px;">
+        <div style="width:44px;height:44px;border-radius:11px;background:linear-gradient(180deg,#FFFFFF 0%,#FAFBFD 68%,#EFF1F5 100%);box-shadow:0 0 0 0.75px rgba(15,23,42,0.09),0 4px 12px -1px rgba(15,23,42,0.14),0 1px 2.5px rgba(15,23,42,0.07),inset 0 1px 0 #FFFFFF;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;" aria-hidden="true">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="44" height="44" fill="none" shape-rendering="geometricPrecision">
+            <defs>
+              <linearGradient id="d-main" x1="32" y1="84" x2="226" y2="174" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#1AC6FF"/>
+                <stop offset="20%" stop-color="#05A2FF"/>
+                <stop offset="46%" stop-color="#007BFF"/>
+                <stop offset="72%" stop-color="#005BE6"/>
+                <stop offset="100%" stop-color="#003EC2"/>
+              </linearGradient>
+              <radialGradient id="d-lglow" cx="72" cy="90" r="58" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#5CE1FF" stop-opacity="0.72"/>
+                <stop offset="55%" stop-color="#0EB4FF" stop-opacity="0.22"/>
+                <stop offset="100%" stop-color="#0080FF" stop-opacity="0"/>
+              </radialGradient>
+              <linearGradient id="d-shadow" x1="103" y1="158" x2="153" y2="98" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#00195E" stop-opacity="0"/>
+                <stop offset="50%" stop-color="#001247" stop-opacity="0.54"/>
+                <stop offset="100%" stop-color="#00195E" stop-opacity="0"/>
+              </linearGradient>
+            </defs>
+            <path d="M 128 128 C 146 101, 159 85, 179 85 C 202 85, 217 103, 217 128 C 217 153, 202 171, 179 171 C 159 171, 146 155, 128 128 C 110 101, 97 85, 77 85 C 54 85, 39 103, 39 128 C 39 153, 54 171, 77 171 C 97 171, 110 155, 128 128 Z" stroke="url(#d-main)" stroke-width="29" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M 128 128 C 110 101, 97 85, 77 85 C 54 85, 39 103, 39 128 C 39 144, 46 157, 58 164" stroke="url(#d-lglow)" stroke-width="29" stroke-linecap="round"/>
+            <path d="M 103 158 C 112 149, 120 139, 128 128 C 136 117, 144 107, 153 98" stroke="url(#d-shadow)" stroke-width="29" stroke-linecap="butt"/>
+            <path d="M 77 85 C 97 85, 110 101, 128 128 C 146 155, 159 171, 179 171" stroke="url(#d-main)" stroke-width="29" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+        <span class="badge">Tauri v2 · System Tray + Native OS Approval Alerts</span>
+      </div>
       <h1>Infinite Desktop Shell</h1>
       <p>
         Thin native wrapper around the Infinite WebApp with menu-bar/system tray

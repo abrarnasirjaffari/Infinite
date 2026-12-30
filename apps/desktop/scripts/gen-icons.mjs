@@ -1,85 +1,58 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import zlib from "node:zlib";
 
-const dir = path.join(process.cwd(), "apps", "desktop", "src-tauri", "icons");
-fs.mkdirSync(dir, { recursive: true });
+const CHROME_PATH =
+  "C:\\Users\\abrar\\AppData\\Local\\ms-playwright\\chromium-1223\\chrome-win64\\chrome.exe";
+const svgPath = path.join(
+  process.cwd(),
+  "apps",
+  "webapp",
+  "public",
+  "assets",
+  "infinite-logo.svg"
+);
+const outDir = path.join(process.cwd(), "apps", "desktop", "src-tauri", "icons");
+fs.mkdirSync(outDir, { recursive: true });
 
-function crc32(buf) {
-  let c = 0xffffffff;
-  for (let i = 0; i < buf.length; i++) {
-    c ^= buf[i];
-    for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
-  }
-  return (c ^ 0xffffffff) >>> 0;
-}
+const svg = fs.readFileSync(svgPath, "utf8");
 
-function chunk(type, data) {
-  const len = Buffer.alloc(4);
-  len.writeUInt32BE(data.length, 0);
-  const t = Buffer.from(type, "ascii");
-  const crc = Buffer.alloc(4);
-  crc.writeUInt32BE(crc32(Buffer.concat([t, data])), 0);
-  return Buffer.concat([len, t, data, crc]);
-}
-
-function makeOrbPng(size) {
-  const raw = Buffer.alloc((size * 4 + 1) * size);
-  const cx = (size - 1) / 2;
-  const cy = (size - 1) / 2;
-  const r = size * 0.44;
-
-  for (let y = 0; y < size; y++) {
-    const row = y * (size * 4 + 1);
-    raw[row] = 0;
-    for (let x = 0; x < size; x++) {
-      const dx = x - cx;
-      const dy = y - cy;
-      const dist = Math.hypot(dx, dy);
-      const off = row + 1 + x * 4;
-      if (dist <= r) {
-        const edge = Math.min(1, Math.max(0, (r - dist) * 1.4));
-        const nx = (x - cx) / r;
-        const ny = (y - cy) / r;
-        const glow = Math.max(0, 1 - Math.hypot(nx + 0.3, ny + 0.35) * 0.9);
-        const R = Math.min(255, Math.round(12 + glow * 105 + (nx > 0 ? nx * 45 : 0)));
-        const G = Math.min(255, Math.round(92 + glow * 135));
-        const B = Math.min(255, Math.round(218 + glow * 37));
-        raw[off] = R;
-        raw[off + 1] = G;
-        raw[off + 2] = B;
-        raw[off + 3] = Math.round(edge * 255);
-      }
-    }
-  }
-
-  const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(size, 0);
-  ihdr.writeUInt32BE(size, 4);
-  ihdr[8] = 8;
-  ihdr[9] = 6;
-  ihdr[10] = 0;
-  ihdr[11] = 0;
-  ihdr[12] = 0;
-
-  return Buffer.concat([
-    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
-    chunk("IHDR", ihdr),
-    chunk("IDAT", zlib.deflateSync(raw)),
-    chunk("IEND", Buffer.alloc(0)),
+function renderPng(size, outFile) {
+  const htmlFile = path.join(
+    "C:\\Users\\abrar\\AppData\\Local\\Temp\\opencode",
+    `icon-${size}.html`
+  );
+  fs.writeFileSync(
+    htmlFile,
+    `<!doctype html><html><body style="margin:0;padding:0;width:${size}px;height:${size}px;overflow:hidden;background:transparent;">${svg.replace("<svg ", `<svg width="${size}" height="${size}" `)}</body></html>`
+  );
+  const res = spawnSync(CHROME_PATH, [
+    "--headless=new",
+    "--disable-gpu",
+    "--no-sandbox",
+    "--default-background-color=00000000",
+    `--window-size=${size},${size}`,
+    `--screenshot=${outFile}`,
+    `file:///${htmlFile.replace(/\\/g, "/")}`,
   ]);
+  if (res.status !== 0) {
+    throw new Error(`Chromium icon render failed for ${size}px`);
+  }
+  fs.rmSync(htmlFile, { force: true });
 }
 
-const p32 = makeOrbPng(32);
-const p128 = makeOrbPng(128);
-const p256 = makeOrbPng(256);
+const f32 = path.join(outDir, "32x32.png");
+const f128 = path.join(outDir, "128x128.png");
+const f256 = path.join(outDir, "icon.png");
+const f256x2 = path.join(outDir, "128x128@2x.png");
 
-fs.writeFileSync(path.join(dir, "32x32.png"), p32);
-fs.writeFileSync(path.join(dir, "128x128.png"), p128);
-fs.writeFileSync(path.join(dir, "128x128@2x.png"), p256);
-fs.writeFileSync(path.join(dir, "icon.png"), p256);
+renderPng(32, f32);
+renderPng(128, f128);
+renderPng(256, f256);
+fs.copyFileSync(f256, f256x2);
 
-// Valid Windows ICO wrapping PNG (256x256)
+// Valid Windows ICO wrapping the 256x256 PNG
+const p256 = fs.readFileSync(f256);
 const icoHeader = Buffer.alloc(6);
 icoHeader.writeUInt16LE(0, 0);
 icoHeader.writeUInt16LE(1, 2);
@@ -93,6 +66,9 @@ entry.writeUInt16LE(1, 4);
 entry.writeUInt16LE(32, 6);
 entry.writeUInt32LE(p256.length, 8);
 entry.writeUInt32LE(22, 12);
-fs.writeFileSync(path.join(dir, "icon.ico"), Buffer.concat([icoHeader, entry, p256]));
+fs.writeFileSync(
+  path.join(outDir, "icon.ico"),
+  Buffer.concat([icoHeader, entry, p256])
+);
 
-console.log("Generated Tauri v2 icons:", fs.readdirSync(dir));
+console.log("Generated exact SVG-based Tauri v2 icons:", fs.readdirSync(outDir));

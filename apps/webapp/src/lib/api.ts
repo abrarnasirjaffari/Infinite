@@ -125,16 +125,22 @@ export async function logoutWorkOSSession(): Promise<void> {
 export async function updateScopedPermission(
   permissionId: string,
   mode: PermissionMode
-): Promise<ScopedPermissionRule[]> {
-  const res = await fetch(`${API_URL}/api/auth/permissions/${permissionId}`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    credentials: "include",
-    body: JSON.stringify({ mode }),
-  });
+): Promise<{ permissions: ScopedPermissionRule[]; version: number }> {
+  const res = await fetch(
+    `${API_URL}/api/auth/permissions/${encodeURIComponent(permissionId)}`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      credentials: "include",
+      body: JSON.stringify({ mode }),
+    }
+  );
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || "Failed to update permission");
-  return data.permissions;
+  return {
+    permissions: data.permissions,
+    version: typeof data.version === "number" ? data.version : 0,
+  };
 }
 
 export async function fetchAgentIdentity(): Promise<DedicatedAgentIdentity> {

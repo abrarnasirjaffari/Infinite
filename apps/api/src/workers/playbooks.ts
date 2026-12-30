@@ -1,3 +1,4 @@
+import path from "node:path";
 import type {
   ProjectMode,
   TeachPlaybook,
@@ -7,15 +8,71 @@ import { spriteRuntime } from "../sprites/service.js";
 
 const SPRITE_SKILLS_ROOT = "/home/sprite/workspace/.infinite/skills";
 
-function slugify(raw: string): string {
-  return (
-    raw
-      .toLowerCase()
-      .trim()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-+|-+$/g, "")
-      .slice(0, 48) || `playbook-${Date.now().toString().slice(-4)}`
-  );
+export const MAX_PLAYBOOK_NAME_CHARS = 80;
+export const MAX_PLAYBOOK_DESCRIPTION_CHARS = 240;
+export const MAX_PLAYBOOK_MARKDOWN_BYTES = 16 * 1024; // 16 KB safe Sprite sync cap
+export const MAX_PLAYBOOK_TRIGGERS = 10;
+export const SAFE_PLAYBOOK_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$/;
+
+// Invisible zero-width, BiDi spoofing, and C0/C1 control characters
+const INVISIBLE_PLAYBOOK_CHARS_RE =
+  /[\u200B-\u200F\u061C\u202A-\u202E\u2060-\u206F\uFEFF\u00AD\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g;
+
+// Explicit path traversal, absolute path, home-dir, null-byte, or shell metacharacter rejection
+const DANGEROUS_PLAYBOOK_NAME_RE =
+  /(?:\.\.|[/\\~\0`$;|<>]|^\.)/;
+
+export class PlaybookValidationError extends Error {
+  statusCode: number;
+  constructor(message: string, statusCode = 400) {
+    super(message);
+    this.name = "PlaybookValidationError";
+    this.statusCode = statusCode;
+  }
+}
+
+function stripInvisible(raw: string): string {
+  return raw.replace(INVISIBLE_PLAYBOOK_CHARS_RE, "");
+}
+
+export function validateAndSanitizePlaybookSlug(rawNameOrSlug: string): string {
+  const cleaned = stripInvisible(rawNameOrSlug).trim();
+  if (!cleaned) {
+    throw new PlaybookValidationError(
+      "Playbook name cannot be empty or whitespace-only.",
+      400
+    );
+  }
+  if (DANGEROUS_PLAYBOOK_NAME_RE.test(cleaned)) {
+    throw new PlaybookValidationError(
+      "Playbook name or slug cannot contain path traversal or shell characters (../, /, \\, ~, $, ;, |, <, >).",
+      400
+    );
+  }
+  const slug = cleaned
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48)
+    .replace(/-+$/g, "");
+
+  if (!slug || !SAFE_PLAYBOOK_SLUG_RE.test(slug)) {
+    throw new PlaybookValidationError(
+      "Playbook name must contain alphanumeric characters (2–48 slug characters).",
+      400
+    );
+  }
+
+  // Defense-in-depth POSIX containment check inside SPRITE_SKILLS_ROOT
+  const resolved = path.posix.resolve(SPRITE_SKILLS_ROOT, slug, "SKILL.md");
+  if (!resolved.startsWith(`${SPRITE_SKILLS_ROOT}/`) || resolved.includes("..")) {
+    throw new PlaybookValidationError(
+      "Resolved SKILL.md path escapes the Sprite skills directory.",
+      400
+    );
+  }
+
+  return slug;
 }
 
 const playbooks = new Map<string, TeachPlaybook>([
@@ -131,8 +188,21 @@ export async function syncPlaybookToSprite(
   playbook: TeachPlaybook
 ): Promise<boolean> {
   if (!spriteRuntime.isLive) return false;
-  const dir = `${SPRITE_SKILLS_ROOT}/${playbook.slug}`;
-  const file = `${dir}/SKILL.md`;
+  if (!SAFE_PLAYBOOK_SLUG_RE.test(playbook.slug)) {
+    throw new PlaybookValidationError("Invalid playbook slug for Sprite sync.", 400);
+  }
+  const bodyBytes = Buffer.byteLength(playbook.markdown, "utf8");
+  if (bodyBytes > MAX_PLAYBOOK_MARKDOWN_BYTES) {
+    throw new PlaybookValidationError(
+      `Playbook SKILL.md body exceeds the ${MAX_PLAYBOOK_MARKDOWN_BYTES / 1024} KB limit (${bodyBytes.toLocaleString()} bytes).`,
+      413
+    );
+  }
+  const dir = path.posix.resolve(SPRITE_SKILLS_ROOT, playbook.slug);
+  const file = path.posix.resolve(dir, "SKILL.md");
+  if (!file.startsWith(`${SPRITE_SKILLS_ROOT}/`)) {
+    throw new PlaybookValidationError("Unsafe Sprite SKILL.md path.", 400);
+  }
   const b64 = Buffer.from(playbook.markdown, "utf8").toString("base64");
   const res = await spriteRuntime.execCommand(
     `mkdir -p '${dir}' && printf '%s' '${b64}' | base64 -d > '${file}' && test -s '${file}' && echo OK`
@@ -149,10 +219,15 @@ export async function syncAllPlaybooksToSprite(): Promise<{
     return { synced, spriteRoot: SPRITE_SKILLS_ROOT };
   }
 
-  // Batch all SKILL.md writes in a single fast Sprite exec call
+  // Batch all valid SKILL.md writes safely
   const commands: string[] = [`mkdir -p '${SPRITE_SKILLS_ROOT}'`];
   for (const pb of playbooks.values()) {
-    const dir = `${SPRITE_SKILLS_ROOT}/${pb.slug}`;
+    if (!SAFE_PLAYBOOK_SLUG_RE.test(pb.slug)) continue;
+    if (Buffer.byteLength(pb.markdown, "utf8") > MAX_PLAYBOOK_MARKDOWN_BYTES) {
+      continue;
+    }
+    const dir = path.posix.resolve(SPRITE_SKILLS_ROOT, pb.slug);
+    if (!dir.startsWith(`${SPRITE_SKILLS_ROOT}/`)) continue;
     const b64 = Buffer.from(pb.markdown, "utf8").toString("base64");
     commands.push(
       `mkdir -p '${dir}' && printf '%s' '${b64}' | base64 -d > '${dir}/SKILL.md'`
@@ -172,21 +247,97 @@ export async function savePlaybook(input: {
   preferredEngine?: WorkerCliEngine;
   markdown: string;
 }): Promise<{ playbook: TeachPlaybook; syncedToSprite: boolean }> {
-  const slug = slugify(input.slug || input.name);
+  if (typeof input.name !== "string") {
+    throw new PlaybookValidationError("Playbook name must be a string.", 400);
+  }
+  if (typeof input.markdown !== "string") {
+    throw new PlaybookValidationError("Playbook SKILL.md body must be a string.", 400);
+  }
+
+  const cleanName = stripInvisible(input.name).trim();
+  if (!cleanName || cleanName.length < 2) {
+    throw new PlaybookValidationError(
+      "Playbook name is required (at least 2 visible characters).",
+      400
+    );
+  }
+  if (cleanName.length > MAX_PLAYBOOK_NAME_CHARS) {
+    throw new PlaybookValidationError(
+      `Playbook name cannot exceed ${MAX_PLAYBOOK_NAME_CHARS} characters.`,
+      400
+    );
+  }
+  // Reject traversal/shell patterns in BOTH name and optional explicit slug
+  if (DANGEROUS_PLAYBOOK_NAME_RE.test(cleanName)) {
+    throw new PlaybookValidationError(
+      "Playbook name cannot contain path traversal or shell characters (../, /, \\, ~, $, ;, |, <, >).",
+      400
+    );
+  }
+
+  const rawSlugSource =
+    input.slug !== undefined && input.slug !== "" ? String(input.slug) : cleanName;
+  const slug = validateAndSanitizePlaybookSlug(rawSlugSource);
+
+  const existingBySlug = playbooks.get(slug);
+  const existingByName = Array.from(playbooks.values()).find(
+    (p) => p.name.trim().toLowerCase() === cleanName.toLowerCase()
+  );
+  const existing = existingBySlug ?? existingByName;
+  if (existing) {
+    if (existing.builtIn) {
+      throw new PlaybookValidationError(
+        `Cannot overwrite protected built-in playbook "${existing.slug}". Choose a different name.`,
+        409
+      );
+    }
+    throw new PlaybookValidationError(
+      `A playbook named "${existing.name}" (slug "${existing.slug}") already exists. Delete it first or choose a unique name.`,
+      409
+    );
+  }
+
+  const cleanMarkdown = stripInvisible(input.markdown).trim();
+  if (!cleanMarkdown) {
+    throw new PlaybookValidationError(
+      "Playbook SKILL.md body cannot be empty or whitespace-only.",
+      400
+    );
+  }
+  const markdownBytes = Buffer.byteLength(cleanMarkdown + "\n", "utf8");
+  if (markdownBytes > MAX_PLAYBOOK_MARKDOWN_BYTES) {
+    throw new PlaybookValidationError(
+      `Playbook SKILL.md body exceeds the ${MAX_PLAYBOOK_MARKDOWN_BYTES / 1024} KB limit (${markdownBytes.toLocaleString()} bytes).`,
+      413
+    );
+  }
+
+  const cleanDescription = (
+    typeof input.description === "string"
+      ? stripInvisible(input.description).trim()
+      : cleanName
+  ).slice(0, MAX_PLAYBOOK_DESCRIPTION_CHARS) || cleanName;
+
   const triggers =
     input.triggers && input.triggers.length > 0
-      ? input.triggers.map((t) => t.trim().toLowerCase()).filter(Boolean)
+      ? Array.from(
+          new Set(
+            input.triggers
+              .map((t) => stripInvisible(String(t)).trim().toLowerCase())
+              .filter((t) => t.length > 0 && t.length <= 40)
+          )
+        ).slice(0, MAX_PLAYBOOK_TRIGGERS)
       : slug.split("-").filter((w) => w.length > 2);
 
   const playbook: TeachPlaybook = {
     slug,
-    name: input.name.trim(),
-    description: input.description.trim(),
+    name: cleanName,
+    description: cleanDescription,
     triggers,
     preferredEngine: input.preferredEngine,
-    markdown: input.markdown.trim() + "\n",
+    markdown: cleanMarkdown + "\n",
     spritePath: `${SPRITE_SKILLS_ROOT}/${slug}/SKILL.md`,
-    builtIn: playbooks.get(slug)?.builtIn ?? false,
+    builtIn: false,
     updatedAt: new Date().toISOString(),
   };
 
@@ -198,13 +349,17 @@ export async function savePlaybook(input: {
 }
 
 export async function deletePlaybook(slug: string): Promise<boolean> {
+  if (!SAFE_PLAYBOOK_SLUG_RE.test(slug)) return false;
   const existing = playbooks.get(slug);
   if (!existing || existing.builtIn) return false;
   playbooks.delete(slug);
   if (spriteRuntime.isLive) {
-    await spriteRuntime
-      .execCommand(`rm -rf '${SPRITE_SKILLS_ROOT}/${slugify(slug)}'`)
-      .catch(() => undefined);
+    const dir = path.posix.resolve(SPRITE_SKILLS_ROOT, slug);
+    if (dir.startsWith(`${SPRITE_SKILLS_ROOT}/`)) {
+      await spriteRuntime
+        .execCommand(`rm -rf '${dir}'`)
+        .catch(() => undefined);
+    }
   }
   return true;
 }

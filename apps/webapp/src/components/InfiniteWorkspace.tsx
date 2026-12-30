@@ -26,6 +26,7 @@ import type {
   PostHogTelemetrySummary,
   ProjectContext,
   RiskyActionType,
+  ScopedPermissionRule,
   SpeedClockSummary,
   SpriteCheckpointTestResult,
   SpriteStatusInfo,
@@ -155,8 +156,12 @@ export function InfiniteWorkspace() {
   const [desktopRuntime, setDesktopRuntime] =
     useState<DesktopRuntimeInfo | null>(null);
   const lastEscPressRef = useRef<number>(0);
+  const lastEscStopFiredRef = useRef<number>(0);
   const lastAlertedApprovalIdRef = useRef<string | null>(null);
   const lastBudgetAlertPctRef = useRef<number>(0);
+  const permDesiredRef = useRef<Map<string, PermissionMode>>(new Map());
+  const permInFlightRef = useRef<Set<string>>(new Set());
+  const permVersionRef = useRef<number>(0);
   const [authSession, setAuthSession] = useState<WorkOSAuthSession | null>(
     null
   );
@@ -209,8 +214,59 @@ export function InfiniteWorkspace() {
     setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 4000);
   }
 
+  function applyTheme(next: "light" | "dark") {
+    setTheme(next);
+    document.documentElement.setAttribute("data-theme", next);
+    document.documentElement.style.colorScheme = next;
+    try {
+      window.localStorage.setItem("infinite:theme", next);
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  function handleToggleTheme() {
+    setTheme((prev) => {
+      const next = prev === "light" ? "dark" : "light";
+      document.documentElement.setAttribute("data-theme", next);
+      document.documentElement.style.colorScheme = next;
+      try {
+        window.localStorage.setItem("infinite:theme", next);
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }
+
+  // Restore persisted theme from localStorage on mount & sync across tabs
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem("infinite:theme");
+      if (saved === "dark" || saved === "light") {
+        setTheme(saved);
+        document.documentElement.setAttribute("data-theme", saved);
+        document.documentElement.style.colorScheme = saved;
+      } else {
+        document.documentElement.setAttribute("data-theme", "light");
+        document.documentElement.style.colorScheme = "light";
+      }
+    } catch {
+      document.documentElement.setAttribute("data-theme", "light");
+    }
+
+    function onStorage(ev: StorageEvent) {
+      if (ev.key === "infinite:theme" && (ev.newValue === "dark" || ev.newValue === "light")) {
+        applyTheme(ev.newValue);
+      }
+    }
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
+
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
+    document.documentElement.style.colorScheme = theme;
   }, [theme]);
 
   // Restore last active screen across F5 refresh (without SSR hydration mismatch)
@@ -487,9 +543,44 @@ export function InfiniteWorkspace() {
                 cur && cur.messageId === done?.messageId ? null : cur
               );
             } else if (msg.event === "auth:permissions") {
-              setAuthSession((prev) =>
-                prev ? { ...prev, permissions: msg.payload } : prev
-              );
+              const incomingList: ScopedPermissionRule[] | null = Array.isArray(
+                msg.payload
+              )
+                ? msg.payload
+                : Array.isArray(msg.payload?.permissions)
+                  ? msg.payload.permissions
+                  : null;
+              const incomingVersion: number =
+                typeof msg.payload?.version === "number"
+                  ? msg.payload.version
+                  : 0;
+              if (incomingList) {
+                if (
+                  incomingVersion > 0 &&
+                  incomingVersion < permVersionRef.current
+                ) {
+                  return;
+                }
+                if (incomingVersion > permVersionRef.current) {
+                  permVersionRef.current = incomingVersion;
+                }
+                // Preserve any permission IDs that still have a local queued/in-flight flip
+                setAuthSession((prev) => {
+                  if (!prev) return prev;
+                  const merged = incomingList.map((rule) => {
+                    const queuedMode = permDesiredRef.current.get(rule.id);
+                    if (queuedMode) return { ...rule, mode: queuedMode };
+                    if (permInFlightRef.current.has(rule.id)) {
+                      const localRule = prev.permissions.find(
+                        (p) => p.id === rule.id
+                      );
+                      return localRule ? { ...rule, mode: localRule.mode } : rule;
+                    }
+                    return rule;
+                  });
+                  return { ...prev, permissions: merged };
+                });
+              }
             } else if (msg.event === "agent:identity") {
               setAgentIdentity(msg.payload);
             } else if (msg.event === "playbooks:update") {
@@ -913,14 +1004,76 @@ export function InfiniteWorkspace() {
     permissionId: string,
     mode: PermissionMode
   ) {
+    if (!apiConnected) {
+      showToast("Control Plane API is offline — cannot update permissions.");
+      return;
+    }
+
+    // Record latest desired mode and apply optimistic UI immediately
+    permDesiredRef.current.set(permissionId, mode);
+    setAuthSession((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        permissions: prev.permissions.map((p) =>
+          p.id === permissionId ? { ...p, mode } : p
+        ),
+      };
+    });
+
+    // Coalesce rapid flips per permissionId: if a flush is already running, it will send the latest mode next
+    if (permInFlightRef.current.has(permissionId)) {
+      return;
+    }
+    permInFlightRef.current.add(permissionId);
+
     try {
-      const permissions = await updateScopedPermission(permissionId, mode);
-      setAuthSession((prev) => (prev ? { ...prev, permissions } : prev));
-      showToast(`Permission updated to "${mode.replace("_", " ")}".`);
+      while (permDesiredRef.current.has(permissionId)) {
+        const targetMode = permDesiredRef.current.get(permissionId)!;
+        permDesiredRef.current.delete(permissionId);
+
+        const { permissions, version } = await updateScopedPermission(
+          permissionId,
+          targetMode
+        );
+        if (version >= permVersionRef.current) {
+          permVersionRef.current = version;
+        }
+        // Only apply authoritative server snapshot while preserving any still-queued local intents
+        setAuthSession((prev) => {
+          const merged = permissions.map((rule) => {
+            const queued = permDesiredRef.current.get(rule.id);
+            if (queued) return { ...rule, mode: queued };
+            if (rule.id !== permissionId && permInFlightRef.current.has(rule.id)) {
+              const localRule = prev?.permissions.find((p) => p.id === rule.id);
+              return localRule ? { ...rule, mode: localRule.mode } : rule;
+            }
+            return rule;
+          });
+          if (prev) return { ...prev, permissions: merged };
+          return {
+            authenticated: false,
+            workosConfigured: false,
+            mode: "local_dev",
+            user: null,
+            permissions: merged,
+            redirectUri: "",
+          };
+        });
+        if (!permDesiredRef.current.has(permissionId)) {
+          showToast(`Permission updated to "${targetMode.replace("_", " ")}".`);
+        }
+      }
     } catch (err) {
+      permDesiredRef.current.delete(permissionId);
+      // Re-sync with authoritative WorkOS RBAC backend on failure
+      const refreshed = await fetchAuthSession().catch(() => null);
+      if (refreshed) setAuthSession(refreshed);
       showToast(
         err instanceof Error ? err.message : "Failed to update permission."
       );
+    } finally {
+      permInFlightRef.current.delete(permissionId);
     }
   }
 
@@ -1025,7 +1178,17 @@ export function InfiniteWorkspace() {
     action: InstantCommandAction,
     source = "web"
   ) {
-    if (!selectedTask) {
+    const targetTask =
+      selectedTask ??
+      (action === "stop"
+        ? tasks.find(
+            (t) =>
+              t.status !== "stopped" &&
+              t.status !== "completed"
+          ) ?? tasks[0] ?? null
+        : null);
+
+    if (!targetTask) {
       showToast("No active task to control.");
       return;
     }
@@ -1039,7 +1202,7 @@ export function InfiniteWorkspace() {
     }
     try {
       const { result, task } = await sendInstantCommand(
-        selectedTask.id,
+        targetTask.id,
         action,
         source
       );
@@ -1062,8 +1225,10 @@ export function InfiniteWorkspace() {
     markdown: string;
   }) {
     if (!apiConnected) {
-      showToast("Start Control Plane API (pnpm dev:api) to sync SKILL.md to Sprite.");
-      return;
+      const msg =
+        "Start Control Plane API (pnpm dev:api) to sync SKILL.md to Sprite.";
+      showToast(msg);
+      throw new Error(msg);
     }
     try {
       const saved = await saveTeachPlaybook(input);
@@ -1076,9 +1241,10 @@ export function InfiniteWorkspace() {
           : `Saved "${saved.playbook.name}" playbook.`
       );
     } catch (err) {
-      showToast(
-        err instanceof Error ? err.message : "Failed to save SKILL.md playbook."
-      );
+      const msg =
+        err instanceof Error ? err.message : "Failed to save SKILL.md playbook.";
+      showToast(msg);
+      throw new Error(msg);
     }
   }
 
@@ -1233,21 +1399,90 @@ export function InfiniteWorkspace() {
     }
   }
 
-  // Freefall-style Double-Esc (Esc Esc) instant zero-AI emergency stop
+  // Keep latest overlay & stop handler refs so the stable Escape listener never drops rapid presses
+  const escapeStateRef = useRef({
+    previewOpen,
+    avatarDrawerOpen,
+    voiceListening,
+    triggerEmergencyStop: () => {
+      void handleInstantCommand("stop", "esc-esc");
+    },
+  });
+  escapeStateRef.current = {
+    previewOpen,
+    avatarDrawerOpen,
+    voiceListening,
+    triggerEmergencyStop: () => {
+      void handleInstantCommand("stop", "esc-esc");
+    },
+  };
+
+  // Single-Esc closes topmost drawer/modal/input; rapid Double-Esc (Esc Esc) triggers $0 Emergency Stop
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (e.key !== "Escape") return;
+      // Ignore held-down Escape key repeat so holding Esc never triggers Emergency Stop
+      if (e.repeat) return;
+
+      // If a child drawer/menu/inline editor already handled this single Esc, do NOT arm Emergency Stop
+      if (e.defaultPrevented) {
+        lastEscPressRef.current = 0;
+        return;
+      }
+
+      const cur = escapeStateRef.current;
+
+      // 1. Single Esc closes topmost workspace modal/drawer without arming Emergency Stop
+      if (cur.previewOpen) {
+        e.preventDefault();
+        setPreviewOpen(false);
+        lastEscPressRef.current = 0;
+        return;
+      }
+      if (cur.avatarDrawerOpen) {
+        e.preventDefault();
+        setAvatarDrawerOpen(false);
+        lastEscPressRef.current = 0;
+        return;
+      }
+      if (cur.voiceListening) {
+        e.preventDefault();
+        setVoiceListening(false);
+        lastEscPressRef.current = 0;
+        return;
+      }
+
       const now = Date.now();
+      const active = document.activeElement as HTMLElement | null;
+      const inEditable = Boolean(
+        active &&
+          (active.tagName === "INPUT" ||
+            active.tagName === "TEXTAREA" ||
+            active.tagName === "SELECT" ||
+            active.isContentEditable)
+      );
+
+      // 2. Single Esc inside an input blurs/exits it cleanly (and arms 450ms window so rapid Esc Esc still stops)
+      if (inEditable) {
+        active?.blur();
+        lastEscPressRef.current = now;
+        return;
+      }
+
+      // 3. Rapid Double-Esc (within 450ms) triggers instant $0 Emergency Stop reliably
       if (now - lastEscPressRef.current < 450) {
         lastEscPressRef.current = 0;
-        void handleInstantCommand("stop", "esc-esc");
+        if (now - lastEscStopFiredRef.current < 600) return;
+        lastEscStopFiredRef.current = now;
+        e.preventDefault();
+        cur.triggerEmergencyStop();
       } else {
         lastEscPressRef.current = now;
       }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  });
+  }, []);
 
   async function handleHardStop() {
     if (!selectedTask) return;
@@ -1395,7 +1630,7 @@ export function InfiniteWorkspace() {
   }
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-[var(--bg-app)] text-[var(--ink-primary)]">
+    <div className="flex h-[100dvh] w-full flex-col-reverse overflow-hidden bg-[var(--bg-app)] text-[var(--ink-primary)] sm:flex-row">
       <MuseDock
         activeScreen={activeScreen}
         onSelectScreen={setActiveScreen}
@@ -1404,9 +1639,7 @@ export function InfiniteWorkspace() {
         budgetHardStopped={selectedBudgetHardStopped}
         desktopRuntime={desktopRuntime}
         theme={theme}
-        onToggleTheme={() =>
-          setTheme((prev) => (prev === "light" ? "dark" : "light"))
-        }
+        onToggleTheme={handleToggleTheme}
         onOpenAvatarDrawer={() => {
           setAvatarDrawerOpen(true);
           if (apiConnected) {
@@ -1557,9 +1790,7 @@ export function InfiniteWorkspace() {
             channelStatus={channelStatus}
             desktopRuntime={desktopRuntime}
             theme={theme}
-            onToggleTheme={() =>
-              setTheme((prev) => (prev === "light" ? "dark" : "light"))
-            }
+            onToggleTheme={handleToggleTheme}
             onUpdateProfile={(next) => {
               setProfile(next);
               showToast("Agent profile updated.");
@@ -1621,19 +1852,19 @@ export function InfiniteWorkspace() {
           role="dialog"
           aria-modal="true"
           aria-label={`${selectedTask.title} Live Preview`}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-3 backdrop-blur-xs sm:p-4"
           onClick={() => setPreviewOpen(false)}
         >
           <div
-            className="relative max-h-[90vh] w-full max-w-4xl overflow-y-auto rounded-[24px] border border-[var(--border-card)] bg-[#fcfcfc] p-6 text-[#111112] shadow-2xl"
+            className="relative max-h-[88dvh] w-full max-w-4xl overflow-y-auto rounded-[20px] border border-[var(--border-card)] bg-[var(--bg-card)] p-4 text-[var(--ink-primary)] shadow-2xl sm:rounded-[24px] sm:p-6"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="mb-4 flex items-center justify-between">
-              <div>
-                <h2 className="text-[17px] font-semibold">
+            <div className="mb-4 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h2 className="truncate text-[16px] font-semibold text-[var(--ink-primary)] sm:text-[17px]">
                   {selectedTask.title} — Live Sprite Preview
                 </h2>
-                <p className="text-[12.5px] text-[#65686d]">
+                <p className="truncate text-[12px] text-[var(--ink-secondary)] sm:text-[12.5px]">
                   {selectedTask.qualityReports?.[0]
                     ? `NOCA Quality Gate: ${selectedTask.qualityReports[0].status} (${selectedTask.qualityReports[0].finalScore}/100)`
                     : `${selectedTask.spriteName} · ${selectedTask.checkpoints.length} snapshots`}
@@ -1643,7 +1874,7 @@ export function InfiniteWorkspace() {
                 type="button"
                 onClick={() => setPreviewOpen(false)}
                 aria-label="Close preview"
-                className="flex size-9 cursor-pointer items-center justify-center rounded-full bg-[#f3f4f5] text-[#111112] hover:bg-[#e7e9ec]"
+                className="flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[var(--ink-primary)] hover:bg-[var(--bg-active-row)]"
               >
                 <X className="size-4" />
               </button>
@@ -1656,11 +1887,11 @@ export function InfiniteWorkspace() {
         </div>
       )}
 
-      {/* Subtle Toast Feedback (sits above composer, never overlaps input) */}
+      {/* Subtle Toast Feedback (sits above composer & mobile dock, never overlaps input) */}
       {toast && (
         <div
           role="status"
-          className="fixed bottom-[86px] right-5 z-50 max-w-[380px] truncate rounded-full border border-[var(--border-subtle)] bg-[var(--ink-primary)] px-4 py-2 text-[12.5px] font-medium text-[var(--bg-app)] shadow-lg"
+          className="fixed bottom-[72px] left-3 right-3 z-50 truncate rounded-full border border-[var(--border-subtle)] bg-[var(--ink-primary)] px-4 py-2 text-[12.5px] font-medium text-[var(--bg-app)] shadow-lg sm:bottom-[86px] sm:left-auto sm:right-5 sm:max-w-[380px]"
         >
           {toast}
         </div>

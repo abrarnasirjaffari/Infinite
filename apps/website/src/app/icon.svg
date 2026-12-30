@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="none" shape-rendering="geometricPrecision">
+  <defs>
+    <linearGradient id="tile-bg" x1="128" y1="0" x2="128" y2="256" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="68%" stop-color="#FAFBFD"/>
+      <stop offset="100%" stop-color="#EFF1F5"/>
+    </linearGradient>
+    <linearGradient id="im-main" x1="32" y1="84" x2="226" y2="174" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1AC6FF"/>
+      <stop offset="20%" stop-color="#05A2FF"/>
+      <stop offset="46%" stop-color="#007BFF"/>
+      <stop offset="72%" stop-color="#005BE6"/>
+      <stop offset="100%" stop-color="#003EC2"/>
+    </linearGradient>
+    <radialGradient id="im-left-glow" cx="72" cy="90" r="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5CE1FF" stop-opacity="0.72"/>
+      <stop offset="55%" stop-color="#0EB4FF" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#0080FF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="im-right-top" cx="176" cy="88" r="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#189BFF" stop-opacity="0.62"/>
+      <stop offset="60%" stop-color="#0068EA" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#0044C8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="im-right-deep" cx="216" cy="144" r="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#002DA0" stop-opacity="0.52"/>
+      <stop offset="65%" stop-color="#003BB8" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#004CD6" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="im-cross-shadow" x1="103" y1="158" x2="153" y2="98" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#00195E" stop-opacity="0"/>
+      <stop offset="28%" stop-color="#00195E" stop-opacity="0.26"/>
+      <stop offset="50%" stop-color="#001247" stop-opacity="0.54"/>
+      <stop offset="72%" stop-color="#00195E" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#00195E" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="im-over-sheen" x1="80" y1="86" x2="174" y2="170" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7EE8FF" stop-opacity="0"/>
+      <stop offset="35%" stop-color="#5CD6FF" stop-opacity="0.22"/>
+      <stop offset="65%" stop-color="#1EA8FF" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#005CE0" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <path d="M 128 0 C 198 0, 224 0, 240 16 C 256 32, 256 58, 256 128 C 256 198, 256 224, 240 240 C 224 256, 198 256, 128 256 C 58 256, 32 256, 16 240 C 0 224, 0 198, 0 128 C 0 58, 0 32, 16 16 C 32 0, 58 0, 128 0 Z" fill="url(#tile-bg)"/>
+  <path d="M 128 128 C 146 101, 159 85, 179 85 C 202 85, 217 103, 217 128 C 217 153, 202 171, 179 171 C 159 171, 146 155, 128 128 C 110 101, 97 85, 77 85 C 54 85, 39 103, 39 128 C 39 153, 54 171, 77 171 C 97 171, 110 155, 128 128 Z" stroke="url(#im-main)" stroke-width="29" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 103 158 C 112 149, 120 139, 128 128 C 136 117, 144 107, 153 98" stroke="url(#im-cross-shadow)" stroke-width="29" stroke-linecap="butt"/>
+  <path d="M 77 85 C 97 85, 110 101, 128 128 C 146 155, 159 171, 179 171" stroke="url(#im-main)" stroke-width="29" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M 128 128 C 110 101, 97 85, 77 85 C 54 85, 39 103, 39 128 C 39 144, 46 157, 58 164" stroke="url(#im-left-glow)" stroke-width="29" stroke-linecap="round"/>
+  <path d="M 142 108 C 154 92, 165 85, 179 85 C 202 85, 217 103, 217 128" stroke="url(#im-right-top)" stroke-width="29" stroke-linecap="round"/>
+  <path d="M 213 110 C 216 115, 217 121, 217 128 C 217 153, 202 171, 179 171 C 166 171, 156 165, 146 153" stroke="url(#im-right-deep)" stroke-width="29" stroke-linecap="round"/>
+  <path d="M 80 86 C 98 87, 111 102, 128 128 C 144 152, 156 167, 174 170" stroke="url(#im-over-sheen)" stroke-width="14" stroke-linecap="round"/>
+</svg>

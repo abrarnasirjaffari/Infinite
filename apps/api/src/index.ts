@@ -20,6 +20,7 @@ import {
   createWorkOSLoginUrl,
   getAuthSessionFromRequest,
   getPermissions,
+  getPermissionsVersion,
   roleAllows,
   updatePermissionMode,
   verifyWorkOSCredentials,
@@ -51,6 +52,7 @@ import {
 import {
   deletePlaybook,
   listPlaybooks,
+  PlaybookValidationError,
   savePlaybook,
   syncAllPlaybooksToSprite,
 } from "./workers/playbooks.js";
@@ -278,6 +280,8 @@ async function runTaskMilestonesFromIndex(
   startStepIndex: number,
   explicitApprovalSpec?: RecommendedApprovalSpec
 ) {
+  if (isTaskStopped(task)) return;
+
   const approvalSpec: RecommendedApprovalSpec =
     explicitApprovalSpec ||
     taskApprovalSpecs.get(task.id) || {
@@ -312,6 +316,7 @@ async function runTaskMilestonesFromIndex(
       amountUsd: stepCost,
       mirrorToSprite: false,
     });
+    if (isTaskStopped(task)) return;
 
     if (!budgetCheck.allowed) {
       task.statusHeadline = `CFO Hard Budget Cap reached ($${task.spentUsd.toFixed(2)} / $${task.budgetCapUsd.toFixed(2)}) — verified 0 active workers`;
@@ -420,6 +425,7 @@ async function runTaskMilestonesFromIndex(
           maxAttempts: 2,
           callbacks: {
             onAttempt: (attempt) => {
+              if (isTaskStopped(task)) return;
               task.logs.push({
                 id: `l_${Date.now()}_qg${attempt.attemptNumber}`,
                 timestamp: tsNow(),
@@ -431,6 +437,7 @@ async function runTaskMilestonesFromIndex(
               broadcast("task:update", task);
             },
             onFixing: (attempt, ckptId) => {
+              if (isTaskStopped(task)) return;
               task.status = "quality_fixing";
               task.statusHeadline = `Quality Gate rejected Attempt #${attempt.attemptNumber} — auto-fixing inside ${spriteRuntime.spriteName}...`;
               if (ckptId) {
@@ -498,6 +505,8 @@ async function runTaskMilestonesFromIndex(
       if (!(await waitWhilePaused(task))) return;
     }
 
+    if (isTaskStopped(task)) return;
+
     step.status = "done";
     step.updatedAt = tsNow();
     if (nextStep && i + 1 < stopBeforeIdx) {
@@ -531,6 +540,7 @@ async function runTaskMilestonesFromIndex(
 
     // Durable 48h checkpoint persistence after EVERY milestone!
     await persistTaskState(task, { mirrorToSprite: i === 0 || isQualityStep });
+    if (isTaskStopped(task)) return;
     void channelManager
       .syncTaskProgressMessage(task)
       .then(() => broadcast("channels:update", channelManager.getStatus()))
@@ -550,6 +560,7 @@ async function runTaskMilestonesFromIndex(
     remainingBudgetUsd: remainingBudget,
     totalBudgetCapUsd: task.budgetCapUsd,
   });
+  if (isTaskStopped(task)) return;
   if (task.plan) {
     task.plan.fastChecks.push(riskCheck);
   }
@@ -571,6 +582,7 @@ async function runTaskMilestonesFromIndex(
     existingRepoEdit: Boolean(task.projectContext && task.projectContext.mode !== "new"),
     channels: ["web", "desktop", "telegram", "slack"],
   });
+  if (isTaskStopped(task)) return;
 
   if (intercepted.verdict === "blocked_policy") {
     task.status = "stopped";
@@ -814,6 +826,7 @@ async function runGeminiPmBrainLoop(
         task,
         `Pre-edit safety snapshot before modifying ${planned.projectContext.repoUrl || planned.projectContext.localPath}`
       );
+      if (isTaskStopped(task)) return;
       task.logs.push({
         id: `l_${Date.now()}_preckpt`,
         timestamp: tsNow(),
@@ -824,6 +837,7 @@ async function runGeminiPmBrainLoop(
     }
 
     await persistTaskState(task, { mirrorToSprite: true });
+    if (isTaskStopped(task)) return;
     broadcast("brain:plan_ready", {
       taskId: task.id,
       plan: planned.plan,
@@ -831,6 +845,7 @@ async function runGeminiPmBrainLoop(
     });
     broadcast("task:update", task);
 
+    if (isTaskStopped(task)) return;
     await runTaskMilestonesFromIndex(task, 0, planned.recommendedApprovalAction);
   } catch (err) {
     task.status = "stopped";
@@ -1067,7 +1082,10 @@ app.post("/api/auth/logout", (_req, res) => {
 });
 
 app.get("/api/auth/permissions", (_req, res) => {
-  res.json({ permissions: getPermissions() });
+  res.json({
+    permissions: getPermissions(),
+    version: getPermissionsVersion(),
+  });
 });
 
 app.put("/api/auth/permissions/:id", (req, res) => {
@@ -1090,8 +1108,16 @@ app.put("/api/auth/permissions/:id", (req, res) => {
     res.status(404).json({ error: "Permission rule not found." });
     return;
   }
-  broadcast("auth:permissions", getPermissions());
-  res.json({ permission: updated, permissions: getPermissions() });
+  const latestPermissions = getPermissions();
+  broadcast("auth:permissions", {
+    permissions: latestPermissions,
+    version: updated.version,
+  });
+  res.json({
+    permission: updated.rule,
+    permissions: latestPermissions,
+    version: updated.version,
+  });
 });
 
 app.get("/api/agent-identity", (_req, res) => {
@@ -1427,10 +1453,15 @@ app.get("/api/playbooks", (_req, res) => {
 });
 
 app.post("/api/playbooks", async (req, res) => {
-  const name = String(req.body?.name || "").trim();
-  const markdown = String(req.body?.markdown || "").trim();
-  if (!name || !markdown) {
-    res.status(400).json({ error: "name and markdown are required." });
+  const rawName = req.body?.name;
+  const rawMarkdown = req.body?.markdown;
+  if (typeof rawName !== "string" || typeof rawMarkdown !== "string") {
+    res.status(400).json({ error: "name and markdown must be strings." });
+    return;
+  }
+  const rawSlug = req.body?.slug;
+  if (rawSlug !== undefined && typeof rawSlug !== "string") {
+    res.status(400).json({ error: "slug must be a string." });
     return;
   }
   try {
@@ -1440,16 +1471,23 @@ app.post("/api/playbooks", async (req, res) => {
         ? req.body.triggers.split(",").map((s: string) => s.trim())
         : undefined;
     const saved = await savePlaybook({
-      slug: req.body?.slug ? String(req.body.slug) : undefined,
-      name,
-      description: String(req.body?.description || name),
+      slug: rawSlug,
+      name: rawName,
+      description:
+        typeof req.body?.description === "string"
+          ? req.body.description
+          : rawName,
       triggers,
       preferredEngine: req.body?.preferredEngine as WorkerCliEngine | undefined,
-      markdown,
+      markdown: rawMarkdown,
     });
     broadcast("playbooks:update", listPlaybooks());
     res.status(201).json({ ...saved, playbooks: listPlaybooks() });
   } catch (err) {
+    if (err instanceof PlaybookValidationError) {
+      res.status(err.statusCode).json({ error: err.message });
+      return;
+    }
     res.status(500).json({
       error:
         err instanceof Error ? err.message : "Failed to save Teach Mode playbook",

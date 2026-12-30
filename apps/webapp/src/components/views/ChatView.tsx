@@ -496,6 +496,7 @@ export function ChatView({
     }
     function onDocKeyDown(e: KeyboardEvent) {
       if (e.key === "Escape") {
+        e.preventDefault();
         setOpenMenuChatId(null);
         setConfirmDeleteChatId(null);
       }
@@ -736,10 +737,10 @@ export function ChatView({
 
   return (
     <div className="flex h-full min-w-0 flex-1 overflow-hidden">
-      {/* 280px Chats Sidebar */}
+      {/* 240px/280px Chats Sidebar */}
       <section
         aria-label="Chats"
-        className="hidden h-full w-[280px] shrink-0 flex-col gap-[14px] border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-[16px] md:flex"
+        className="hidden h-full w-[240px] shrink-0 flex-col gap-[14px] border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-[14px] md:flex lg:w-[280px] lg:p-[16px]"
       >
         <div className="flex items-center justify-between px-[4px]">
           <h1 className="text-[20px] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
@@ -850,6 +851,8 @@ export function ChatView({
                           onChange={(e) => setRenameDraft(e.target.value)}
                           onKeyDown={(e) => {
                             if (e.key === "Escape") {
+                              e.preventDefault();
+                              e.stopPropagation();
                               setRenamingChatId(null);
                               setRenameDraft("");
                             }
@@ -1200,8 +1203,8 @@ export function ChatView({
       {/* Center Chat Stream (Muse-Style) */}
       <section className="flex h-full min-w-0 flex-1 flex-col bg-[var(--bg-app)]">
         {/* Top Chat Header */}
-        <header className="flex h-[63px] shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-app)] px-5 lg:px-[28px]">
-          <div className="flex min-w-0 items-center gap-[11px]">
+        <header className="flex h-[60px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-app)] px-3 sm:h-[63px] sm:gap-3 sm:px-5 lg:px-[28px]">
+          <div className="flex min-w-0 items-center gap-[10px] sm:gap-[11px]">
             <AppLogoOrb size={34} />
             <div className="min-w-0">
               <div className="text-[15px] font-semibold leading-tight text-[var(--ink-primary)]">
@@ -1219,22 +1222,24 @@ export function ChatView({
             </div>
           </div>
 
-          <div className="flex items-center gap-[8px]">
+          <div className="flex shrink-0 items-center gap-[6px] sm:gap-[8px]">
             {(budgetWarning80 || budgetHardStopped) && (
               <button
                 type="button"
                 onClick={onOpenBudget}
                 title="Open Proof & Budget cap controls"
-                className={`inline-flex cursor-pointer items-center gap-[5px] rounded-full px-[10px] py-[5px] text-[11.5px] font-semibold transition-opacity hover:opacity-85 ${
+                className={`inline-flex max-w-[120px] cursor-pointer items-center gap-[5px] truncate rounded-full px-[9px] py-[5px] text-[11px] font-semibold transition-opacity hover:opacity-85 sm:max-w-none sm:px-[10px] sm:text-[11.5px] ${
                   budgetHardStopped
                     ? "bg-[var(--bg-danger-soft)] text-[var(--accent-red)]"
                     : "bg-amber-500/15 text-amber-600 dark:text-amber-400"
                 }`}
               >
-                <AlertTriangle className="size-[13px]" />
-                {budgetHardStopped
-                  ? "100% Cap Stopped"
-                  : `80% Budget (${budgetPct}%)`}
+                <AlertTriangle className="size-[13px] shrink-0" />
+                <span className="truncate">
+                  {budgetHardStopped
+                    ? "100% Stopped"
+                    : `80% (${budgetPct}%)`}
+                </span>
               </button>
             )}
             <button
@@ -1250,7 +1255,7 @@ export function ChatView({
                   ? "End live voice call"
                   : "Start live voice call"
               }
-              className={`flex size-[34px] cursor-pointer items-center justify-center rounded-full transition-colors ${
+              className={`flex size-[34px] shrink-0 cursor-pointer items-center justify-center rounded-full transition-colors ${
                 liveCallActive
                   ? "bg-[var(--accent-green)] text-white"
                   : "bg-[var(--bg-subtle)] text-[var(--ink-primary)] hover:bg-[var(--bg-active-row)]"
@@ -1267,7 +1272,7 @@ export function ChatView({
               onClick={() => setShowInspector((v) => !v)}
               title="Toggle workspace inspector"
               aria-label="Toggle workspace inspector"
-              className="flex size-[34px] cursor-pointer items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)]"
+              className="hidden size-[34px] shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)] xl:flex"
             >
               <PanelRight className="size-[16px]" />
             </button>
@@ -1275,7 +1280,7 @@ export function ChatView({
         </header>
 
         {/* Scrollable Muse-Style Chat Thread */}
-        <div className="flex flex-1 flex-col gap-[12px] overflow-y-auto px-5 py-[24px] lg:px-[44px]">
+        <div className="flex flex-1 flex-col gap-[12px] overflow-y-auto px-3 py-[16px] sm:px-5 sm:py-[24px] lg:px-[44px]">
           {!selectedTask ? (
             <div className="mx-auto my-auto flex max-w-[440px] flex-col items-center gap-[14px] py-10 text-center">
               <AppLogoOrb size={52} />
@@ -1519,7 +1524,7 @@ export function ChatView({
         <form
           noValidate
           onSubmit={handleSubmit}
-          className="shrink-0 px-5 pb-[20px] pt-[8px] lg:px-[44px]"
+          className="shrink-0 px-3 pb-[12px] pt-[6px] sm:px-5 sm:pb-[20px] sm:pt-[8px] lg:px-[44px]"
         >
           {!selectedTask && (
             <>
@@ -1581,7 +1586,7 @@ export function ChatView({
                           ? "GitHub repository URL"
                           : "Local project folder path"
                       }
-                      className="min-w-[190px] flex-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-[12px] py-[4px] text-[12px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)] focus:border-[var(--accent-blue)] focus:outline-none"
+                      className="w-full min-w-0 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-[12px] py-[4px] text-[12px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)] focus:border-[var(--accent-blue)] focus:outline-none sm:w-auto sm:min-w-[190px] sm:flex-1"
                     />
                     <button
                       type="button"
@@ -1672,8 +1677,8 @@ export function ChatView({
             </div>
           )}
 
-          <div className="flex h-[56px] items-center justify-between gap-3 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-[12px]">
-            <div className="flex min-w-0 flex-1 items-center gap-[12px]">
+          <div className="flex h-[52px] items-center justify-between gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-[8px] sm:h-[56px] sm:gap-3 sm:px-[12px]">
+            <div className="flex min-w-0 flex-1 items-center gap-[8px] sm:gap-[12px]">
               <button
                 type="button"
                 onClick={() => {
@@ -1755,6 +1760,8 @@ export function ChatView({
                         e.preventDefault();
                         commitBudgetDraft();
                       } else if (e.key === "Escape") {
+                        e.preventDefault();
+                        e.stopPropagation();
                         setBudgetDraft(String(budgetCap));
                         setBudgetError(null);
                         setEditingBudget(false);

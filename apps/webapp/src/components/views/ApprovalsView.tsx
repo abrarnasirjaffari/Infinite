@@ -112,7 +112,7 @@ export function ApprovalsView({
       {/* Left 300px Approvals Queue */}
       <section
         aria-label="Approvals queue"
-        className="hidden h-full w-[300px] shrink-0 flex-col gap-[16px] overflow-y-auto border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-[20px] md:flex"
+        className="hidden h-full w-[232px] shrink-0 flex-col gap-[16px] overflow-y-auto border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-[16px] md:flex lg:w-[300px] lg:p-[20px]"
       >
         <div className="flex items-center justify-between gap-2">
           <h1 className="text-[20px] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
@@ -207,7 +207,39 @@ export function ApprovalsView({
       </section>
 
       {/* Main Approval Detail Panel */}
-      <section className="flex h-full min-w-0 flex-1 flex-col gap-[28px] overflow-y-auto bg-[var(--bg-app)] px-6 py-8 lg:px-[72px] lg:py-[48px]">
+      <section className="flex h-full min-w-0 flex-1 flex-col gap-[22px] overflow-y-auto bg-[var(--bg-app)] px-4 py-5 sm:gap-[28px] sm:px-6 sm:py-8 lg:px-[72px] lg:py-[48px]">
+        {/* Mobile Approvals Queue Switcher (< md) */}
+        {(pending || history.length > 0) && (
+          <div className="flex items-center gap-2 overflow-x-auto pb-1 md:hidden">
+            {pending && (
+              <button
+                type="button"
+                onClick={() => setSelectedId(pending.id)}
+                className={`shrink-0 cursor-pointer rounded-full border px-3 py-1.5 text-[12px] font-semibold ${
+                  activeItem?.id === pending.id
+                    ? "border-[var(--accent-blue)] bg-[var(--bg-dock-active)] text-[var(--accent-blue)]"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--ink-primary)]"
+                }`}
+              >
+                Pending: {pending.title}
+              </button>
+            )}
+            {history.slice(0, 6).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setSelectedId(item.id)}
+                className={`shrink-0 cursor-pointer rounded-full border px-3 py-1.5 text-[12px] font-medium ${
+                  activeItem?.id === item.id
+                    ? "border-[var(--accent-blue)] bg-[var(--bg-active-row)] text-[var(--ink-primary)]"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--ink-secondary)]"
+                }`}
+              >
+                {item.title}
+              </button>
+            ))}
+          </div>
+        )}
         {!activeItem && (
           <div className="flex flex-col items-start gap-[10px] rounded-[24px] border border-[var(--border-card)] bg-[var(--bg-card)] p-6 sm:p-[32px]">
             <div className="flex items-center gap-[10px]">
@@ -255,13 +287,13 @@ export function ApprovalsView({
 
             {/* Cryptographic Command Lock & One-Time Token Strip */}
             <div className="flex flex-wrap items-center gap-2 rounded-[14px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-[12px]">
-              <span className="inline-flex items-center gap-1.5 font-mono text-[var(--ink-primary)]">
-                <Lock className="size-3.5 text-[var(--accent-blue)]" />
+              <span className="inline-flex min-w-0 max-w-full items-center gap-1.5 break-all font-mono text-[var(--ink-primary)]">
+                <Lock className="size-3.5 shrink-0 text-[var(--accent-blue)]" />
                 {activeItem.commandHash || "sha256:locked"}
               </span>
               <span className="text-[var(--ink-secondary)]">·</span>
-              <span className="inline-flex items-center gap-1.5 font-mono text-[var(--ink-secondary)]">
-                <KeyRound className="size-3.5 text-[var(--accent-blue)]" />
+              <span className="inline-flex min-w-0 max-w-full items-center gap-1.5 break-all font-mono text-[var(--ink-secondary)]">
+                <KeyRound className="size-3.5 shrink-0 text-[var(--accent-blue)]" />
                 {activeItem.tokenConsumed
                   ? "confirmToken consumed (replay blocked)"
                   : activeItem.confirmToken
@@ -280,7 +312,7 @@ export function ApprovalsView({
             <div className="flex flex-col gap-[12px] border-y border-[var(--border-subtle)] py-[16px] text-[14px]">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[var(--ink-secondary)]">Destination</span>
-                <span className="font-medium text-[var(--ink-primary)]">
+                <span className="min-w-0 break-all font-medium text-[var(--ink-primary)]">
                   {activeItem.targetUrl || activeItem.connectorName}
                 </span>
               </div>
@@ -321,7 +353,7 @@ export function ApprovalsView({
                 <span className="text-[var(--ink-secondary)]">
                   Locked command
                 </span>
-                <code className="font-mono text-[12.5px] font-medium text-[var(--ink-primary)]">
+                <code className="min-w-0 max-w-full break-all font-mono text-[12.5px] font-medium text-[var(--ink-primary)]">
                   {activeItem.commandPreview}
                 </code>
               </div>
@@ -502,7 +534,7 @@ export function ApprovalsView({
                 </span>
               </div>
 
-              <div className="grid grid-cols-4 gap-2 text-center">
+              <div className="grid grid-cols-2 gap-2 text-center sm:grid-cols-4">
                 <div className="rounded-[12px] bg-[var(--bg-subtle)] p-2">
                   <div className="text-[15px] font-semibold text-[var(--ink-primary)]">
                     {firewallStatus.stats.totalIntercepted}

@@ -172,7 +172,7 @@ export function LibraryView({
   }
 
   return (
-    <div className="flex h-full min-w-0 flex-1 flex-col gap-[32px] overflow-y-auto bg-[var(--bg-app)] px-6 py-8 lg:px-[72px] lg:py-[44px]">
+    <div className="flex h-full min-w-0 flex-1 flex-col gap-[24px] overflow-y-auto bg-[var(--bg-app)] px-4 py-5 sm:gap-[32px] sm:px-6 sm:py-8 lg:px-[72px] lg:py-[44px]">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex flex-col gap-[4px]">
@@ -337,7 +337,7 @@ export function LibraryView({
               )}
             </div>
 
-            <div className="text-[32px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)]">
+            <div className="text-[24px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)] sm:text-[32px]">
               ${totalSpent.toFixed(2)} / ${budgetCap.toFixed(2)}
             </div>
 
@@ -495,6 +495,13 @@ export function LibraryView({
         {addingOpen && (
           <form
             onSubmit={handleCreateSubmit}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                setAddingOpen(false);
+              }
+            }}
             className="flex flex-col gap-[10px] rounded-[16px] bg-[var(--bg-subtle)] p-[16px]"
           >
             <div className="flex flex-wrap items-center gap-[8px]">
@@ -567,7 +574,7 @@ export function LibraryView({
 
           <form
             onSubmit={handleSemanticSearch}
-            className="flex min-w-[240px] flex-1 items-center gap-[8px] rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-[12px] py-[5px] sm:max-w-[380px]"
+            className="flex w-full min-w-0 flex-1 items-center gap-[8px] rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-[12px] py-[5px] sm:min-w-[240px] sm:max-w-[380px]"
           >
             <Search className="size-[14px] shrink-0 text-[var(--ink-secondary)]" />
             <input
@@ -619,7 +626,16 @@ export function LibraryView({
                   className="flex flex-col gap-[8px] rounded-[16px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/60 p-[15px]"
                 >
                   {isEditing ? (
-                    <div className="flex flex-col gap-[8px]">
+                    <div
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setEditingId(null);
+                        }
+                      }}
+                      className="flex flex-col gap-[8px]"
+                    >
                       <input
                         type="text"
                         value={editTitle}

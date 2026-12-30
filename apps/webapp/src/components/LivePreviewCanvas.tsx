@@ -41,7 +41,7 @@ export function LivePreviewCanvas({ task, onRestore }: Props) {
   return (
     <div className="flex h-full flex-col">
       {/* Canvas Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-white px-5 py-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-2.5 sm:px-5">
         <div className="flex min-w-0 items-center gap-2 text-xs text-[var(--ink-secondary)]">
           <span
             className={`inline-block h-2 w-2 shrink-0 rounded-full ${
@@ -49,10 +49,10 @@ export function LivePreviewCanvas({ task, onRestore }: Props) {
             }`}
             aria-hidden="true"
           />
-          <span className="font-medium text-[var(--ink-primary)]">
+          <span className="shrink-0 font-medium text-[var(--ink-primary)]">
             Workspace Preview
           </span>
-          <span className="text-neutral-300">/</span>
+          <span className="text-[var(--ink-secondary)]/50">/</span>
           <span className="truncate font-mono text-[11px]">
             {safePreviewUrl
               ? safePreviewUrl.replace(/^https?:\/\//, "")
@@ -63,16 +63,16 @@ export function LivePreviewCanvas({ task, onRestore }: Props) {
               href={safePreviewUrl}
               target="_blank"
               rel="noreferrer"
-              className="inline-flex items-center gap-1 text-[#0066ff] hover:underline"
+              className="inline-flex shrink-0 items-center gap-1 text-[var(--accent-blue)] hover:underline"
             >
               <ExternalLink className="h-3 w-3" aria-hidden="true" />
             </a>
           )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <div
-            className="inline-flex rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-0.5"
+            className="inline-flex rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-0.5"
             role="group"
             aria-label="Preview viewport size"
           >
@@ -81,7 +81,7 @@ export function LivePreviewCanvas({ task, onRestore }: Props) {
               onClick={() => setViewport("desktop")}
               className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition-colors ${
                 viewport === "desktop"
-                  ? "bg-white text-[var(--ink-primary)] shadow-xs"
+                  ? "bg-[var(--bg-card)] text-[var(--ink-primary)] shadow-xs"
                   : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
               }`}
             >
@@ -93,7 +93,7 @@ export function LivePreviewCanvas({ task, onRestore }: Props) {
               onClick={() => setViewport("mobile")}
               className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition-colors ${
                 viewport === "mobile"
-                  ? "bg-white text-[var(--ink-primary)] shadow-xs"
+                  ? "bg-[var(--bg-card)] text-[var(--ink-primary)] shadow-xs"
                   : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
               }`}
             >
@@ -105,7 +105,7 @@ export function LivePreviewCanvas({ task, onRestore }: Props) {
           <button
             type="button"
             onClick={() => setShowTechDetails((v) => !v)}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-white px-3 py-1.5 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-1.5 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
           >
             <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
             Inspect Sprite
@@ -119,9 +119,9 @@ export function LivePreviewCanvas({ task, onRestore }: Props) {
       </div>
 
       {/* Real Task Deliverable Surface */}
-      <div className="canvas-dots relative flex flex-1 items-center justify-center overflow-auto p-6">
+      <div className="canvas-dots relative flex flex-1 items-center justify-center overflow-auto p-3 sm:p-6">
         <div
-          className={`w-full overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-white shadow-sm transition-all duration-200 ${
+          className={`w-full overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] shadow-sm transition-all duration-200 ${
             viewport === "mobile" ? "max-w-[390px]" : "max-w-[820px]"
           }`}
         >
@@ -134,35 +134,35 @@ export function LivePreviewCanvas({ task, onRestore }: Props) {
               className="h-[460px] w-full border-0 bg-white"
             />
           ) : (
-            <div className="flex flex-col gap-5 p-6 sm:p-8">
+            <div className="flex flex-col gap-5 p-4 sm:p-8">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="inline-flex items-center gap-1.5 rounded-full bg-blue-50 px-2.5 py-1 text-[11px] font-medium text-blue-700">
+                <div className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent-blue)]/12 px-2.5 py-1 text-[11px] font-medium text-[var(--accent-blue)]">
                   <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
                   {latestQuality
                     ? `NOCA Quality Gate: ${latestQuality.status} (${latestQuality.finalScore}/100)`
                     : task.statusHeadline || "Workspace active on Fly.io Sprite"}
                 </div>
-                <span className="font-mono text-[11px] text-neutral-500">
+                <span className="font-mono text-[11px] text-[var(--ink-secondary)]">
                   {task.spriteName}
                 </span>
               </div>
 
               <div>
-                <h2 className="text-xl font-semibold tracking-tight text-neutral-900">
+                <h2 className="text-xl font-semibold tracking-tight text-[var(--ink-primary)]">
                   {task.title}
                 </h2>
-                <p className="mt-1 text-sm text-neutral-600">
+                <p className="mt-1 text-sm text-[var(--ink-secondary)]">
                   {task.instruction}
                 </p>
               </div>
 
               {latestRun ? (
-                <div className="rounded-xl border border-neutral-200 bg-neutral-50 p-4">
-                  <div className="mb-2 flex items-center gap-2 text-xs font-semibold text-neutral-800">
-                    <FileCode2 className="h-4 w-4 text-blue-600" />
+                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-4">
+                  <div className="mb-2 flex items-center gap-2 text-xs font-semibold text-[var(--ink-primary)]">
+                    <FileCode2 className="h-4 w-4 text-[var(--accent-blue)]" />
                     Latest Sprite Worker Output ({latestRun.engine})
                   </div>
-                  <p className="whitespace-pre-wrap font-mono text-xs leading-relaxed text-neutral-700">
+                  <p className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-[var(--ink-secondary)]">
                     {latestRun.stdoutPreview || "No stdout captured yet."}
                   </p>
                   {latestRun.filesTouched.length > 0 && (
@@ -170,7 +170,7 @@ export function LivePreviewCanvas({ task, onRestore }: Props) {
                       {latestRun.filesTouched.map((file) => (
                         <span
                           key={file}
-                          className="rounded-md border border-neutral-200 bg-white px-2 py-0.5 font-mono text-[11px] text-neutral-800"
+                          className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 py-0.5 font-mono text-[11px] text-[var(--ink-primary)]"
                         >
                           {file}
                         </span>
@@ -179,7 +179,7 @@ export function LivePreviewCanvas({ task, onRestore }: Props) {
                   )}
                 </div>
               ) : (
-                <div className="rounded-xl border border-dashed border-neutral-200 bg-neutral-50 p-5 text-sm text-neutral-600">
+                <div className="rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-5 text-sm text-[var(--ink-secondary)]">
                   No live preview URL has been published for this task yet. Once
                   the Sprite worker writes files or exposes a preview URL, it
                   will appear here inside a sandboxed viewport.

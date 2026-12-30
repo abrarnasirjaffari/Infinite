@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
 @theme inline {
   --font-sans: var(--font-inter), system-ui, -apple-system, sans-serif;
@@ -7,6 +8,7 @@
 
 :root,
 [data-theme="light"] {
+  color-scheme: light;
   --bg-app: #fcfcfc;
   --bg-sidebar: #f3f4f5;
   --bg-card: #ffffff;
@@ -18,6 +20,7 @@
   --bg-danger-soft: #fef2f2;
   --bg-success-soft: #ecfdf3;
   --border-subtle: #eaecef;
+  --border-hairline: #eaecef;
   --border-card: #eaecef;
   --border-dashed: rgba(17, 17, 18, 0.18);
   --ink-primary: #111112;
@@ -33,6 +36,7 @@
 }
 
 [data-theme="dark"] {
+  color-scheme: dark;
   --bg-app: #141416;
   --bg-sidebar: #1b1c1f;
   --bg-card: #202124;
@@ -44,6 +48,7 @@
   --bg-danger-soft: rgba(250, 71, 88, 0.14);
   --bg-success-soft: rgba(52, 211, 153, 0.14);
   --border-subtle: #2a2c30;
+  --border-hairline: #2a2c30;
   --border-card: #2e3035;
   --border-dashed: rgba(255, 255, 255, 0.18);
   --ink-primary: #f5f6f8;

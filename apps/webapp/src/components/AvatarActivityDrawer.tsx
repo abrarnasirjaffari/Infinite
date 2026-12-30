@@ -30,37 +30,64 @@ interface AvatarActivityDrawerProps {
 
 const FALLBACK_PERMISSIONS: ScopedPermissionRule[] = [
   {
-    id: "perm_deploy",
-    tool: "fly.deploy",
-    label: "Deploy to Fly.io",
-    description: "Requires Approval Firewall sign-off",
-    mode: "ask_first",
-    risk: "high",
-    requiresRole: "owner",
-  },
-  {
-    id: "perm_email",
-    tool: "email.send",
-    label: "Send emails & Slack",
-    description: "Always preview before sending",
-    mode: "ask_first",
-    risk: "medium",
-    requiresRole: "operator",
-  },
-  {
-    id: "perm_github_pr",
-    tool: "github.draft_pr",
-    label: "Open Draft PRs (infinite[bot])",
-    description: "1h repo-scoped token, no self-merge",
+    id: "perm_sprite_edit",
+    tool: "sprite.read_edit",
+    label: "Read & edit code on Sprite",
+    description: "Safe workspace edits inside the isolated Fly.io Sprite sandbox.",
     mode: "allowed",
     risk: "low",
     requiresRole: "operator",
   },
   {
-    id: "perm_delete",
+    id: "perm_github_pr",
+    tool: "github.draft_pr",
+    label: "Open Draft PR as infinite[bot]",
+    description: "1-hour repo-scoped bot token; self-merge is always blocked.",
+    mode: "allowed",
+    risk: "medium",
+    requiresRole: "operator",
+  },
+  {
+    id: "perm_fly_deploy",
+    tool: "fly.deploy",
+    label: "Publish live to Fly.io",
+    description: "Snapshots Sprite first and requires Approval Firewall sign-off.",
+    mode: "ask_first",
+    risk: "high",
+    requiresRole: "owner",
+  },
+  {
+    id: "perm_email_send",
+    tool: "email.send",
+    label: "Send outbound email (AgentMail)",
+    description: "Reading mail is allowed (OTPs hidden); sending pauses for approval.",
+    mode: "ask_first",
+    risk: "high",
+    requiresRole: "owner",
+  },
+  {
+    id: "perm_social_post",
+    tool: "social.post_x",
+    label: "Post to X / social handle",
+    description: "CMO drafts freely; Approval Firewall shows exact post preview first.",
+    mode: "ask_first",
+    risk: "high",
+    requiresRole: "owner",
+  },
+  {
+    id: "perm_billing_spend",
+    tool: "billing.spend",
+    label: "Spend above soft warning (80%)",
+    description: "Alerts at 80% budget and hard-stops execution at 100% cap.",
+    mode: "ask_first",
+    risk: "high",
+    requiresRole: "owner",
+  },
+  {
+    id: "perm_destructive",
     tool: "destructive.delete",
-    label: "Delete repos or DBs",
-    description: "Hard blocked by default",
+    label: "Delete repos, branches, or prod data",
+    description: "Blocked by default — agent cannot perform destructive deletes.",
     mode: "off",
     risk: "high",
     requiresRole: "owner",
@@ -124,7 +151,7 @@ export function AvatarActivityDrawer({
       onClick={onClose}
     >
       <aside
-        className="flex h-full w-full max-w-[420px] flex-col gap-5 overflow-y-auto border-l border-[var(--border-subtle)] bg-[var(--bg-card)] p-6 shadow-2xl"
+        className="flex h-full w-full max-w-[420px] flex-col gap-5 overflow-y-auto border-l border-[var(--border-subtle)] bg-[var(--bg-card)] p-4 shadow-2xl sm:p-6"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -312,12 +339,13 @@ export function AvatarActivityDrawer({
             </button>
           </div>
           <div className="flex flex-col divide-y divide-[var(--border-subtle)] rounded-[16px] border border-[var(--border-subtle)] bg-[var(--bg-app)] px-3">
-            {permissions.slice(0, 5).map((perm) => (
+            {permissions.map((perm) => (
               <div
                 key={perm.id}
-                className="flex items-center justify-between gap-2 py-2.5"
+                data-drawer-permission-row={perm.id}
+                className="flex flex-col items-start gap-2 py-2.5 sm:flex-row sm:items-center sm:justify-between"
               >
-                <span className="truncate text-[12.5px] font-medium text-[var(--ink-primary)]">
+                <span className="min-w-0 max-w-full truncate text-[12.5px] font-medium text-[var(--ink-primary)]">
                   {perm.label}
                 </span>
                 <div className="inline-flex shrink-0 rounded-full bg-[var(--bg-subtle)] p-0.5">
@@ -327,6 +355,9 @@ export function AvatarActivityDrawer({
                       <button
                         key={opt.value}
                         type="button"
+                        aria-pressed={active}
+                        data-permission-id={perm.id}
+                        data-permission-mode={opt.value}
                         onClick={() => void onChangePermission(perm.id, opt.value)}
                         className={`cursor-pointer rounded-full px-2 py-0.5 text-[10.5px] font-medium ${
                           active

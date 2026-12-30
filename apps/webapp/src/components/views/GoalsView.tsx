@@ -52,6 +52,28 @@ interface GoalsViewProps {
   onDeleteLesson: (id: string) => Promise<void>;
 }
 
+const MAX_PLAYBOOK_NAME_CHARS = 80;
+const MAX_PLAYBOOK_MARKDOWN_BYTES = 16 * 1024;
+const INVISIBLE_PLAYBOOK_CHARS_RE =
+  /[\u200B-\u200F\u061C\u202A-\u202E\u2060-\u206F\uFEFF\u00AD\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g;
+const DANGEROUS_PLAYBOOK_NAME_RE = /(?:\.\.|[/\\~\0`$;|<>]|^\.)/;
+const SAFE_PLAYBOOK_SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$/;
+
+function computePlaybookSlug(raw: string): string {
+  return raw
+    .replace(INVISIBLE_PLAYBOOK_CHARS_RE, "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48)
+    .replace(/-+$/g, "");
+}
+
+function utf8ByteLength(str: string): number {
+  return new TextEncoder().encode(str).length;
+}
+
 export function GoalsView({
   task,
   spriteStatus,
@@ -74,8 +96,11 @@ export function GoalsView({
   const [pbName, setPbName] = useState("");
   const [pbTriggers, setPbTriggers] = useState("");
   const [pbMarkdown, setPbMarkdown] = useState("");
+  const [pbError, setPbError] = useState<string | null>(null);
   const [savingPb, setSavingPb] = useState(false);
   const [runningDoctor, setRunningDoctor] = useState(false);
+
+  const pbMarkdownBytes = utf8ByteLength(pbMarkdown);
 
   async function handleRunDoctorClick() {
     setRunningDoctor(true);
@@ -88,22 +113,76 @@ export function GoalsView({
 
   async function handleCreatePlaybook(e: React.FormEvent) {
     e.preventDefault();
-    if (!pbName.trim() || !pbMarkdown.trim() || savingPb) return;
+    if (savingPb) return;
+
+    const cleanName = pbName.replace(INVISIBLE_PLAYBOOK_CHARS_RE, "").trim();
+    const cleanMarkdown = pbMarkdown.replace(INVISIBLE_PLAYBOOK_CHARS_RE, "").trim();
+
+    if (!cleanName || cleanName.length < 2) {
+      setPbError("Playbook name is required (at least 2 visible characters).");
+      return;
+    }
+    if (cleanName.length > MAX_PLAYBOOK_NAME_CHARS) {
+      setPbError(`Playbook name cannot exceed ${MAX_PLAYBOOK_NAME_CHARS} characters.`);
+      return;
+    }
+    if (DANGEROUS_PLAYBOOK_NAME_RE.test(cleanName)) {
+      setPbError(
+        "Playbook name cannot contain path traversal or shell characters (../, /, \\, ~, $, ;, |, <, >)."
+      );
+      return;
+    }
+    const slug = computePlaybookSlug(cleanName);
+    if (!slug || !SAFE_PLAYBOOK_SLUG_RE.test(slug)) {
+      setPbError("Playbook name must include alphanumeric characters (2–48 slug chars).");
+      return;
+    }
+    const existing = (workerStatus?.playbooks || []).find(
+      (p) =>
+        p.slug === slug ||
+        p.name.trim().toLowerCase() === cleanName.toLowerCase()
+    );
+    if (existing) {
+      setPbError(
+        existing.builtIn
+          ? `Cannot overwrite protected built-in playbook "${existing.slug}". Choose a different name.`
+          : `A playbook named "${existing.name}" (${existing.slug}) already exists. Choose a unique name.`
+      );
+      return;
+    }
+    if (!cleanMarkdown) {
+      setPbError("Playbook SKILL.md body cannot be empty.");
+      return;
+    }
+    const bodyBytes = utf8ByteLength(cleanMarkdown + "\n");
+    if (bodyBytes > MAX_PLAYBOOK_MARKDOWN_BYTES) {
+      setPbError(
+        `Playbook SKILL.md body exceeds the 16 KB limit (${bodyBytes.toLocaleString()} bytes).`
+      );
+      return;
+    }
+
+    setPbError(null);
     setSavingPb(true);
     try {
       await onSavePlaybook({
-        name: pbName.trim(),
-        description: pbName.trim(),
+        name: cleanName,
+        description: cleanName,
         triggers: pbTriggers
           .split(",")
           .map((s) => s.trim())
           .filter(Boolean),
-        markdown: pbMarkdown.trim(),
+        markdown: cleanMarkdown,
       });
       setPbName("");
       setPbTriggers("");
       setPbMarkdown("");
+      setPbError(null);
       setTeachingOpen(false);
+    } catch (err) {
+      setPbError(
+        err instanceof Error ? err.message : "Failed to save SKILL.md playbook."
+      );
     } finally {
       setSavingPb(false);
     }
@@ -123,7 +202,7 @@ export function GoalsView({
   );
 
   return (
-    <div className="flex h-full min-w-0 flex-1 flex-col gap-[32px] overflow-y-auto bg-[var(--bg-app)] px-6 py-8 lg:px-[72px] lg:py-[44px]">
+    <div className="flex h-full min-w-0 flex-1 flex-col gap-[24px] overflow-y-auto bg-[var(--bg-app)] px-4 py-5 sm:gap-[32px] sm:px-6 sm:py-8 lg:px-[72px] lg:py-[44px]">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex flex-col gap-[4px]">
@@ -311,8 +390,8 @@ export function GoalsView({
 
         {/* Right 380px Undo Points + Active Team */}
         <div className="flex w-full shrink-0 flex-col gap-[24px] lg:w-[380px]">
-          <div className="flex flex-col gap-[14px] rounded-[20px] bg-[var(--bg-subtle)] p-[22px]">
-            <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-col gap-[14px] rounded-[20px] bg-[var(--bg-subtle)] p-[18px] sm:p-[22px]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <h3 className="text-[15.5px] font-semibold text-[var(--ink-primary)]">
                   Undo points (48h resilient)
@@ -519,33 +598,73 @@ export function GoalsView({
 
               {teachingOpen && (
                 <form
+                  noValidate
                   onSubmit={handleCreatePlaybook}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setTeachingOpen(false);
+                      setPbError(null);
+                    }
+                  }}
                   className="mb-[10px] flex flex-col gap-[8px] rounded-[12px] bg-[var(--bg-subtle)] p-[12px]"
                 >
                   <input
                     type="text"
+                    aria-label="Playbook name"
                     value={pbName}
-                    onChange={(e) => setPbName(e.target.value)}
+                    onChange={(e) => {
+                      setPbName(e.target.value);
+                      if (pbError) setPbError(null);
+                    }}
                     placeholder="Playbook name (e.g. Deploy Next.js PR)"
-                    className="rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-card)] px-[10px] py-[6px] text-[12px] text-[var(--ink-primary)] focus:outline-none"
+                    className="rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-card)] px-[10px] py-[6px] text-[12px] text-[var(--ink-primary)] focus:border-[var(--accent-blue)] focus:outline-none"
                   />
                   <input
                     type="text"
+                    aria-label="Playbook keywords"
                     value={pbTriggers}
                     onChange={(e) => setPbTriggers(e.target.value)}
                     placeholder="Keywords (comma separated: deploy, nextjs, pr)"
-                    className="rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-card)] px-[10px] py-[6px] text-[12px] text-[var(--ink-primary)] focus:outline-none"
+                    className="rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-card)] px-[10px] py-[6px] text-[12px] text-[var(--ink-primary)] focus:border-[var(--accent-blue)] focus:outline-none"
                   />
                   <textarea
                     rows={3}
+                    aria-label="Playbook SKILL.md body"
                     value={pbMarkdown}
-                    onChange={(e) => setPbMarkdown(e.target.value)}
+                    onChange={(e) => {
+                      setPbMarkdown(e.target.value);
+                      if (pbError) setPbError(null);
+                    }}
                     placeholder="Steps in SKILL.md format..."
-                    className="rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-card)] px-[10px] py-[6px] text-[12px] text-[var(--ink-primary)] focus:outline-none"
+                    className="rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-card)] px-[10px] py-[6px] text-[12px] text-[var(--ink-primary)] focus:border-[var(--accent-blue)] focus:outline-none"
                   />
+                  <div className="flex items-center justify-between text-[10.5px] text-[var(--ink-secondary)]">
+                    <span>Safe slug · synced to Sprite</span>
+                    <span
+                      className={`tabular-nums ${
+                        pbMarkdownBytes > MAX_PLAYBOOK_MARKDOWN_BYTES
+                          ? "font-semibold text-[var(--accent-red)]"
+                          : ""
+                      }`}
+                    >
+                      {pbMarkdownBytes.toLocaleString()} /{" "}
+                      {MAX_PLAYBOOK_MARKDOWN_BYTES.toLocaleString()} bytes
+                    </span>
+                  </div>
+                  {pbError && (
+                    <div
+                      role="alert"
+                      className="flex items-start gap-1.5 rounded-[8px] border border-[var(--accent-red)]/35 bg-[var(--bg-danger-soft)] px-[9px] py-[6px] text-[11.5px] font-medium text-[var(--accent-red)]"
+                    >
+                      <AlertTriangle className="mt-[1px] size-[13px] shrink-0" />
+                      <span className="min-w-0 break-words">{pbError}</span>
+                    </div>
+                  )}
                   <button
                     type="submit"
-                    disabled={savingPb || !pbName.trim() || !pbMarkdown.trim()}
+                    disabled={savingPb}
                     className="cursor-pointer rounded-full bg-[var(--accent-blue)] py-[7px] text-[12px] font-semibold text-white hover:bg-[var(--accent-blue-hover)] disabled:opacity-50"
                   >
                     {savingPb ? "Syncing to Sprite..." : "Save SKILL.md to Sprite"}
@@ -553,8 +672,8 @@ export function GoalsView({
                 </form>
               )}
 
-              <div className="flex flex-col gap-[6px]">
-                {(workerStatus?.playbooks || []).slice(0, 5).map((pb) => (
+              <div className="flex max-h-[260px] flex-col gap-[6px] overflow-y-auto">
+                {(workerStatus?.playbooks || []).map((pb) => (
                   <div
                     key={pb.slug}
                     className="flex items-center justify-between gap-2 rounded-[10px] bg-[var(--bg-subtle)] px-[10px] py-[7px]"

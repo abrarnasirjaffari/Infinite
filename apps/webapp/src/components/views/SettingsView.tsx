@@ -65,37 +65,64 @@ interface SettingsViewProps {
 
 const FALLBACK_SETTINGS_PERMISSIONS: ScopedPermissionRule[] = [
   {
-    id: "perm_deploy",
-    tool: "fly.deploy",
-    label: "Deploy to Fly.io",
-    description: "Publish live releases via zero-key Sprites Connector",
-    mode: "ask_first",
-    risk: "high",
-    requiresRole: "owner",
-  },
-  {
-    id: "perm_email",
-    tool: "email.send",
-    label: "Send emails & Slack updates",
-    description: "External messages require exact-preview sign-off",
-    mode: "ask_first",
-    risk: "medium",
-    requiresRole: "operator",
-  },
-  {
-    id: "perm_github_pr",
-    tool: "github.draft_pr",
-    label: "Open Draft PRs (infinite[bot])",
-    description: "1-hour repo-scoped token, self-merge hard blocked",
+    id: "perm_sprite_edit",
+    tool: "sprite.read_edit",
+    label: "Read & edit code on Sprite",
+    description: "Safe workspace edits inside the isolated Fly.io Sprite sandbox.",
     mode: "allowed",
     risk: "low",
     requiresRole: "operator",
   },
   {
-    id: "perm_delete",
+    id: "perm_github_pr",
+    tool: "github.draft_pr",
+    label: "Open Draft PR as infinite[bot]",
+    description: "1-hour repo-scoped bot token; self-merge is always blocked.",
+    mode: "allowed",
+    risk: "medium",
+    requiresRole: "operator",
+  },
+  {
+    id: "perm_fly_deploy",
+    tool: "fly.deploy",
+    label: "Publish live to Fly.io",
+    description: "Snapshots Sprite first and requires Approval Firewall sign-off.",
+    mode: "ask_first",
+    risk: "high",
+    requiresRole: "owner",
+  },
+  {
+    id: "perm_email_send",
+    tool: "email.send",
+    label: "Send outbound email (AgentMail)",
+    description: "Reading mail is allowed (OTPs hidden); sending pauses for approval.",
+    mode: "ask_first",
+    risk: "high",
+    requiresRole: "owner",
+  },
+  {
+    id: "perm_social_post",
+    tool: "social.post_x",
+    label: "Post to X / social handle",
+    description: "CMO drafts freely; Approval Firewall shows exact post preview first.",
+    mode: "ask_first",
+    risk: "high",
+    requiresRole: "owner",
+  },
+  {
+    id: "perm_billing_spend",
+    tool: "billing.spend",
+    label: "Spend above soft warning (80%)",
+    description: "Alerts at 80% budget and hard-stops execution at 100% cap.",
+    mode: "ask_first",
+    risk: "high",
+    requiresRole: "owner",
+  },
+  {
+    id: "perm_destructive",
     tool: "destructive.delete",
-    label: "Delete repos, files, or databases",
-    description: "Disabled by default for deterministic safety",
+    label: "Delete repos, branches, or prod data",
+    description: "Blocked by default — agent cannot perform destructive deletes.",
     mode: "off",
     risk: "high",
     requiresRole: "owner",
@@ -218,7 +245,7 @@ export function SettingsView({
   const workosLive = authSession?.mode === "workos_live";
 
   return (
-    <div className="flex h-full min-w-0 flex-1 flex-col gap-[28px] overflow-y-auto bg-[var(--bg-app)] px-6 py-8 lg:px-[120px] lg:py-[44px]">
+    <div className="flex h-full min-w-0 flex-1 flex-col gap-[24px] overflow-y-auto bg-[var(--bg-app)] px-4 py-5 sm:gap-[28px] sm:px-6 sm:py-8 lg:px-[120px] lg:py-[44px]">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <h1 className="text-[28px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)]">
           Settings
@@ -402,7 +429,7 @@ export function SettingsView({
                       </button>
                     </div>
                   ) : (
-                    <div className="font-mono text-[12.5px] font-medium text-[var(--accent-blue)]">
+                    <div className="break-all font-mono text-[12.5px] font-medium text-[var(--accent-blue)]">
                       {acct.handle}
                     </div>
                   )}
@@ -590,6 +617,7 @@ export function SettingsView({
           ).map((perm) => (
             <div
               key={perm.id}
+              data-settings-permission-row={perm.id}
               className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] py-[12px] last:border-b-0"
             >
               <div className="min-w-0 flex-1">
@@ -607,6 +635,9 @@ export function SettingsView({
                     <button
                       key={opt.value}
                       type="button"
+                      aria-pressed={active}
+                      data-permission-id={perm.id}
+                      data-permission-mode={opt.value}
                       onClick={() => onChangePermission(perm.id, opt.value)}
                       className={`cursor-pointer rounded-full px-[11px] py-[5px] text-[12px] font-medium transition-colors ${
                         active

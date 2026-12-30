@@ -3289,42 +3289,75 @@ app.put("/api/firewall/policies/:type", (req, res) => {
 });
 
 app.post("/api/firewall/intercept", async (req, res) => {
-  const taskId = String(req.body?.taskId || tasks[0]?.id || "").trim();
+  const taskId =
+    typeof req.body?.taskId === "string"
+      ? req.body.taskId.trim()
+      : tasks[0]?.id || "";
   const task = tasks.find((t) => t.id === taskId);
   if (!task) {
     res.status(404).json({ error: "Task not found." });
     return;
   }
-  const rawType = String(req.body?.type || "deploy");
-  const type: RiskyActionType = ["deploy", "send", "pay", "delete", "submit"].includes(
-    rawType
-  )
-    ? (rawType as RiskyActionType)
-    : "deploy";
-
-  const commandPreview = String(req.body?.commandPreview || "").trim();
-  if (!commandPreview) {
-    res.status(400).json({ error: "commandPreview is required." });
+  const rawType = req.body?.type === undefined ? "deploy" : req.body.type;
+  if (
+    typeof rawType !== "string" ||
+    !["deploy", "send", "pay", "delete", "submit"].includes(rawType)
+  ) {
+    res.status(400).json({
+      error: "type must be one of: deploy, send, pay, delete, submit.",
+    });
     return;
+  }
+  const type = rawType as RiskyActionType;
+
+  const cmdCheck = validateStructuredStringField(req.body?.commandPreview, {
+    fieldName: "commandPreview",
+    maxLength: 2000,
+    required: true,
+  });
+  if (!cmdCheck.ok) {
+    res.status(cmdCheck.status).json({ error: cmdCheck.error });
+    return;
+  }
+  const commandPreview = cmdCheck.value!;
+
+  const rawEst = req.body?.estimatedCostUsd === undefined ? 0.18 : Number(req.body.estimatedCostUsd);
+  if (!Number.isFinite(rawEst) || rawEst < 0 || rawEst > 10_000) {
+    res.status(400).json({ error: "estimatedCostUsd must be a finite number between 0 and 10000." });
+    return;
+  }
+  let baselineCostUsd: number | undefined;
+  if (req.body?.baselineCostUsd !== undefined) {
+    const rawBase = Number(req.body.baselineCostUsd);
+    if (!Number.isFinite(rawBase) || rawBase < 0 || rawBase > 10_000) {
+      res.status(400).json({ error: "baselineCostUsd must be a finite number between 0 and 10000." });
+      return;
+    }
+    baselineCostUsd = rawBase;
   }
 
   const result = await firewallEngine.interceptAction({
     task,
     type,
-    title: String(req.body?.title || `Approve ${type} action`),
-    plainSummary: String(
-      req.body?.plainSummary ||
-        "Intercepted by Approval Firewall before external execution."
-    ),
+    title:
+      typeof req.body?.title === "string" && req.body.title.trim()
+        ? req.body.title.trim().slice(0, 160)
+        : `Approve ${type} action`,
+    plainSummary:
+      typeof req.body?.plainSummary === "string" && req.body.plainSummary.trim()
+        ? req.body.plainSummary.trim().slice(0, 500)
+        : "Intercepted by Approval Firewall before external execution.",
     commandPreview,
-    targetUrl: req.body?.targetUrl ? String(req.body.targetUrl) : undefined,
-    connectorName: String(req.body?.connectorName || "infinite-fly-deploy"),
-    estimatedCostUsd: Number(req.body?.estimatedCostUsd ?? 0.18),
-    baselineCostUsd:
-      req.body?.baselineCostUsd !== undefined
-        ? Number(req.body.baselineCostUsd)
-        : undefined,
+    targetUrl:
+      typeof req.body?.targetUrl === "string" ? req.body.targetUrl.trim() : undefined,
+    connectorName:
+      typeof req.body?.connectorName === "string" && req.body.connectorName.trim()
+        ? req.body.connectorName.trim().slice(0, 80)
+        : "infinite-fly-deploy",
+    estimatedCostUsd: rawEst,
+    baselineCostUsd,
     existingRepoEdit: Boolean(req.body?.existingRepoEdit),
+    skipLiveSnapshot: Boolean(req.body?.skipLiveSnapshot),
   });
 
   if (result.verdict === "held") {
@@ -3358,6 +3391,11 @@ app.post("/api/firewall/intercept", async (req, res) => {
 });
 
 app.delete("/api/firewall/grants/:taskId", (req, res) => {
+  const auth = requireOwnerRole(req, "revoke Approval Firewall task grants");
+  if (!auth.ok) {
+    res.status(auth.status).json({ error: auth.error });
+    return;
+  }
   const grantId =
     typeof req.query.grantId === "string" ? req.query.grantId : undefined;
   const removed = firewallEngine.revokeTaskGrants(req.params.taskId, grantId);
@@ -3392,7 +3430,11 @@ async function handleFirewallApprovalDecision(
     return;
   }
 
-  const decision = req.body?.decision === "approve" ? "approve" : "reject";
+  if (req.body?.decision !== "approve" && req.body?.decision !== "reject") {
+    res.status(400).json({ error: "decision must be 'approve' or 'reject'." });
+    return;
+  }
+  const decision: "approve" | "reject" = req.body.decision;
   const via = (req.body?.via || "web") as
     | "web"
     | "desktop"

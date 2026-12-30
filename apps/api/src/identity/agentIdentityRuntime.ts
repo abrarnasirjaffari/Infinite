@@ -79,6 +79,7 @@ class DedicatedAgentIdentityRuntime {
   }
 
   private persistToDisk() {
+    let tmp = "";
     try {
       fs.mkdirSync(path.dirname(AGENT_IDENTITY_STATE_PATH), {
         recursive: true,
@@ -88,11 +89,15 @@ class DedicatedAgentIdentityRuntime {
         githubLeases: this.githubLeases.slice(0, 20),
         xDrafts: this.xDrafts.slice(0, 20),
       };
-      const tmp = `${AGENT_IDENTITY_STATE_PATH}.tmp`;
+      tmp = `${AGENT_IDENTITY_STATE_PATH}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}`;
       fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), "utf8");
       fs.renameSync(tmp, AGENT_IDENTITY_STATE_PATH);
     } catch {
-      // non-fatal
+      try {
+        if (tmp && fs.existsSync(tmp)) fs.unlinkSync(tmp);
+      } catch {
+        // ignore cleanup
+      }
     }
   }
 

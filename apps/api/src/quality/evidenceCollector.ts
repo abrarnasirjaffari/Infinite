@@ -12,7 +12,12 @@ export interface CollectedSpriteEvidence {
 }
 
 function sanitizeId(raw: string): string {
-  return raw.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 64);
+  const cleaned = raw
+    .replace(/[^a-zA-Z0-9._-]/g, "_")
+    .replace(/^\.+/, "_")
+    .replace(/\.\./g, "_")
+    .slice(0, 64);
+  return cleaned && cleaned !== "." && cleaned !== ".." ? cleaned : "task";
 }
 
 /**
@@ -60,7 +65,7 @@ export async function collectSpriteQualityEvidence(input: {
     `CONTENT=""`,
     `if [ -n "$LATEST" ] && [ -f "$LATEST" ]; then CONTENT=$(head -c 6000 "$LATEST"); fi`,
     `TODO_HITS=$(grep -rnE '(TODO|FIXME|PLACEHOLDER|BROKEN|MISSING_TOGGLE|WIP_DRAFT)' . --exclude-dir=.git --exclude-dir=screenshots --exclude='.infinite-*' 2>/dev/null | head -n 5 || true)`,
-    `SECRET_HITS=$(env | grep -E '^(GEMINI_API_KEY|FLY_API_TOKEN|SPRITES_TOKEN|WORKOS_API_KEY|BOX_ACCESS_TOKEN|PINECONE_API_KEY)=' || true)`,
+    `SECRET_HITS=$(env | grep -E '^(GEMINI_API_KEY|FLY_API_TOKEN|SPRITES_TOKEN|WORKOS_API_KEY|BOX_ACCESS_TOKEN|PINECONE_API_KEY|DEEPGRAM_API_KEY|POSTHOG_API_KEY|SLACK_SIGNING_SECRET|TELEGRAM_BOT_TOKEN)=' || true)`,
     `GIT_LOG=$(git log -n 3 --oneline 2>/dev/null || echo 'no-commits')`,
     `FILE_COUNT=$(find . -maxdepth 3 -not -path './.git*' -not -path './screenshots*' -not -name '.infinite-*' -type f | wc -l | tr -d ' ')`,
     `printf '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="420"><rect width="800" height="420" fill="#0f172a"/><text x="28" y="46" fill="#f8fafc" font-family="sans-serif" font-size="20">Infinite Quality Probe — Attempt %s (%s files)</text><text x="28" y="84" fill="#94a3b8" font-family="monospace" font-size="13">Latest: %s</text></svg>' '${input.attemptNumber}' "$FILE_COUNT" "$LATEST" > '${screenshotRel}'`,

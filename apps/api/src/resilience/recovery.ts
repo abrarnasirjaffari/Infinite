@@ -15,7 +15,7 @@ import {
 } from "./stateStore.js";
 
 const RISKY_STEP_PATTERN =
-  /\b(deploy|publish|push|merge|pr\b|pay|purchase|charge|billing|delete|destroy|drop|wipe|send|email|tweet|post|submit)\b/i;
+  /\b(deploy|publish|push|force-?push|merge|pr\b|pay|purchase|charge|billing|transfer|refund|wire|invoice|delete|destroy|drop|wipe|truncate|revoke|migrate|release|send|email|tweet|post|submit)\b/i;
 
 export interface CrashRecoveryAnalysis {
   taskId: string;
@@ -64,8 +64,9 @@ export function analyzeCrashRecovery(task: AgentTask): CrashRecoveryAnalysis {
     };
   }
 
-  // 2. Check 48-hour execution horizon expiry
-  if (Date.parse(res.expiresAtIso) < Date.now()) {
+  // 2. Check 48-hour execution horizon expiry (fail closed if timestamp is invalid/NaN)
+  const expiresMs = Date.parse(res.expiresAtIso);
+  if (Number.isNaN(expiresMs) || expiresMs < Date.now()) {
     return {
       taskId: task.id,
       decision: "idle",

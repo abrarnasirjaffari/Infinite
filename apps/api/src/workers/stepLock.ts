@@ -31,7 +31,16 @@ function lockKey(taskId: string, stepId: string): string {
 }
 
 function sanitizeFilename(s: string): string {
-  return s.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80);
+  const cleaned = s
+    .replace(/[^a-zA-Z0-9._-]/g, "_")
+    .replace(/^\.+/, "_")
+    .replace(/\.\./g, "_")
+    .slice(0, 80);
+  return cleaned && cleaned !== "." && cleaned !== ".." ? cleaned : "lock";
+}
+
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
 function pruneExpiredLocks() {
@@ -67,7 +76,11 @@ export async function acquireStepLock(input: {
   }
 
   const now = Date.now();
-  const ttlMs = input.ttlMs ?? DEFAULT_LOCK_TTL_MS;
+  const rawTtl = input.ttlMs ?? DEFAULT_LOCK_TTL_MS;
+  const ttlMs =
+    typeof rawTtl === "number" && Number.isFinite(rawTtl)
+      ? Math.max(1_000, Math.min(3_600_000, Math.round(rawTtl)))
+      : DEFAULT_LOCK_TTL_MS;
   const expiresAtMs = now + ttlMs;
   const lock: StepOwnerLock = {
     taskId: input.taskId,
@@ -88,7 +101,7 @@ export async function acquireStepLock(input: {
     const payload = Buffer.from(JSON.stringify(lock), "utf8").toString("base64");
     await spriteRuntime
       .execCommand(
-        `mkdir -p '${SPRITE_LOCK_DIR}' && printf '%s' '${payload}' | base64 -d > '${file}'`
+        `mkdir -p ${shellQuote(SPRITE_LOCK_DIR)} && printf '%s' ${shellQuote(payload)} | base64 -d > ${shellQuote(file)}`
       )
       .catch(() => undefined);
   }

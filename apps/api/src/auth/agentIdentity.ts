@@ -4,6 +4,7 @@ import type {
   DedicatedAgentIdentity,
   PermissionMode,
 } from "@infinite/shared";
+import { scrubSecrets } from "../firewall/firewallEngine.js";
 
 const initialAccounts: AgentIdentityAccount[] = [
   {
@@ -102,8 +103,8 @@ export function revokeAgentIdentityAccount(
 }
 
 /**
- * Strips 2FA/OTP codes and password-reset magic links from incoming AgentMail text
- * before any AI worker ever sees the email body (Muse.ai-inspired safety rule).
+ * Strips 2FA/OTP codes, backup recovery codes, raw API keys, and password-reset
+ * magic links from incoming AgentMail text before any AI worker ever sees the body.
  */
 export function sanitizeAgentEmailBody(rawText: string): {
   sanitized: string;
@@ -112,23 +113,48 @@ export function sanitizeAgentEmailBody(rawText: string): {
   let redactedCount = 0;
   let text = rawText;
 
-  // Redact magic login / password reset URLs
+  // 1. Redact magic login / password reset / verification / OAuth / recovery URLs
   text = text.replace(
-    /https?:\/\/[^\s"'<>]*(?:reset|password|verify|magic|login|token|otp|signin)[^\s"'<>]*/gi,
+    /https?:\/\/[^\s"'<>]*(?:reset|password|verify|magic|login|token|otp|signin|sign-in|confirm|activate|recovery|invite|oauth|sso|2fa|mfa)[^\s"'<>]*/gi,
     () => {
       redactedCount += 1;
       return "[REDACTED_SENSITIVE_AUTH_LINK]";
     }
   );
 
-  // Redact 6-8 digit verification/OTP codes near verification keywords
+  // 2. Redact 4-8 digit (including hyphen/space grouped like 123-456 or 123 456) OTP codes AFTER keyword
   text = text.replace(
-    /((?:code|otp|verification|pin|passcode|2fa)[^\d]{0,24})\b(\d{4,8})\b/gi,
+    /((?:code|otp|verification|pin|passcode|2fa|mfa|security|login|sign-?in)[^\d\r\n]{0,28})\b(\d{3}[-\s]\d{3}|\d{4,8})\b/gi,
     (_m, prefix: string) => {
       redactedCount += 1;
       return `${prefix}[REDACTED_OTP_CODE]`;
     }
   );
+
+  // 3. Redact 4-8 digit OTP codes BEFORE keyword (e.g. "491820 is your verification code")
+  text = text.replace(
+    /\b(\d{3}[-\s]\d{3}|\d{4,8})\b([^\r\n]{0,28}\b(?:is your|verification|otp|one-?time|passcode|login code|security code|2fa|mfa))/gi,
+    (_m, _code: string, suffix: string) => {
+      redactedCount += 1;
+      return `[REDACTED_OTP_CODE]${suffix}`;
+    }
+  );
+
+  // 4. Redact alphanumeric recovery / backup codes near backup/recovery keywords
+  text = text.replace(
+    /((?:backup|recovery)[^\r\n]{0,24})\b([A-Z0-9]{4,5}-[A-Z0-9]{4,5}(?:-[A-Z0-9]{4,5})?)\b/gi,
+    (_m, prefix: string) => {
+      redactedCount += 1;
+      return `${prefix}[REDACTED_RECOVERY_CODE]`;
+    }
+  );
+
+  // 5. Scrub any leaked API keys / Bearer tokens / JWTs
+  const scrubbed = scrubSecrets(text);
+  if (scrubbed !== text) {
+    redactedCount += 1;
+    text = scrubbed;
+  }
 
   return { sanitized: text, redactedCount };
 }

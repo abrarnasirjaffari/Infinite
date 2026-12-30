@@ -92,10 +92,22 @@ function tsNow(): string {
  */
 export function scrubSecrets(text: string): string {
   return text
-    .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, "$1[REDACTED]")
+    .replace(/((?:Bearer|Basic)\s+)[A-Za-z0-9._~+/=-]{8,}/gi, "$1[REDACTED]")
     .replace(
-      /\b(sk|pk|pcsk|flyV1|AIza|ghp|gho|xoxb|xoxp|cfrm)[_-][A-Za-z0-9._-]{8,}\b/g,
+      /((?:x-api-key|x-goog-api-key|api-key|authorization)\s*[:=]\s*)[A-Za-z0-9._~+/=-]{8,}/gi,
+      "$1[REDACTED]"
+    )
+    .replace(
+      /\b(sk|pk|pcsk|flyV1|fm2|AIza|ghp|gho|ghs|github_pat|phc|phx|xoxb|xoxp|cfrm)[_-][A-Za-z0-9._-]{8,}\b/g,
       "$1_[REDACTED]"
+    )
+    .replace(
+      /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{8,}\b/g,
+      "[REDACTED_JWT]"
+    )
+    .replace(
+      /(https?:\/\/)([^:@\s/]+):([^@\s/]+)@/gi,
+      "$1$2:[REDACTED]@"
     )
     .replace(
       /([?&](?:key|token|api_key|secret|password)=)[^&\s]+/gi,
@@ -311,6 +323,7 @@ class ApprovalFirewallEngine {
   }
 
   private persistToDisk() {
+    let tmp = "";
     try {
       fs.mkdirSync(path.dirname(FIREWALL_AUDIT_PATH), { recursive: true });
       const payload: PersistedFirewallState = {
@@ -320,11 +333,15 @@ class ApprovalFirewallEngine {
         audit: this.audit.slice(0, 100),
         stats: this.stats,
       };
-      const tmp = `${FIREWALL_AUDIT_PATH}.tmp`;
+      tmp = `${FIREWALL_AUDIT_PATH}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}`;
       fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), "utf8");
       fs.renameSync(tmp, FIREWALL_AUDIT_PATH);
     } catch {
-      // non-fatal on read-only environments
+      try {
+        if (tmp && fs.existsSync(tmp)) fs.unlinkSync(tmp);
+      } catch {
+        // ignore cleanup
+      }
     }
   }
 
@@ -498,14 +515,25 @@ class ApprovalFirewallEngine {
     const policyToggle = this.policies.find((p) => p.type === input.type);
     const alwaysAsk = policyToggle?.enabled ?? true;
 
-    const baseline =
-      typeof input.baselineCostUsd === "number" && input.baselineCostUsd > 0
-        ? input.baselineCostUsd
-        : input.estimatedCostUsd;
+    const safeEstimatedCost =
+      typeof input.estimatedCostUsd === "number" &&
+      Number.isFinite(input.estimatedCostUsd) &&
+      input.estimatedCostUsd >= 0
+        ? input.estimatedCostUsd
+        : 0;
+    const hasExplicitBaseline =
+      typeof input.baselineCostUsd === "number" &&
+      Number.isFinite(input.baselineCostUsd) &&
+      input.baselineCostUsd >= 0;
+    const baseline = hasExplicitBaseline
+      ? input.baselineCostUsd!
+      : safeEstimatedCost;
     const costSpikePct =
       baseline > 0
-        ? Math.round(((input.estimatedCostUsd - baseline) / baseline) * 100)
-        : 0;
+        ? Math.round(((safeEstimatedCost - baseline) / baseline) * 100)
+        : safeEstimatedCost > 0
+          ? 100
+          : 0;
     const costSpikeTriggered = costSpikePct > COST_SPIKE_THRESHOLD_PCT;
 
     const commandHash = computeCommandHash({
@@ -514,10 +542,28 @@ class ApprovalFirewallEngine {
       commandPreview: input.commandPreview,
       targetUrl: input.targetUrl,
       connectorName: input.connectorName,
-      estimatedCostUsd: input.estimatedCostUsd,
+      estimatedCostUsd: safeEstimatedCost,
     });
 
-    // 1. Hard-block when WorkOS permission switch is OFF
+    // 1. Hard-block when task is already hard-stopped / budget-capped or WorkOS permission switch is OFF
+    if (
+      input.task.status === "stopped" ||
+      input.task.resilience?.budgetLedger?.hardCapTripped
+    ) {
+      this.stats.policyBlocks += 1;
+      const reason = `Blocked by Approval Firewall: task "${input.task.id}" is stopped or has reached its 100% hard budget cap.`;
+      const auditEvent = this.recordAudit({
+        taskId: input.task.id,
+        actionType: input.type,
+        outcome: "blocked_policy",
+        commandPreview: input.commandPreview,
+        commandHash,
+        actor: "Approval Firewall",
+        detail: reason,
+      });
+      return { verdict: "blocked_policy", reason, auditEvent };
+    }
+
     if (permissionMode === "off") {
       this.stats.policyBlocks += 1;
       const reason = `Blocked by WorkOS Scoped Permission ("${input.type}" is set to Off).`;
@@ -628,7 +674,7 @@ class ApprovalFirewallEngine {
     const channels = input.channels || ["web", "desktop", "telegram", "slack"];
 
     const summarySuffix = costSpikeTriggered
-      ? ` Cost-Spike Hold: estimated $${input.estimatedCostUsd.toFixed(2)} is +${costSpikePct}% above $${baseline.toFixed(2)} baseline (>20% threshold).`
+      ? ` Cost-Spike Hold: estimated $${safeEstimatedCost.toFixed(2)} is +${costSpikePct}% above $${baseline.toFixed(2)} baseline (>20% threshold).`
       : "";
 
     const approval: ApprovalRequest = {
@@ -651,7 +697,7 @@ class ApprovalFirewallEngine {
       targetUrl: input.targetUrl,
       connectorName: input.connectorName,
       snapshotId: checkpoint.id,
-      estimatedCostUsd: Number(input.estimatedCostUsd.toFixed(2)),
+      estimatedCostUsd: Number(safeEstimatedCost.toFixed(2)),
       channelsNotified: channels,
       status: "pending",
     };
@@ -659,7 +705,7 @@ class ApprovalFirewallEngine {
     approval.channelCard = buildFirewallActionCard(approval);
 
     const reason = costSpikeTriggered
-      ? `Held due to +${costSpikePct}% cost spike ($${input.estimatedCostUsd.toFixed(2)} vs $${baseline.toFixed(2)} baseline). Snapshot ${checkpoint.id} saved.`
+      ? `Held due to +${costSpikePct}% cost spike ($${safeEstimatedCost.toFixed(2)} vs $${baseline.toFixed(2)} baseline). Snapshot ${checkpoint.id} saved.`
       : `Held at Approval Firewall (${holdReason}). Locked ${commandHash} with one-time confirmToken & snapshot ${checkpoint.id}.`;
 
     const auditEvent = this.recordAudit({

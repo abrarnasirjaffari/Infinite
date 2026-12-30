@@ -134,7 +134,10 @@ function OnboardingFlowInner() {
   const [showTokenInput, setShowTokenInput] = useState(false);
   const [manualToken, setManualToken] = useState("");
 
-  // Step 2: Agent Picker + Natural Language Prompt
+  // Step 2: Core Brain Model + API Key (stored outside Sprite) & Agent Picker
+  const [coreProvider, setCoreProvider] = useState<"gemini" | "anthropic" | "openai">("gemini");
+  const [coreModel, setCoreModel] = useState("gemini-4-neon");
+  const [coreApiKey, setCoreApiKey] = useState("");
   const [goalPrompt, setGoalPrompt] = useState("");
   const [selectedAgents, setSelectedAgents] = useState<AgentBrandId[]>(() => {
     const base = AGENT_CATALOG.filter((a) => a.defaultSelected).map((a) => a.id);
@@ -347,6 +350,18 @@ function OnboardingFlowInner() {
     setInstalling(true);
     setStatusMessage(null);
     try {
+      // Save Infinite's Core Brain Model + API Key (stored securely outside Sprite)
+      await fetch(`${API_URL}/api/brain/config`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          provider: coreProvider,
+          model: coreModel,
+          apiKey: coreApiKey.trim() || undefined,
+        }),
+        signal: AbortSignal.timeout(10_000),
+      }).catch(() => undefined);
+
       const res = await fetch(`${API_URL}/api/fly/agents/install`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -707,6 +722,68 @@ function OnboardingFlowInner() {
                   </motion.button>
                 );
               })}
+            </div>
+
+            {/* Core Brain Model & API Key (Stored Securely Outside Sprite) */}
+            <div className="flex flex-col gap-4 rounded-[16px] border border-[#e2dfd5] bg-white p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <KeyRound className="size-4 text-[#2563eb]" />
+                  <h2 className="text-[15px] font-semibold text-[#1c1b18]">
+                    Infinite Core Brain Model &amp; API Key
+                  </h2>
+                </div>
+                <span className="rounded-full bg-[#dcfce7] px-2.5 py-0.5 font-mono text-[10.5px] font-semibold text-[#15803d]">
+                  Stored outside Sprite · 0 raw keys in VM
+                </span>
+              </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <select
+                  aria-label="Core Brain Provider"
+                  value={coreProvider}
+                  onChange={(e) => {
+                    const next = e.target.value as "gemini" | "anthropic" | "openai";
+                    setCoreProvider(next);
+                    setCoreModel(
+                      next === "gemini"
+                        ? "gemini-4-neon"
+                        : next === "anthropic"
+                          ? "claude-sonnet-4-5"
+                          : "gpt-5.2"
+                    );
+                  }}
+                  className="h-[40px] rounded-[10px] border border-[#dcd8cc] bg-[#f7f6f2] px-3 text-[13px] text-[#1c1b18] focus:border-[#1c1b18] focus:outline-none"
+                >
+                  <option value="gemini">Google Gemini (Recommended)</option>
+                  <option value="anthropic">Anthropic Claude</option>
+                  <option value="openai">OpenAI</option>
+                </select>
+                <select
+                  aria-label="Core Brain Model"
+                  value={coreModel}
+                  onChange={(e) => setCoreModel(e.target.value)}
+                  className="h-[40px] rounded-[10px] border border-[#dcd8cc] bg-[#f7f6f2] px-3 text-[13px] text-[#1c1b18] focus:border-[#1c1b18] focus:outline-none"
+                >
+                  {(coreProvider === "gemini"
+                    ? ["gemini-4-neon", "gemini-helium", "gemini-4-hydrogen", "gemini-2.5-pro", "gemini-2.5-flash"]
+                    : coreProvider === "anthropic"
+                      ? ["claude-opus-4-5", "claude-sonnet-4-5", "claude-haiku-4-5"]
+                      : ["gpt-5.2", "gpt-5-mini", "o4-mini"]
+                  ).map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="password"
+                  value={coreApiKey}
+                  onChange={(e) => setCoreApiKey(e.target.value)}
+                  placeholder="API Key (optional — or use Zero-Key Connector)"
+                  aria-label="Core Brain API Key"
+                  className="h-[40px] rounded-[10px] border border-[#dcd8cc] bg-[#f7f6f2] px-3 text-[13px] text-[#1c1b18] placeholder:text-[#8c897e] focus:border-[#1c1b18] focus:outline-none"
+                />
+              </div>
             </div>
 
             {/* Compact Obsidian Zero-Key AI Credits + Install Bar */}

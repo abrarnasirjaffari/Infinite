@@ -1,5 +1,6 @@
 import type {
   AgentIdentityId,
+  AgentModelSettings,
   AgentProfile,
   AgentTask,
   ApprovalScope,
@@ -10,9 +11,12 @@ import type {
   ChannelPairingCode,
   ChannelPlatform,
   ChannelStatusSummary,
+  CoreBrainConfig,
+  CoreBrainProvider,
   DedicatedAgentIdentity,
   DeepgramVoiceStatus,
   DoctorReport,
+  ExecutiveRole,
   FirewallStatusSummary,
   InstantCommandAction,
   InstantCommandResult,
@@ -25,6 +29,7 @@ import type {
   ProjectContext,
   ProjectMode,
   RiskyActionType,
+  RoleDefaultAssignment,
   ScopedPermissionRule,
   SpeedClockSummary,
   SpriteCheckpoint,
@@ -34,6 +39,7 @@ import type {
   TaskTimeBudget,
   TaskTimeWindowOption,
   TeachPlaybook,
+  ThinkingEffort,
   VoicePartialPrewarmResult,
   WorkerCliEngine,
   WorkerRuntimeStatus,
@@ -1047,4 +1053,124 @@ export async function trackTelemetryEvent(
   } catch {
     return null;
   }
+}
+
+// === Phase 2: Core Brain Config, Per-Agent Models, Sprite Auto-Detect & Live Swaps ===
+
+export async function saveCoreBrainConfig(input: {
+  provider?: CoreBrainProvider;
+  model?: string;
+  apiKey?: string;
+}): Promise<{
+  coreBrain: CoreBrainConfig;
+  brainStatus: BrainStatusInfo;
+  modelSettings: AgentModelSettings;
+}> {
+  return requestJson(
+    "/api/brain/config",
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    },
+    "Failed to save Core Brain model configuration"
+  );
+}
+
+export async function saveAgentAdapterConfig(input: {
+  engine?: WorkerCliEngine;
+  model?: string;
+  customModelId?: string;
+  thinkingEffort?: ThinkingEffort;
+  roleDefaults?: Partial<Record<ExecutiveRole, RoleDefaultAssignment>>;
+}): Promise<{
+  modelSettings: AgentModelSettings;
+  workers: WorkerRuntimeStatus;
+}> {
+  return requestJson(
+    "/api/workers/config",
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    },
+    "Failed to save agent model configuration"
+  );
+}
+
+export async function detectSpriteModels(engine: WorkerCliEngine): Promise<{
+  engine: WorkerCliEngine;
+  models: string[];
+  source: "sprite_cli" | "gemini_api" | "curated";
+  detectedAt: string;
+  modelSettings?: AgentModelSettings;
+}> {
+  return requestJson(
+    `/api/workers/models?engine=${encodeURIComponent(engine)}`,
+    { cache: "no-store" },
+    `Failed to auto-detect models for ${engine}`,
+    LONG_API_TIMEOUT_MS
+  );
+}
+
+export async function mintPrivateAgentLaunchLink(
+  engine: WorkerCliEngine
+): Promise<{
+  engine: WorkerCliEngine;
+  spriteName: string;
+  targetUrl: string;
+  signedLaunchPath: string;
+  expiresAt: string;
+  ownerOnly: true;
+  sshFallbackCommand: string;
+}> {
+  return requestJson(
+    "/api/workers/launch-link",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ engine }),
+    },
+    `Failed to mint private launch link for ${engine}`
+  );
+}
+
+export async function swapTaskStepAssignment(
+  taskId: string,
+  stepId: string,
+  patch: {
+    engine?: WorkerCliEngine;
+    model?: string;
+    thinkingEffort?: ThinkingEffort;
+  }
+): Promise<{ task: AgentTask }> {
+  return requestJson(
+    `/api/tasks/${encodeURIComponent(taskId)}/steps/${encodeURIComponent(stepId)}/assignment`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    },
+    "Failed to swap ticket assignment"
+  );
+}
+
+export async function swapTaskWorkerAssignment(
+  taskId: string,
+  workerId: string,
+  patch: {
+    engine?: WorkerCliEngine;
+    model?: string;
+    thinkingEffort?: ThinkingEffort;
+  }
+): Promise<{ task: AgentTask }> {
+  return requestJson(
+    `/api/tasks/${encodeURIComponent(taskId)}/workers/${encodeURIComponent(workerId)}/assignment`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    },
+    "Failed to swap role assignment"
+  );
 }

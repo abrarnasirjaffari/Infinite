@@ -1,5 +1,9 @@
 import type { BrainStatusInfo } from "@infinite/shared";
 import { spriteRuntime } from "../sprites/service.js";
+import {
+  getAgentModelSettings,
+  getRuntimeCoreBrainApiKey,
+} from "../workers/modelConfig.js";
 
 export type GeminiTransport =
   | "gemini_direct"
@@ -154,6 +158,14 @@ function extractTextFromRaw(
 export class GeminiClient {
   /** Primary model for fast checks & standard planning (default: gemini-helium) */
   get primaryModel(): string {
+    const settings = getAgentModelSettings();
+    if (
+      settings.coreBrain.provider === "gemini" &&
+      settings.coreBrain.model &&
+      !process.env.GEMINI_PRIMARY_MODEL?.trim()
+    ) {
+      return settings.coreBrain.model;
+    }
     return (
       process.env.GEMINI_PRIMARY_MODEL?.trim() ||
       process.env.GEMINI_FAST_MODEL?.trim() ||
@@ -187,7 +199,10 @@ export class GeminiClient {
   }
 
   private get directApiKey(): string {
-    return (process.env.GEMINI_API_KEY || "").trim();
+    return (
+      getRuntimeCoreBrainApiKey("gemini") ||
+      (process.env.GEMINI_API_KEY || "").trim()
+    );
   }
 
   private get preferSpriteConnector(): boolean {
@@ -236,12 +251,17 @@ export class GeminiClient {
   async getStatus(): Promise<BrainStatusInfo> {
     const checkedAt = new Date().toISOString();
     const hasDirectKey = this.directApiKey.length > 0;
+    const modelSettings = getAgentModelSettings();
     const base = {
       primaryModel: this.primaryModel,
       advancedModel: this.advancedModel,
       fallbackModel: this.fallbackModel,
       plannerModel: this.advancedModel,
       fastCheckModel: this.primaryModel,
+      coreProvider: modelSettings.coreBrain.provider,
+      coreModel: modelSettings.coreBrain.model,
+      apiKeyConfigured: modelSettings.coreBrain.apiKeyConfigured || hasDirectKey,
+      apiKeyHint: modelSettings.coreBrain.apiKeyHint,
       keysOutsideSprite: true,
       checkedAt,
     };

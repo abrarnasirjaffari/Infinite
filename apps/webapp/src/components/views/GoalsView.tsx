@@ -8,7 +8,9 @@ import type {
   DoctorReport,
   SpeedClockSummary,
   SpriteStatusInfo,
+  ThinkingEffort,
   WorkerCliEngine,
+  WorkerProgressEvent,
   WorkerRuntimeStatus,
 } from "@infinite/shared";
 import {
@@ -37,6 +39,7 @@ interface GoalsViewProps {
   spriteStatus: SpriteStatusInfo | null;
   brainStatus: BrainStatusInfo | null;
   workerStatus: WorkerRuntimeStatus | null;
+  workerProgress?: WorkerProgressEvent[];
   lessons: BugFixLesson[];
   speedClocks: SpeedClockSummary | null;
   doctorReport: DoctorReport | null;
@@ -46,6 +49,24 @@ interface GoalsViewProps {
   onRestoreCheckpoint: (checkpointId: string) => Promise<void>;
   onRecoverTask: () => Promise<void>;
   onExtendHorizon?: (taskId: string, hours?: number) => Promise<void>;
+  onSwapStepAssignment?: (
+    taskId: string,
+    stepId: string,
+    patch: {
+      engine?: WorkerCliEngine;
+      model?: string;
+      thinkingEffort?: ThinkingEffort;
+    }
+  ) => Promise<void>;
+  onSwapWorkerAssignment?: (
+    taskId: string,
+    workerId: string,
+    patch: {
+      engine?: WorkerCliEngine;
+      model?: string;
+      thinkingEffort?: ThinkingEffort;
+    }
+  ) => Promise<void>;
   onRunDoctor: () => Promise<void>;
   onSavePlaybook: (input: {
     name: string;
@@ -85,6 +106,7 @@ export function GoalsView({
   spriteStatus,
   brainStatus,
   workerStatus,
+  workerProgress = [],
   lessons,
   speedClocks,
   doctorReport,
@@ -94,6 +116,8 @@ export function GoalsView({
   onRestoreCheckpoint,
   onRecoverTask,
   onExtendHorizon,
+  onSwapStepAssignment,
+  onSwapWorkerAssignment,
   onRunDoctor,
   onSavePlaybook,
   onDeletePlaybook,
@@ -106,6 +130,10 @@ export function GoalsView({
   const [pbError, setPbError] = useState<string | null>(null);
   const [savingPb, setSavingPb] = useState(false);
   const [runningDoctor, setRunningDoctor] = useState(false);
+  const [editingStepId, setEditingStepId] = useState<string | null>(null);
+  const [editingWorkerId, setEditingWorkerId] = useState<string | null>(null);
+  const [expandedDiffKey, setExpandedDiffKey] = useState<string | null>(null);
+  const platformsList = workerStatus?.installedPlatforms || [];
 
   const pbMarkdownBytes = utf8ByteLength(pbMarkdown);
 
@@ -388,26 +416,106 @@ export function GoalsView({
                                 step.fallbackFromNative
                               );
                               return (
-                                <div className="mt-[2px] flex flex-wrap items-center gap-[6px]">
-                                  <span className="inline-flex items-center rounded-full bg-[var(--bg-subtle)] px-[8px] py-[1.5px] text-[11px] font-medium text-[var(--ink-primary)]">
-                                    Using: {step.worker}
-                                  </span>
-                                  {modeMeta && (
-                                    <span
-                                      className={`inline-flex items-center gap-[4px] rounded-full border px-[7px] py-[1px] text-[10.5px] font-medium ${modeMeta.pillClass}`}
+                                <div className="mt-[2px] flex flex-col gap-[6px]">
+                                  <div className="flex flex-wrap items-center gap-[6px]">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setEditingStepId((cur) =>
+                                          cur === step.id ? null : step.id
+                                        )
+                                      }
+                                      title="Click to swap platform, model, or thinking effort live"
+                                      className="inline-flex cursor-pointer items-center gap-[4px] rounded-full bg-[var(--bg-subtle)] px-[8px] py-[1.5px] text-[11px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--accent-blue)]/12 hover:text-[var(--accent-blue)]"
                                     >
+                                      Using: {step.worker}
+                                      {step.model ? ` · ${step.model}` : ""}
+                                      {step.thinkingEffort ? ` (${step.thinkingEffort})` : ""}
+                                    </button>
+                                    {modeMeta && (
                                       <span
-                                        className={`size-[5px] rounded-full ${modeMeta.dotClass}`}
-                                        aria-hidden="true"
-                                      />
-                                      {modeMeta.shortLabel}
-                                    </span>
-                                  )}
-                                  {step.selectionReason && (
-                                    <span className="text-[11.5px] text-[var(--ink-secondary)]">
-                                      — {step.selectionReason}
-                                    </span>
-                                  )}
+                                        className={`inline-flex items-center gap-[4px] rounded-full border px-[7px] py-[1px] text-[10.5px] font-medium ${modeMeta.pillClass}`}
+                                      >
+                                        <span
+                                          className={`size-[5px] rounded-full ${modeMeta.dotClass}`}
+                                          aria-hidden="true"
+                                        />
+                                        {modeMeta.shortLabel}
+                                      </span>
+                                    )}
+                                    {step.selectionReason && (
+                                      <span className="text-[11.5px] text-[var(--ink-secondary)]">
+                                        — {step.selectionReason}
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  {editingStepId === step.id &&
+                                    onSwapStepAssignment && (
+                                      <div className="flex flex-wrap items-center gap-[6px] rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-card)] p-[8px]">
+                                        <select
+                                          aria-label="Swap ticket platform"
+                                          value={step.engine || "claude-code"}
+                                          onChange={(e) => {
+                                            const eng = e.target.value as WorkerCliEngine;
+                                            const p = platformsList.find((x) => x.engine === eng);
+                                            void onSwapStepAssignment(task.id, step.id, {
+                                              engine: eng,
+                                              model: p?.defaultModel,
+                                            });
+                                          }}
+                                          className="rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-app)] px-[7px] py-[4px] text-[11.5px] text-[var(--ink-primary)]"
+                                        >
+                                          {platformsList.map((p) => (
+                                            <option key={p.engine} value={p.engine}>
+                                              {p.label}
+                                            </option>
+                                          ))}
+                                        </select>
+                                        <select
+                                          aria-label="Swap ticket model"
+                                          value={step.model || ""}
+                                          onChange={(e) =>
+                                            void onSwapStepAssignment(task.id, step.id, {
+                                              model: e.target.value,
+                                            })
+                                          }
+                                          className="rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-app)] px-[7px] py-[4px] text-[11.5px] text-[var(--ink-primary)]"
+                                        >
+                                          <option value="">Default model</option>
+                                          {(
+                                            platformsList.find(
+                                              (p) => p.engine === (step.engine || "claude-code")
+                                            )?.availableModels || []
+                                          ).map((m) => (
+                                            <option key={m} value={m}>
+                                              {m}
+                                            </option>
+                                          ))}
+                                        </select>
+                                        <select
+                                          aria-label="Swap ticket thinking effort"
+                                          value={step.thinkingEffort || "medium"}
+                                          onChange={(e) =>
+                                            void onSwapStepAssignment(task.id, step.id, {
+                                              thinkingEffort: e.target.value as ThinkingEffort,
+                                            })
+                                          }
+                                          className="rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-app)] px-[7px] py-[4px] text-[11.5px] capitalize text-[var(--ink-primary)]"
+                                        >
+                                          <option value="low">Low</option>
+                                          <option value="medium">Medium</option>
+                                          <option value="high">High</option>
+                                        </select>
+                                        <button
+                                          type="button"
+                                          onClick={() => setEditingStepId(null)}
+                                          className="cursor-pointer rounded-full bg-[var(--bg-subtle)] px-[8px] py-[3px] text-[11px] font-medium text-[var(--ink-secondary)]"
+                                        >
+                                          Done
+                                        </button>
+                                      </div>
+                                    )}
                                 </div>
                               );
                             })()}
@@ -431,6 +539,114 @@ export function GoalsView({
                   );
                 })}
               </div>
+
+              {/* Live Streaming Worker Progress & Multi-File Diffs */}
+              {(workerProgress.length > 0 || (task.workerRuns && task.workerRuns.length > 0)) && (
+                <div className="mt-[10px] flex flex-col gap-[12px] rounded-[18px] border border-[var(--border-card)] bg-[var(--bg-card)] p-[16px]">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-[7px]">
+                      <Activity className="size-[15px] text-[var(--accent-blue)]" />
+                      <h3 className="text-[14.5px] font-semibold text-[var(--ink-primary)]">
+                        Live Worker Progress &amp; File Diffs
+                      </h3>
+                    </div>
+                    <span className="text-[11.5px] text-[var(--ink-secondary)]">
+                      {task.workerRuns?.length || 0} run(s)
+                    </span>
+                  </div>
+
+                  {workerProgress.length > 0 && (
+                    <div className="flex flex-col gap-[4px] rounded-[12px] bg-[var(--bg-subtle)] p-[10px] font-mono text-[11.5px]">
+                      {workerProgress.slice(0, 4).map((ev, i) => (
+                        <div
+                          key={`${ev.stepId}_${ev.phase}_${i}`}
+                          className="flex items-start justify-between gap-2 text-[var(--ink-primary)]"
+                        >
+                          <span className="truncate">
+                            <span className="font-semibold text-[var(--accent-blue)]">
+                              [{ev.engine}{ev.model ? `:${ev.model}` : ""}]
+                            </span>{" "}
+                            {ev.line || `${ev.phase} — ${ev.stepTitle}`}
+                          </span>
+                          <span className="shrink-0 text-[10.5px] text-[var(--ink-secondary)]">
+                            {ev.phase}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {(task.workerRuns || []).slice(0, 4).map((run) => (
+                    <div
+                      key={run.id}
+                      className="flex flex-col gap-[6px] rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-app)] p-[12px]"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
+                        <div className="flex flex-wrap items-center gap-[6px]">
+                          <span className="font-semibold text-[var(--ink-primary)]">
+                            {run.stepTitle}
+                          </span>
+                          <span className="rounded-full bg-[var(--bg-subtle)] px-[7px] py-[1px] text-[10.5px] text-[var(--ink-secondary)]">
+                            {run.engine}
+                            {run.model ? ` · ${run.model}` : ""}
+                          </span>
+                        </div>
+                        <span className="text-[11px] text-[var(--ink-secondary)]">
+                          {run.filesTouched.length} file(s) · {run.durationMs}ms
+                        </span>
+                      </div>
+
+                      {run.diffs && run.diffs.length > 0 ? (
+                        <div className="flex flex-col gap-[4px]">
+                          {run.diffs.map((d) => {
+                            const diffKey = `${run.id}:${d.path}`;
+                            const isExpanded = expandedDiffKey === diffKey;
+                            return (
+                              <div key={diffKey} className="flex flex-col gap-[4px]">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedDiffKey(isExpanded ? null : diffKey)
+                                  }
+                                  className="flex cursor-pointer items-center justify-between gap-2 rounded-[8px] bg-[var(--bg-subtle)] px-[8px] py-[4px] text-left font-mono text-[11.5px] hover:bg-[var(--bg-active-row)]"
+                                >
+                                  <span className="truncate text-[var(--ink-primary)]">
+                                    {d.path}
+                                  </span>
+                                  <span className="flex shrink-0 items-center gap-[6px]">
+                                    <span className="text-[var(--accent-green)]">
+                                      +{d.additions}
+                                    </span>
+                                    <span className="text-[var(--accent-red)]">
+                                      -{d.deletions}
+                                    </span>
+                                  </span>
+                                </button>
+                                {isExpanded && d.patchPreview && (
+                                  <pre className="max-h-[180px] overflow-auto rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-card)] p-[8px] font-mono text-[10.5px] leading-[1.45] text-[var(--ink-secondary)]">
+                                    {d.patchPreview}
+                                  </pre>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <div className="flex flex-wrap gap-[5px]">
+                          {run.filesTouched.map((f) => (
+                            <span
+                              key={f}
+                              className="rounded-[6px] bg-[var(--bg-subtle)] px-[7px] py-[2px] font-mono text-[11px] text-[var(--ink-secondary)]"
+                            >
+                              {f}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
             </>
           )}
         </div>
@@ -554,7 +770,21 @@ export function GoalsView({
                       <span className="truncate text-[13px] font-medium text-[var(--ink-primary)]">
                         {worker.role.replace(/^(CEO|CTO|CFO|CMO)\s*·\s*/i, "")}{" "}
                         · {worker.engine}
+                        {worker.model ? ` (${worker.model})` : ""}
                       </span>
+                      {onSwapWorkerAssignment && task && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setEditingWorkerId((cur) =>
+                              cur === worker.id ? null : worker.id
+                            )
+                          }
+                          className="cursor-pointer rounded-full bg-[var(--bg-subtle)] px-[7px] py-[1px] text-[10px] font-medium text-[var(--accent-blue)] hover:bg-[var(--accent-blue)]/12"
+                        >
+                          Swap
+                        </button>
+                      )}
                       {(() => {
                         const modeMeta = getExecutionModeMeta(
                           worker.executionMode
@@ -568,6 +798,48 @@ export function GoalsView({
                         ) : null;
                       })()}
                     </div>
+                    {editingWorkerId === worker.id &&
+                      onSwapWorkerAssignment &&
+                      task && (
+                        <div className="mt-[6px] flex flex-wrap items-center gap-[5px]">
+                          <select
+                            aria-label="Swap worker platform"
+                            defaultValue=""
+                            onChange={(e) => {
+                              if (!e.target.value) return;
+                              const eng = e.target.value as WorkerCliEngine;
+                              const p = platformsList.find((x) => x.engine === eng);
+                              void onSwapWorkerAssignment(task.id, worker.id, {
+                                engine: eng,
+                                model: p?.defaultModel,
+                              });
+                              setEditingWorkerId(null);
+                            }}
+                            className="rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-app)] px-[6px] py-[3px] text-[11px] text-[var(--ink-primary)]"
+                          >
+                            <option value="">Swap platform…</option>
+                            {platformsList.map((p) => (
+                              <option key={p.engine} value={p.engine}>
+                                {p.label}
+                              </option>
+                            ))}
+                          </select>
+                          <select
+                            aria-label="Swap worker effort"
+                            value={worker.thinkingEffort || "medium"}
+                            onChange={(e) =>
+                              void onSwapWorkerAssignment(task.id, worker.id, {
+                                thinkingEffort: e.target.value as ThinkingEffort,
+                              })
+                            }
+                            className="rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-app)] px-[6px] py-[3px] text-[11px] capitalize text-[var(--ink-primary)]"
+                          >
+                            <option value="low">Low</option>
+                            <option value="medium">Medium</option>
+                            <option value="high">High</option>
+                          </select>
+                        </div>
+                      )}
                     {worker.selectionReason && (
                       <p className="mt-[2px] text-[11px] text-[var(--accent-blue)]">
                         {worker.selectionReason}

@@ -61,6 +61,19 @@ import {
   normalizeWorkerEngine,
 } from "./workers/cliRunner.js";
 import {
+  CURATED_CORE_BRAIN_MODELS,
+  CURATED_ENGINE_MODELS,
+  detectSpriteModelsForEngine,
+  getAgentModelSettings,
+  isValidCoreBrainProvider,
+  isValidThinkingEffort,
+  mintPrivateAgentLaunchLink,
+  sanitizeModelId,
+  updateAgentAdapterSettings,
+  updateCoreBrainConfig,
+  verifyPrivateAgentLaunchToken,
+} from "./workers/modelConfig.js";
+import {
   detectInstantCommand,
   executeInstantCommand,
 } from "./workers/instantCommands.js";
@@ -704,11 +717,23 @@ async function runTaskMilestonesFromIndex(
             workerId: ticketWorkerId,
             projectContext: task.projectContext,
             preferredEngine,
+            preferredModel:
+              step.model ||
+              ownerWorker?.model ||
+              task.agentPreferences?.model,
+            thinkingEffort:
+              step.thinkingEffort ||
+              ownerWorker?.thinkingEffort ||
+              task.agentPreferences?.thinkingEffort,
             priorStepsSummary: completedPriorSteps || undefined,
             onLockChanged: () => {
               if (isTaskStopped(task)) return;
               task.activeLocks = listActiveStepLocks(task.id);
               broadcast("task:update", task);
+            },
+            onProgress: (ev) => {
+              if (isTaskStopped(task)) return;
+              broadcast("worker:progress", ev);
             },
             onEngineMode: (modeInfo) => {
               if (isTaskStopped(task)) return;
@@ -718,9 +743,15 @@ async function runTaskMilestonesFromIndex(
                   : modeInfo.executionMode;
               step.fallbackFromNative =
                 modeInfo.fallbackFromNative || undefined;
+              if (modeInfo.model) step.model = modeInfo.model;
+              if (modeInfo.thinkingEffort) {
+                step.thinkingEffort = modeInfo.thinkingEffort;
+              }
               task.activeEngine = {
                 engine: modeInfo.engine,
                 label: modeInfo.label,
+                model: modeInfo.model,
+                thinkingEffort: modeInfo.thinkingEffort,
                 executionMode: modeInfo.executionMode,
                 selectionReason: step.selectionReason,
                 fallbackFromNative: modeInfo.fallbackFromNative || undefined,
@@ -737,7 +768,7 @@ async function runTaskMilestonesFromIndex(
                         ? "Zero-Key Sprite Connector fallback"
                         : "Zero-Key Sprite Connector"
                       : modeInfo.executionMode;
-                task.statusHeadline = `Using ${modeInfo.label} (${modeTag}) — "${step.title}"`;
+                task.statusHeadline = `Using ${modeInfo.label}${modeInfo.model ? ` · ${modeInfo.model}` : ""} (${modeTag}) — "${step.title}"`;
               }
               broadcast("task:update", task);
             },
@@ -745,12 +776,22 @@ async function runTaskMilestonesFromIndex(
           if (isTaskStopped(task)) return;
           step.executionMode = runRecord.executionMode;
           step.fallbackFromNative = runRecord.fallbackFromNative || undefined;
+          if (runRecord.model) step.model = runRecord.model;
+          if (runRecord.thinkingEffort) {
+            step.thinkingEffort = runRecord.thinkingEffort;
+          }
           if (ownerWorker) {
             ownerWorker.executionMode = runRecord.executionMode;
+            if (runRecord.model) ownerWorker.model = runRecord.model;
+            if (runRecord.thinkingEffort) {
+              ownerWorker.thinkingEffort = runRecord.thinkingEffort;
+            }
           }
           task.activeEngine = {
             engine: runRecord.engine,
             label: engineToDisplayName(runRecord.engine),
+            model: runRecord.model,
+            thinkingEffort: runRecord.thinkingEffort,
             executionMode: runRecord.executionMode,
             selectionReason: step.selectionReason,
             fallbackFromNative: runRecord.fallbackFromNative || undefined,
@@ -2027,6 +2068,58 @@ app.get("/api/brain/status", async (_req, res) => {
   res.json(status);
 });
 
+app.get("/api/brain/config", (_req, res) => {
+  const settings = getAgentModelSettings();
+  res.json({
+    coreBrain: settings.coreBrain,
+    curatedModels: CURATED_CORE_BRAIN_MODELS,
+  });
+});
+
+app.put("/api/brain/config", async (req, res) => {
+  try {
+    const rawProvider = req.body?.provider;
+    if (rawProvider !== undefined && !isValidCoreBrainProvider(rawProvider)) {
+      res.status(400).json({
+        error: 'provider must be "gemini", "anthropic", or "openai".',
+      });
+      return;
+    }
+    const rawModel = req.body?.model;
+    if (rawModel !== undefined && !sanitizeModelId(rawModel)) {
+      res.status(400).json({
+        error: "model must be a valid model identifier (alphanumeric, ., _, :, /, -).",
+      });
+      return;
+    }
+    const rawApiKey = req.body?.apiKey;
+    if (rawApiKey !== undefined && typeof rawApiKey !== "string") {
+      res.status(400).json({ error: "apiKey must be a string." });
+      return;
+    }
+    const settings = updateCoreBrainConfig({
+      provider: rawProvider,
+      model: rawModel,
+      apiKey: rawApiKey,
+    });
+    const brainStatus = await geminiClient.getStatus();
+    const workers = await getWorkerRuntimeStatus(false);
+    broadcast("workers:update", workers);
+    res.json({
+      coreBrain: settings.coreBrain,
+      brainStatus,
+      modelSettings: settings,
+    });
+  } catch (err) {
+    res.status(500).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : "Failed to save core brain configuration.",
+    });
+  }
+});
+
 app.post("/api/brain/inspect-project", async (req, res) => {
   try {
     const mode = req.body?.mode as ProjectMode | undefined;
@@ -2168,6 +2261,253 @@ app.get("/api/workers/status", async (req, res) => {
         err instanceof Error ? err.message : "Failed to inspect Sprite workers",
     });
   }
+});
+
+app.get("/api/workers/config", (_req, res) => {
+  res.json({
+    modelSettings: getAgentModelSettings(),
+    curatedEngineModels: CURATED_ENGINE_MODELS,
+    curatedCoreModels: CURATED_CORE_BRAIN_MODELS,
+  });
+});
+
+app.put("/api/workers/config", async (req, res) => {
+  try {
+    const rawEngine = req.body?.engine;
+    if (rawEngine !== undefined && !isValidWorkerCliEngine(rawEngine)) {
+      res.status(400).json({
+        error: `Unsupported engine. Supported: ${ALL_WORKER_ENGINES.join(", ")}.`,
+      });
+      return;
+    }
+    if (
+      req.body?.thinkingEffort !== undefined &&
+      !isValidThinkingEffort(req.body.thinkingEffort)
+    ) {
+      res.status(400).json({
+        error: 'thinkingEffort must be "low", "medium", or "high".',
+      });
+      return;
+    }
+    const modelSettings = updateAgentAdapterSettings({
+      engine: rawEngine,
+      model: req.body?.model,
+      customModelId: req.body?.customModelId,
+      thinkingEffort: req.body?.thinkingEffort,
+      roleDefaults: req.body?.roleDefaults,
+    });
+    const workers = await getWorkerRuntimeStatus(false);
+    broadcast("workers:update", workers);
+    res.json({ modelSettings, workers });
+  } catch (err) {
+    res.status(500).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : "Failed to update agent model configuration.",
+    });
+  }
+});
+
+app.get("/api/workers/models", async (req, res) => {
+  try {
+    const rawEngine = String(req.query.engine || "gemini").trim();
+    if (!isValidWorkerCliEngine(rawEngine)) {
+      res.status(400).json({
+        error: `Unsupported engine "${rawEngine}". Supported: ${ALL_WORKER_ENGINES.join(", ")}.`,
+      });
+      return;
+    }
+    let geminiLiveModels: string[] | undefined;
+    if (rawEngine === "gemini") {
+      const listed = await geminiClient.listAvailableModels().catch(() => null);
+      if (listed?.models?.length) geminiLiveModels = listed.models;
+    }
+    const detected = await detectSpriteModelsForEngine(
+      rawEngine,
+      geminiLiveModels
+    );
+    const workers = await getWorkerRuntimeStatus(false);
+    broadcast("workers:update", workers);
+    res.json({ ...detected, modelSettings: workers.modelSettings });
+  } catch (err) {
+    res.status(500).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : "Failed to auto-detect models from Sprite.",
+    });
+  }
+});
+
+app.post("/api/workers/launch-link", async (req, res) => {
+  const session = await getAuthSessionFromRequest(req);
+  if (session.mode === "workos_live" && !session.authenticated) {
+    res.status(401).json({
+      error: "Sign in with WorkOS as the workspace owner to mint private Sprite agent links.",
+    });
+    return;
+  }
+  const rawEngine = String(req.body?.engine || "").trim();
+  if (!isValidWorkerCliEngine(rawEngine)) {
+    res.status(400).json({
+      error: `Unsupported engine "${rawEngine}". Supported: ${ALL_WORKER_ENGINES.join(", ")}.`,
+    });
+    return;
+  }
+  const ownerEmail = session.user?.email || profile.email || "owner@infinite.local";
+  const link = mintPrivateAgentLaunchLink({
+    engine: rawEngine,
+    ownerEmail,
+  });
+  res.json(link);
+});
+
+app.get("/api/workers/launch/:engine", (req, res) => {
+  const rawEngine = String(req.params.engine || "").trim();
+  const token = String(req.query.token || "").trim();
+  if (!isValidWorkerCliEngine(rawEngine) || !token) {
+    res.status(400).json({ error: "Valid engine and signed owner token are required." });
+    return;
+  }
+  const verified = verifyPrivateAgentLaunchToken(token, rawEngine);
+  if (!verified.ok) {
+    res.status(403).json({ error: verified.error });
+    return;
+  }
+  res.redirect(302, verified.targetUrl);
+});
+
+app.put("/api/tasks/:id/steps/:stepId/assignment", (req, res) => {
+  const task = tasks.find((t) => t.id === req.params.id);
+  if (!task) {
+    res.status(404).json({ error: "Task not found." });
+    return;
+  }
+  const step = task.checklist.find((s) => s.id === req.params.stepId);
+  if (!step) {
+    res.status(404).json({ error: "Step not found." });
+    return;
+  }
+  if (req.body?.engine !== undefined) {
+    if (!isValidWorkerCliEngine(req.body.engine)) {
+      res.status(400).json({ error: "Invalid agent engine." });
+      return;
+    }
+    step.engine = req.body.engine;
+    step.worker = engineToDisplayName(req.body.engine);
+    step.selectionReason = "Live swap in Goals";
+  }
+  if (req.body?.model !== undefined) {
+    if (req.body.model === "" || req.body.model === null) {
+      step.model = undefined;
+    } else {
+      const cleanModel = sanitizeModelId(req.body.model);
+      if (!cleanModel) {
+        res.status(400).json({ error: "Invalid model identifier." });
+        return;
+      }
+      step.model = cleanModel;
+    }
+  }
+  if (req.body?.thinkingEffort !== undefined) {
+    if (!isValidThinkingEffort(req.body.thinkingEffort)) {
+      res.status(400).json({ error: 'thinkingEffort must be "low", "medium", or "high".' });
+      return;
+    }
+    step.thinkingEffort = req.body.thinkingEffort;
+  }
+  step.updatedAt = tsNow();
+  task.logs.push({
+    id: `l_${Date.now()}_swap`,
+    timestamp: tsNow(),
+    actor: "Live Assignment",
+    level: "info",
+    message: `Swapped "${step.title}" → ${step.worker}${step.model ? ` (${step.model})` : ""}${step.thinkingEffort ? ` · ${step.thinkingEffort} effort` : ""}`,
+  });
+  void persistTaskState(task);
+  broadcast("task:update", task);
+  res.json({ task, step });
+});
+
+app.put("/api/tasks/:id/workers/:workerId/assignment", (req, res) => {
+  const task = tasks.find((t) => t.id === req.params.id);
+  if (!task) {
+    res.status(404).json({ error: "Task not found." });
+    return;
+  }
+  const worker = task.workers.find((w) => w.id === req.params.workerId);
+  if (!worker) {
+    res.status(404).json({ error: "Worker not found." });
+    return;
+  }
+  if (req.body?.engine !== undefined) {
+    if (!isValidWorkerCliEngine(req.body.engine)) {
+      res.status(400).json({ error: "Invalid agent engine." });
+      return;
+    }
+    worker.engine = engineToDisplayName(req.body.engine);
+    worker.selectionReason = "Live role swap in Goals";
+    for (const step of task.checklist) {
+      if (
+        step.status === "remaining" &&
+        step.executiveRole &&
+        step.executiveRole === worker.executiveRole
+      ) {
+        step.engine = req.body.engine;
+        step.worker = worker.engine;
+      }
+    }
+  }
+  if (req.body?.model !== undefined) {
+    if (req.body.model === "" || req.body.model === null) {
+      worker.model = undefined;
+      for (const step of task.checklist) {
+        if (
+          step.status === "remaining" &&
+          step.executiveRole &&
+          step.executiveRole === worker.executiveRole
+        ) {
+          step.model = undefined;
+        }
+      }
+    } else {
+      const cleanModel = sanitizeModelId(req.body.model);
+      if (!cleanModel) {
+        res.status(400).json({ error: "Invalid model identifier." });
+        return;
+      }
+      worker.model = cleanModel;
+      for (const step of task.checklist) {
+        if (
+          step.status === "remaining" &&
+          step.executiveRole &&
+          step.executiveRole === worker.executiveRole
+        ) {
+          step.model = cleanModel;
+        }
+      }
+    }
+  }
+  if (req.body?.thinkingEffort !== undefined) {
+    if (!isValidThinkingEffort(req.body.thinkingEffort)) {
+      res.status(400).json({ error: 'thinkingEffort must be "low", "medium", or "high".' });
+      return;
+    }
+    worker.thinkingEffort = req.body.thinkingEffort;
+    for (const step of task.checklist) {
+      if (
+        step.status === "remaining" &&
+        step.executiveRole &&
+        step.executiveRole === worker.executiveRole
+      ) {
+        step.thinkingEffort = req.body.thinkingEffort;
+      }
+    }
+  }
+  void persistTaskState(task);
+  broadcast("task:update", task);
+  res.json({ task, worker });
 });
 
 app.post("/api/workers/run-step", async (req, res) => {
@@ -3506,12 +3846,18 @@ function parseTaskAgentPreferences(
       error: 'agentPreferences.mode must be "auto" or "custom".',
     };
   }
+  const optionalModel = sanitizeModelId(obj.model);
+  const optionalEffort = isValidThinkingEffort(obj.thinkingEffort)
+    ? obj.thinkingEffort
+    : undefined;
   if (mode === "auto") {
     return {
       ok: true,
       value: {
         mode: "auto",
         selectedEngines: getInstalledAgentsManifest().enabledEngines,
+        ...(optionalModel ? { model: optionalModel } : {}),
+        ...(optionalEffort ? { thinkingEffort: optionalEffort } : {}),
       },
     };
   }
@@ -3545,6 +3891,8 @@ function parseTaskAgentPreferences(
       mode: "custom",
       selectedEngines,
       primaryEngine,
+      ...(optionalModel ? { model: optionalModel } : {}),
+      ...(optionalEffort ? { thinkingEffort: optionalEffort } : {}),
     },
   };
 }

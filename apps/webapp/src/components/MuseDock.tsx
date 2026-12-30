@@ -2,6 +2,7 @@
 
 import {
   CheckCircle2,
+  Cpu,
   Folder,
   MessageCircle,
   Moon,
@@ -12,7 +13,13 @@ import {
 import { AppLogoOrb } from "./AppLogoOrb";
 import type { DesktopRuntimeInfo } from "@/lib/desktopBridge";
 
-export type AppScreen = "chat" | "goals" | "approvals" | "library" | "settings";
+export type AppScreen =
+  | "chat"
+  | "goals"
+  | "agents"
+  | "approvals"
+  | "library"
+  | "settings";
 
 interface MuseDockProps {
   activeScreen: AppScreen;
@@ -83,6 +90,17 @@ export function MuseDock({
           className={navBtnClass(activeScreen === "goals")}
         >
           <CheckCircle2 className="size-[19px] sm:size-[20px]" strokeWidth={1.8} />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onSelectScreen("agents")}
+          title="Agents & Models"
+          aria-label="Agents & Models"
+          aria-current={activeScreen === "agents" ? "page" : undefined}
+          className={navBtnClass(activeScreen === "agents")}
+        >
+          <Cpu className="size-[19px] sm:size-[20px]" strokeWidth={1.8} />
         </button>
 
         <button

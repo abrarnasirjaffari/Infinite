@@ -101,13 +101,13 @@ Because Hack-mas is hosted by Fly.io, the Fly.io Sprite experience must feel eff
 - [x] Add **Standalone Chat Mode** (no project required) for simple direct conversations with Infinite.
 - [x] Support parallel ticket execution across multiple agent platforms with One-Owner Step Locks.
 
-### Phase 2 — Real Multi-File Workers, Core Model Onboarding & Full Agent/Model Flexibility
-- [ ] Upgrade onboarding so users choose **Infinite's own core brain model + API key** (stored securely outside the Sprite) right at the start alongside simple Fly.io Sprite setup.
-- [ ] Upgrade CLI runners (`Claude Code`, `OpenCode`, `Codex`, `Antigravity`, `Cursor`, `OpenClaw`, `Hermes`, `Gemini`) to edit full multi-file workspaces inside the Sprite instead of redirecting stdout to one file.
-- [ ] Add Paperclip-style per-agent `adapterConfig` (`platform`, `model`, `thinkingEffort`, custom model ID, and Sprite model auto-detect) and pass `--model` flags to every CLI runner.
-- [ ] Add dedicated **Agents & Models** page in the left navigation rail (8 platform cards, model dropdown + custom ID + Sprite model auto-detect, thinking effort, role defaults, and private owner-only Sprite agent launch links), plus upgraded Chat composer override and per-role/per-ticket swap in `GoalsView`.
-- [ ] Upgrade the Zero-Key Gemini Connector fallback to generate/update multi-file projects cleanly.
-- [ ] Stream live worker progress and file diffs to the user.
+### Phase 2 — Real Multi-File Workers, Core Model Onboarding & Full Agent/Model Flexibility *(Complete)*
+- [x] Upgrade onboarding so users choose **Infinite's own core brain model + API key** (stored securely outside the Sprite) right at the start alongside simple Fly.io Sprite setup.
+- [x] Upgrade CLI runners (`Claude Code`, `OpenCode`, `Codex`, `Antigravity`, `Cursor`, `OpenClaw`, `Hermes`, `Gemini`) to edit full multi-file workspaces inside the Sprite instead of redirecting stdout to one file.
+- [x] Add Paperclip-style per-agent `adapterConfig` (`platform`, `model`, `thinkingEffort`, custom model ID, and Sprite model auto-detect) and pass `--model` flags to every CLI runner.
+- [x] Add dedicated **Agents & Models** page in the left navigation rail (8 platform cards, model dropdown + custom ID + Sprite model auto-detect, thinking effort, role defaults, and private owner-only Sprite agent launch links), plus upgraded Chat composer override and per-role/per-ticket swap in `GoalsView`.
+- [x] Upgrade the Zero-Key Gemini Connector fallback to generate/update multi-file projects cleanly.
+- [x] Stream live worker progress and file diffs to the user.
 
 ### Phase 3 — Real Build, Test & Never-Stop Quality Gate
 - [ ] Auto-detect project stack (`Cargo.toml` / Rust, `package.json` / Node & TS, `go.mod`, Python, Web HTML) and run real compiler/test/browser checks.

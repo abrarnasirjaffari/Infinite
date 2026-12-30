@@ -3,15 +3,24 @@ import type {
   ExecutiveRole,
   InstalledAgentPlatform,
   ProjectContext,
+  ThinkingEffort,
   WorkerCliAvailability,
   WorkerCliEngine,
   WorkerExecutionMode,
+  WorkerFileDiff,
+  WorkerProgressEvent,
   WorkerRunRecord,
   WorkerRuntimeStatus,
 } from "@infinite/shared";
 import { geminiClient } from "../planner/geminiClient.js";
 import { getInstalledAgentsManifest } from "../sprites/agentInstaller.js";
 import { spriteRuntime } from "../sprites/service.js";
+import {
+  CURATED_ENGINE_MODELS,
+  getAgentModelSettings,
+  resolveEffectiveAdapterConfig,
+  sanitizeModelId,
+} from "./modelConfig.js";
 import {
   listPlaybooks,
   matchPlaybookForGoal,
@@ -276,10 +285,18 @@ export async function getWorkerRuntimeStatus(
 ): Promise<WorkerRuntimeStatus> {
   const clis = await detectSpriteWorkerClis(forceRefresh);
   const manifest = getInstalledAgentsManifest();
+  const modelSettings = getAgentModelSettings();
   const enabledSet = new Set<WorkerCliEngine>(manifest.enabledEngines);
 
   const installedPlatforms: InstalledAgentPlatform[] = CLI_SPECS.map((spec) => {
     const cli = clis.find((c) => c.engine === spec.engine);
+    const adapter = modelSettings.adapters[spec.engine];
+    const availableModels = Array.from(
+      new Set([
+        ...(adapter?.detectedModels || []),
+        ...(CURATED_ENGINE_MODELS[spec.engine] || []),
+      ])
+    );
     return {
       engine: spec.engine,
       brandId: spec.brandId,
@@ -295,6 +312,9 @@ export async function getWorkerRuntimeStatus(
       ),
       version: cli?.version,
       serviceUrl: cli?.serviceUrl,
+      defaultModel: adapter?.customModelId || adapter?.model,
+      thinkingEffort: adapter?.thinkingEffort || "medium",
+      availableModels,
       authMode: spec.authMode,
       keysOutsideSprite: true,
     };
@@ -307,6 +327,7 @@ export async function getWorkerRuntimeStatus(
     clis,
     installedPlatforms,
     enabledEngines: manifest.enabledEngines,
+    modelSettings,
     activeLocks: listActiveStepLocks(),
     playbooks: listPlaybooks(),
     recentRuns: recentRuns.slice(0, 15),
@@ -331,40 +352,129 @@ export interface RunWorkerStepInput {
   workerId: string;
   projectContext?: ProjectContext;
   preferredEngine?: WorkerCliEngine;
+  preferredModel?: string;
+  thinkingEffort?: ThinkingEffort;
   playbookSlug?: string;
   priorStepsSummary?: string;
   onEngineMode?: (info: {
     engine: WorkerCliEngine;
     label: AgentPlatformDisplayName;
+    model?: string;
+    thinkingEffort?: ThinkingEffort;
     executionMode: WorkerExecutionMode | "routing";
     fallbackFromNative?: boolean;
   }) => void;
+  /** Live worker progress & file diff stream callback */
+  onProgress?: (event: WorkerProgressEvent) => void;
   /** Optional callback whenever this worker acquires or releases its One-Owner Step Lock */
   onLockChanged?: () => void;
 }
 
 function buildNativeCliCommand(
   engine: WorkerCliEngine,
-  promptFile: string
+  promptFile: string,
+  model?: string,
+  thinkingEffort?: ThinkingEffort
 ): string {
+  const safeModel = sanitizeModelId(model);
+  const modelFlag = safeModel ? ` --model '${safeModel}'` : "";
+  const effortFlag =
+    thinkingEffort && (engine === "codex" || engine === "claude-code")
+      ? engine === "codex"
+        ? ` -c model_reasoning_effort="${thinkingEffort}"`
+        : ""
+      : "";
+
   switch (engine) {
     case "opencode":
-      return `opencode run "$(cat '${promptFile}')"`;
+      return `opencode run${modelFlag} "$(cat '${promptFile}')"`;
     case "claude-code":
-      return `claude -p "$(cat '${promptFile}')" --output-format text`;
+      return `claude -p${modelFlag} "$(cat '${promptFile}')" --permission-mode acceptEdits --output-format text`;
     case "codex":
-      return `codex exec "$(cat '${promptFile}')"`;
+      return `codex exec${modelFlag}${effortFlag} --full-auto "$(cat '${promptFile}')"`;
     case "antigravity":
-      return `(command -v antigravity >/dev/null 2>&1 && antigravity run "$(cat '${promptFile}')" || agy run "$(cat '${promptFile}')")`;
+      return `(command -v antigravity >/dev/null 2>&1 && antigravity run${modelFlag} "$(cat '${promptFile}')" || agy run${modelFlag} "$(cat '${promptFile}')")`;
     case "cursor":
-      return `(command -v cursor-agent >/dev/null 2>&1 && cursor-agent -p "$(cat '${promptFile}')" || cursor --headless "$(cat '${promptFile}')")`;
+      return `(command -v cursor-agent >/dev/null 2>&1 && cursor-agent -p${modelFlag} --force "$(cat '${promptFile}')" || cursor --headless${modelFlag} "$(cat '${promptFile}')")`;
     case "openclaw":
-      return `openclaw run "$(cat '${promptFile}')"`;
+      return `openclaw run${modelFlag} "$(cat '${promptFile}')"`;
     case "hermes":
-      return `hermes run "$(cat '${promptFile}')"`;
+      return `hermes run${modelFlag} "$(cat '${promptFile}')"`;
     case "gemini":
-      return `gemini -p "$(cat '${promptFile}')"`;
+      return `gemini -p${modelFlag} "$(cat '${promptFile}')"`;
   }
+}
+
+async function collectCommitDiffs(workspaceDir: string): Promise<{
+  filesTouched: string[];
+  diffs: WorkerFileDiff[];
+}> {
+  if (!spriteRuntime.isLive) return { filesTouched: [], diffs: [] };
+  const diffScript = [
+    `cd '${workspaceDir}'`,
+    `printf '__NUMSTAT__\\n'`,
+    `git diff-tree --no-commit-id --numstat -r --root HEAD 2>/dev/null || true`,
+    `printf '__STATUS__\\n'`,
+    `git diff-tree --no-commit-id --name-status -r --root HEAD 2>/dev/null || true`,
+    `printf '__PATCH__\\n'`,
+    `git show --no-color --format= --unified=2 HEAD 2>/dev/null | head -c 3600 || true`,
+  ].join(" && ");
+  const res = await spriteRuntime
+    .execCommand(diffScript)
+    .catch(() => ({ stdout: "", stderr: "", exitCode: 1 }));
+  if (res.exitCode !== 0 || !res.stdout) return { filesTouched: [], diffs: [] };
+
+  const [, afterNumstat = ""] = res.stdout.split("__NUMSTAT__");
+  const [numstatBlock = "", afterStatus = ""] = afterNumstat.split("__STATUS__");
+  const [statusBlock = "", patchBlock = ""] = afterStatus.split("__PATCH__");
+
+  const statusMap = new Map<string, WorkerFileDiff["status"]>();
+  for (const line of statusBlock.trim().split(/\r?\n/)) {
+    const parts = line.trim().split(/\s+/);
+    if (parts.length < 2) continue;
+    const code = parts[0];
+    const filePath = parts.slice(1).join(" ");
+    if (!filePath || filePath.startsWith(".infinite-")) continue;
+    statusMap.set(
+      filePath,
+      code.startsWith("A")
+        ? "added"
+        : code.startsWith("D")
+          ? "deleted"
+          : "modified"
+    );
+  }
+
+  const patchByFile = new Map<string, string>();
+  const patchChunks = patchBlock.split(/^diff --git /m).slice(1);
+  for (const chunk of patchChunks) {
+    const firstLine = chunk.split(/\r?\n/)[0] || "";
+    const match = firstLine.match(/b\/(.+)$/);
+    if (match?.[1]) {
+      patchByFile.set(match[1].trim(), `diff --git ${chunk.trim().slice(0, 800)}`);
+    }
+  }
+
+  const diffs: WorkerFileDiff[] = [];
+  const filesTouched: string[] = [];
+  for (const line of numstatBlock.trim().split(/\r?\n/)) {
+    const parts = line.trim().split(/\t+/);
+    if (parts.length < 3) continue;
+    const additions = Number.parseInt(parts[0], 10) || 0;
+    const deletions = Number.parseInt(parts[1], 10) || 0;
+    const filePath = parts.slice(2).join("\t").trim();
+    if (!filePath || filePath.startsWith(".infinite-")) continue;
+    filesTouched.push(filePath);
+    diffs.push({
+      path: filePath,
+      status: statusMap.get(filePath) || "modified",
+      additions,
+      deletions,
+      patchPreview: patchByFile.get(filePath),
+    });
+  }
+
+  return { filesTouched, diffs };
 }
 
 function buildArtifactFilename(stepId: string, stepTitle: string): string {
@@ -393,8 +503,36 @@ export async function executeWorkerStepOnSprite(
   const startedMs = Date.now();
   const engine = input.preferredEngine || normalizeWorkerEngine(input.workerLabel);
   const spec = getCliSpec(engine);
+  const resolvedAdapter = resolveEffectiveAdapterConfig(engine, {
+    model: input.preferredModel,
+    thinkingEffort: input.thinkingEffort,
+    executiveRole: input.executiveRole,
+  });
+  const effectiveModel = resolvedAdapter.model;
+  const effectiveEffort = resolvedAdapter.thinkingEffort;
   const bot = getGitBotIdentity();
   const gitAuthor = `${bot.handle} <${bot.email}>`;
+
+  const emitProgress = (
+    phase: WorkerProgressEvent["phase"],
+    extra?: Partial<WorkerProgressEvent>
+  ) => {
+    input.onProgress?.({
+      taskId: input.taskId,
+      stepId: input.stepId,
+      stepTitle: input.stepTitle,
+      engine,
+      model: effectiveModel,
+      thinkingEffort: effectiveEffort,
+      phase,
+      timestamp: new Date().toISOString(),
+      ...extra,
+    });
+  };
+
+  emitProgress("starting", {
+    line: `Acquiring One-Owner Step Lock for ${spec.label} (${effectiveModel}, ${effectiveEffort} effort)...`,
+  });
 
   // 1. Acquire Paperclip-style One-Owner Step Lock
   await acquireStepLock({
@@ -483,7 +621,7 @@ export async function executeWorkerStepOnSprite(
     }
 
     const workerPrompt = [
-      `You are Infinite's ${input.executiveRole} specialist running on platform "${spec.label}" (${engine}) inside Fly.io Sprite "${spriteRuntime.spriteName}".`,
+      `You are Infinite's ${input.executiveRole} specialist running on platform "${spec.label}" (${engine}, model: ${effectiveModel}, thinking effort: ${effectiveEffort}) inside Fly.io Sprite "${spriteRuntime.spriteName}".`,
       spec.personaGuidance,
       `Task: ${input.taskTitle}`,
       `User Goal: ${input.instruction}`,
@@ -498,9 +636,9 @@ export async function executeWorkerStepOnSprite(
         : "",
       isWebDeliverable
         ? hasExistingTargetHtml
-          ? "Return ONLY the complete, upgraded, standalone production-ready HTML5 document starting with <!DOCTYPE html> that preserves prior milestone sections and implements this milestone's additions (embedded responsive CSS with @media queries for 390px mobile and 1440px desktop, zero horizontal overflow, clean Stripe-inspired design, and working vanilla JS). Do NOT wrap in markdown explanations and include ZERO incomplete markers or placeholders."
-          : "Return ONLY a complete, standalone, production-ready HTML5 document starting with <!DOCTYPE html> (embedded responsive CSS with @media queries for 390px mobile and 1440px desktop, zero horizontal overflow, clean Stripe-inspired design, and working vanilla JS for any requested toggles/forms). Do NOT wrap in markdown explanations and include ZERO incomplete markers or placeholders."
-        : "Produce a complete, concrete, production-ready deliverable for this milestone with concrete implementation details and zero incomplete placeholders.",
+          ? "You may edit multiple files in this workspace (e.g. index.html, styles.css, app.js) or return a complete upgraded HTML5 document. If returning structured JSON, use {\"summary\":\"...\",\"files\":[{\"path\":\"index.html\",\"content\":\"...\"}]}. Preserve all working sections from earlier milestones, ensure responsive @media queries for 390px mobile and 1440px desktop, zero horizontal overflow, and zero placeholders."
+          : "You may create multiple files in this workspace (e.g. index.html, styles.css, app.js) or return a complete standalone HTML5 document. If returning structured JSON, use {\"summary\":\"...\",\"files\":[{\"path\":\"index.html\",\"content\":\"...\"}]}. Include responsive @media queries for 390px mobile and 1440px desktop, zero horizontal overflow, and zero placeholders."
+        : "Create or update all necessary project files in the workspace for this milestone. If returning structured JSON, return {\"summary\":\"...\",\"files\":[{\"path\":\"relative/file/path\",\"content\":\"full file contents\"}]} with complete, production-ready code and zero placeholders.",
     ]
       .filter(Boolean)
       .join("\n\n");
@@ -511,133 +649,271 @@ export async function executeWorkerStepOnSprite(
     let stdoutPreview = "";
     let exitCode = 0;
     let filesTouched: string[] = [artifactRelPath];
+    let diffs: WorkerFileDiff[] = [];
 
     if (!spriteRuntime.isLive) {
-      stdoutPreview = `[local_fallback] Simulated ${spec.label} (${engine}) worker for "${input.stepTitle}"`;
+      stdoutPreview = `[local_fallback] Simulated ${spec.label} (${engine} · ${effectiveModel}) worker for "${input.stepTitle}"`;
       input.onEngineMode?.({
         engine,
         label: spec.label,
+        model: effectiveModel,
+        thinkingEffort: effectiveEffort,
         executionMode: "local_fallback",
         fallbackFromNative: false,
+      });
+      emitProgress("completed", {
+        line: stdoutPreview,
+        filesTouched,
       });
     } else {
       const clis = await detectSpriteWorkerClis();
       const targetCli = clis.find((c) => c.engine === engine);
 
       // Prefer native CLI if installed AND authenticated inside Sprite;
-      // catch non-zero exits (e.g. zero raw keys in VM) and seamlessly fall back to Zero-Key Sprites Connector!
+      // runs directly in multi-file workspace mode (not single-file stdout redirect!)
+      // and falls back seamlessly to Zero-Key Multi-File Gemini Connector if auth is absent.
       if (targetCli?.installed && engine !== "gemini") {
         triedNativeCli = true;
         input.onEngineMode?.({
           engine,
           label: spec.label,
+          model: effectiveModel,
+          thinkingEffort: effectiveEffort,
           executionMode: "live_cli",
           fallbackFromNative: false,
         });
+        emitProgress("running", {
+          line: `Running native ${spec.label} CLI (--model ${effectiveModel}) in multi-file workspace...`,
+        });
         const safeStepSlug = input.stepId.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 40);
         const promptFile = `${ws.workspaceDir}/.infinite-prompt-${safeStepSlug}.txt`;
+        const logFile = `/tmp/inf_cli_${safeStepSlug}_${Date.now()}.log`;
         const promptB64 = Buffer.from(workerPrompt, "utf8").toString("base64");
-        const cliCmd = buildNativeCliCommand(engine, promptFile);
+        const cliCmd = buildNativeCliCommand(
+          engine,
+          promptFile,
+          effectiveModel,
+          effectiveEffort
+        );
         const genCmd = [
           `cd '${ws.workspaceDir}'`,
           `mkdir -p artifacts`,
           `printf '%s' '${promptB64}' | base64 -d > '${promptFile}'`,
-          `(${cliCmd}) > '${artifactRelPath}' 2>&1; rc=$?; rm -f '${promptFile}'; if [ "$rc" -eq 0 ] && [ -s '${artifactRelPath}' ]; then head -c 320 '${artifactRelPath}'; else rm -f '${artifactRelPath}'; exit 1; fi`,
+          `(${cliCmd}) > '${logFile}' 2>&1; rc=$?; rm -f '${promptFile}'; changed=$(git status --porcelain | grep -v '\\.infinite-' | wc -l | tr -d ' '); if [ "$rc" -eq 0 ] && [ "$changed" -gt 0 ]; then head -c 360 '${logFile}'; rm -f '${logFile}'; elif [ "$rc" -eq 0 ] && [ -s '${logFile}' ]; then cp '${logFile}' '${artifactRelPath}'; head -c 360 '${logFile}'; rm -f '${logFile}'; else rm -f '${logFile}'; exit 1; fi`,
         ].join(" && ");
 
         try {
           const execRes = await spriteRuntime.execCommand(genCmd);
           if (execRes.exitCode === 0 && execRes.stdout.trim()) {
-            const safeCommitMsg = `infinite(${input.executiveRole}/${engine}): ${input.stepTitle}`
+            emitProgress("committing", {
+              line: `Staging multi-file workspace changes from ${spec.label}...`,
+            });
+            const safeCommitMsg = `infinite(${input.executiveRole}/${engine}:${effectiveModel}): ${input.stepTitle}`
               .replace(/["'$`\\]/g, "")
               .slice(0, 120);
             await withTaskGitLock(input.taskId, async () => {
               await spriteRuntime.execCommand(
-                `cd '${ws.workspaceDir}' && git add -- '${artifactRelPath}' && git commit -m "${safeCommitMsg}" --allow-empty -q`
+                `cd '${ws.workspaceDir}' && git add -A -- . ':!.infinite-*' && git commit -m "${safeCommitMsg}" --allow-empty -q`
               );
             });
+            const diffSummary = await collectCommitDiffs(ws.workspaceDir);
+            if (diffSummary.filesTouched.length > 0) {
+              filesTouched = diffSummary.filesTouched;
+            }
+            diffs = diffSummary.diffs;
             executionMode = "live_cli";
-            stdoutPreview = execRes.stdout.trim().slice(0, 320);
+            stdoutPreview = execRes.stdout.trim().slice(0, 360);
             exitCode = 0;
+            emitProgress("completed", {
+              line: `Committed ${filesTouched.length} file(s) via native ${spec.label} (${effectiveModel})`,
+              filesTouched,
+              diffs,
+            });
           } else {
             fallbackFromNative = true;
           }
         } catch {
-          // Native CLI requires local auth not present in zero-key Sprite -> fall through to Zero-Key Sprites Connector
           fallbackFromNative = true;
         }
       }
 
-      // Built-in Zero-Key Sprite Gemini Connector Worker (runs INSIDE infinite-sprite-01 with 0 raw keys!)
+      // Built-in Zero-Key Multi-File Sprite Gemini Connector Worker (runs INSIDE infinite-sprite-01 with 0 raw keys!)
       if (executionMode === "local_fallback") {
         const connector = await geminiClient
           .resolveSpriteGeminiConnector()
           .catch(() => null);
 
         if (connector) {
+          const connectorModel =
+            engine === "gemini" && /gemini/i.test(effectiveModel)
+              ? effectiveModel
+              : geminiClient.primaryModel;
+          const thinkingLevel =
+            effectiveEffort === "high"
+              ? "MEDIUM"
+              : effectiveEffort === "medium"
+                ? "LOW"
+                : "MINIMAL";
+
           input.onEngineMode?.({
             engine,
             label: spec.label,
+            model: connectorModel,
+            thinkingEffort: effectiveEffort,
             executionMode: "sprite_gemini_connector",
             fallbackFromNative: triedNativeCli,
           });
+          emitProgress("running", {
+            line: `Running Zero-Key Multi-File Connector (${connectorModel}, ${effectiveEffort} effort) inside ${spriteRuntime.spriteName}...`,
+          });
+
+          const multiFilePrompt = `${workerPrompt}\n\nIMPORTANT MULTI-FILE OUTPUT FORMAT:\nRespond with a valid JSON object matching:\n{"summary":"short summary of changes","files":[{"path":"relative/path.ext","content":"complete file content"}]}\n${isWebDeliverable ? 'Always include "index.html" (plus any companion CSS/JS files you split out).' : `Include all relevant project files for this milestone (or "${artifactRelPath}" if a specification/report).`} Do not use leading slashes or ".." in paths.`;
+
           const payload = JSON.stringify({
-            contents: [{ role: "user", parts: [{ text: workerPrompt }] }],
+            contents: [{ role: "user", parts: [{ text: multiFilePrompt }] }],
             generationConfig: {
               temperature: 0.2,
-              maxOutputTokens: 4096,
-              thinkingConfig: { thinkingLevel: "MINIMAL" },
+              maxOutputTokens: 8192,
+              thinkingConfig: { thinkingLevel },
             },
           });
           const payloadB64 = Buffer.from(payload, "utf8").toString("base64");
-          const model = geminiClient.primaryModel;
-          const gatewayEndpoint = `${connector.gatewayUrl}/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-          const safeCommitMsg = `infinite(${input.executiveRole}/${engine}): ${input.stepTitle}`
+          const gatewayEndpoint = `${connector.gatewayUrl}/v1beta/models/${encodeURIComponent(connectorModel)}:generateContent`;
+          const safeCommitMsg = `infinite(${input.executiveRole}/${engine}:${connectorModel}): ${input.stepTitle}`
             .replace(/["'$`\\]/g, "")
             .slice(0, 120);
           const respFile = `/tmp/inf_worker_resp_${input.stepId.replace(/[^a-zA-Z0-9._-]/g, "_")}_${Date.now()}.json`;
+          const writerScriptB64 = Buffer.from(
+            `const fs = require('fs');
+const path = require('path');
+const respFile = process.argv[1];
+const fallbackRel = process.argv[2];
+const stepTitle = process.argv[3] || 'Completed milestone';
+const raw = JSON.parse(fs.readFileSync(respFile, 'utf8'));
+try { fs.unlinkSync(respFile); } catch {}
+const parts = (raw.candidates && raw.candidates[0] && raw.candidates[0].content && raw.candidates[0].content.parts) || [];
+let txt = parts.filter(p => !p.thought).map(p => p.text || '').join('').trim();
+const written = [];
+function writeSafe(relPath, content) {
+  const clean = String(relPath || '').replace(/\\\\/g, '/').replace(/^\\/+/, '').trim();
+  if (!clean || clean.includes('..') || clean.startsWith('.git/') || clean === '.git') return false;
+  const cwd = path.resolve(process.cwd());
+  const full = path.resolve(cwd, clean);
+  if (full !== cwd && !full.startsWith(cwd + path.sep)) return false;
+  fs.mkdirSync(path.dirname(full), { recursive: true });
+  fs.writeFileSync(full, String(content || ''), 'utf8');
+  written.push(clean);
+  return true;
+}
+let parsed = null;
+try {
+  const fencedJson = txt.match(/\\\`\\\`\\\`(?:json)?\\s*([\\s\\S]*?)\\\`\\\`\\\`/i);
+  const candidate = fencedJson ? fencedJson[1].trim() : txt;
+  const fb = candidate.indexOf('{');
+  const lb = candidate.lastIndexOf('}');
+  if (fb !== -1 && lb > fb) {
+    const obj = JSON.parse(candidate.slice(fb, lb + 1));
+    if (obj && Array.isArray(obj.files) && obj.files.length > 0) parsed = obj;
+  }
+} catch {}
+if (parsed) {
+  for (const f of parsed.files.slice(0, 24)) {
+    if (f && typeof f.path === 'string' && typeof f.content === 'string') {
+      writeSafe(f.path, f.content);
+    }
+  }
+}
+if (written.length === 0) {
+  const fencedHtml = txt.match(/\\\`\\\`\\\`(?:html)?\\s*([\\s\\S]*?)\\\`\\\`\\\`/i);
+  if (fencedHtml && fallbackRel.endsWith('.html')) txt = fencedHtml[1].trim();
+  if (!txt) txt = 'Completed milestone: ' + stepTitle;
+  const out = fallbackRel.endsWith('.html') ? txt + '\\n' : '# ' + stepTitle + '\\n\\n' + txt + '\\n';
+  writeSafe(fallbackRel, out);
+}
+const summary = (parsed && parsed.summary) ? String(parsed.summary) : ('Updated ' + written.join(', '));
+console.log(JSON.stringify({ summary: summary.slice(0, 320), files: written }));
+`,
+            "utf8"
+          ).toString("base64");
+          const writerPath = `/tmp/inf_writer_${Date.now()}.cjs`;
+          const safeTitleArg = input.stepTitle.replace(/["'`$\\]/g, "").slice(0, 100);
 
-          // Phase A (parallel-safe): call zero-key Sprites Connector -> write artifact file
+          emitProgress("writing_files", {
+            line: `Generating & writing multi-file workspace updates in ${spriteRuntime.spriteName}...`,
+          });
+
           const generateScript = [
             `cd '${ws.workspaceDir}'`,
             `mkdir -p artifacts`,
-            `printf '%s' '${payloadB64}' | base64 -d | curl -sS --max-time 40 -X POST -H 'Content-Type: application/json' --data-binary @- '${gatewayEndpoint}' > '${respFile}'`,
-            `node -e "const fs=require('fs'); const r=JSON.parse(fs.readFileSync('${respFile}','utf8')); try{fs.unlinkSync('${respFile}');}catch{} const parts=(r.candidates&&r.candidates[0]&&r.candidates[0].content&&r.candidates[0].content.parts)||[]; let txt=parts.filter(p=>!p.thought).map(p=>p.text||'').join('').trim(); const fenced=txt.match(/\\\`\\\`\\\`(?:html)?\\s*([\\s\\S]*?)\\\`\\\`\\\`/i); if (fenced && '${artifactRelPath}'.endsWith('.html')) txt=fenced[1].trim(); if (!txt) txt='Completed milestone: ${input.stepTitle.replace(/["'\\]/g, "")}'; const out='${artifactRelPath}'.endsWith('.html') ? txt + '\\n' : '# ${input.stepTitle.replace(/["'\\]/g, "")}\\n\\n' + txt + '\\n'; fs.writeFileSync('${artifactRelPath}', out); console.log(out.slice(0, 280));"`,
+            `printf '%s' '${payloadB64}' | base64 -d | curl -sS --max-time 55 -X POST -H 'Content-Type: application/json' --data-binary @- '${gatewayEndpoint}' > '${respFile}'`,
+            `printf '%s' '${writerScriptB64}' | base64 -d > '${writerPath}'`,
+            `node '${writerPath}' '${respFile}' '${artifactRelPath}' "${safeTitleArg}"; rc=$?; rm -f '${writerPath}'; exit $rc`,
           ].join(" && ");
 
           const genRes = await spriteRuntime.execCommand(generateScript);
 
-          // Phase B (serialized per taskId): stage only this worker's artifact & commit as infinite[bot] without .git/index.lock races
+          let writtenFilesFromNode: string[] = [];
+          let parsedSummary = "";
+          try {
+            const lastLine = genRes.stdout.trim().split(/\r?\n/).pop() || "";
+            const outObj = JSON.parse(lastLine) as {
+              summary?: string;
+              files?: string[];
+            };
+            if (Array.isArray(outObj.files) && outObj.files.length > 0) {
+              writtenFilesFromNode = outObj.files;
+            }
+            if (typeof outObj.summary === "string") {
+              parsedSummary = outObj.summary;
+            }
+          } catch {
+            // keep stdout fallback
+          }
+
+          emitProgress("committing", {
+            line: `Committing ${writtenFilesFromNode.length || 1} file(s) as ${bot.handle}...`,
+            filesTouched:
+              writtenFilesFromNode.length > 0
+                ? writtenFilesFromNode
+                : [artifactRelPath],
+          });
+
           const commitRes = await withTaskGitLock(input.taskId, async () =>
             spriteRuntime.execCommand(
-              `cd '${ws.workspaceDir}' && git add -- '${artifactRelPath}' && git commit -m "${safeCommitMsg}" --allow-empty -q && printf '__INFINITE_FILES__\\n' && git diff-tree --no-commit-id --name-only -r HEAD | tr '\\n' ','`
+              `cd '${ws.workspaceDir}' && git add -A -- . ':!.infinite-*' && git commit -m "${safeCommitMsg}" --allow-empty -q && echo COMMITTED`
             )
           );
 
+          const diffSummary = await collectCommitDiffs(ws.workspaceDir);
           executionMode = "sprite_gemini_connector";
           exitCode = genRes.exitCode !== 0 ? genRes.exitCode : commitRes.exitCode;
-          const [, filesPart = ""] = commitRes.stdout.split(
-            "__INFINITE_FILES__"
-          );
-          const parsedTouched = filesPart
-            .trim()
-            .split(",")
-            .map((s) => s.trim())
-            .filter(Boolean);
-          if (parsedTouched.length > 0) filesTouched = parsedTouched;
+          if (diffSummary.filesTouched.length > 0) {
+            filesTouched = diffSummary.filesTouched;
+          } else if (writtenFilesFromNode.length > 0) {
+            filesTouched = writtenFilesFromNode;
+          }
+          diffs = diffSummary.diffs;
           stdoutPreview =
+            parsedSummary ||
             genRes.stdout.trim().slice(0, 320) ||
             `Executed ${spec.label} inside ${spriteRuntime.spriteName} via zero-key ${connector.name}`;
+          emitProgress("completed", {
+            line: `Committed ${filesTouched.length} file(s) via ${connectorModel}`,
+            filesTouched,
+            diffs,
+          });
         } else {
           // Pure Sprite shell workspace commit fallback
           input.onEngineMode?.({
             engine,
             label: spec.label,
+            model: effectiveModel,
+            thinkingEffort: effectiveEffort,
             executionMode: "sprite_shell",
             fallbackFromNative: triedNativeCli,
           });
           const noteB64 = Buffer.from(
-            `# ${input.stepTitle}\n\n- Role: ${input.executiveRole}\n- Platform: ${spec.label} (${engine})\n- Detail: ${input.stepDetail}\n`,
+            `# ${input.stepTitle}\n\n- Role: ${input.executiveRole}\n- Platform: ${spec.label} (${engine})\n- Model: ${effectiveModel} (${effectiveEffort} effort)\n- Detail: ${input.stepDetail}\n`,
             "utf8"
           ).toString("base64");
           const safeCommitMsg = `infinite(${input.executiveRole}/${engine}): ${input.stepTitle}`
@@ -648,9 +924,17 @@ export async function executeWorkerStepOnSprite(
               `cd '${ws.workspaceDir}' && mkdir -p artifacts && printf '%s' '${noteB64}' | base64 -d > '${artifactRelPath}' && git add -- '${artifactRelPath}' && git commit -m "${safeCommitMsg}" --allow-empty -q && echo COMMITTED`
             )
           );
+          const diffSummary = await collectCommitDiffs(ws.workspaceDir);
+          if (diffSummary.filesTouched.length > 0) filesTouched = diffSummary.filesTouched;
+          diffs = diffSummary.diffs;
           executionMode = "sprite_shell";
           exitCode = shellRes.exitCode;
           stdoutPreview = `Committed ${artifactRelPath} on ${spriteRuntime.spriteName} as ${bot.handle}`;
+          emitProgress("completed", {
+            line: stdoutPreview,
+            filesTouched,
+            diffs,
+          });
         }
       }
     }
@@ -662,6 +946,8 @@ export async function executeWorkerStepOnSprite(
       stepTitle: input.stepTitle,
       executiveRole: input.executiveRole,
       engine,
+      model: effectiveModel,
+      thinkingEffort: effectiveEffort,
       executionMode,
       fallbackFromNative: fallbackFromNative || undefined,
       workspaceDir: ws.workspaceDir,
@@ -671,6 +957,7 @@ export async function executeWorkerStepOnSprite(
       durationMs: Date.now() - startedMs,
       stdoutPreview,
       filesTouched,
+      diffs: diffs.length > 0 ? diffs : undefined,
       startedAt,
       finishedAt: new Date().toISOString(),
     };

@@ -13,9 +13,11 @@ import type {
   ChannelPlatform,
   ChannelStatusSummary,
   ChatStreamDeltaEvent,
+  CoreBrainProvider,
   DedicatedAgentIdentity,
   DeepgramVoiceStatus,
   DoctorReport,
+  ExecutiveRole,
   FirewallStatusSummary,
   InstantCommandAction,
   LocalProjectEntry,
@@ -26,13 +28,16 @@ import type {
   PostHogTelemetrySummary,
   ProjectContext,
   RiskyActionType,
+  RoleDefaultAssignment,
   ScopedPermissionRule,
   SpeedClockSummary,
   SpriteCheckpointTestResult,
   SpriteStatusInfo,
   TaskAgentPreferences,
   TaskTimeWindowOption,
+  ThinkingEffort,
   WorkerCliEngine,
+  WorkerProgressEvent,
   WorkerRuntimeStatus,
   WorkOSAuthSession,
 } from "@infinite/shared";
@@ -50,6 +55,7 @@ import {
   deleteMemoryEntry,
   deleteTask,
   deleteTeachPlaybook,
+  detectSpriteModels,
   extendTaskHorizon,
   fetchAgentIdentity,
   fetchAuthSession,
@@ -73,17 +79,22 @@ import {
   inspectProjectContext,
   logoutWorkOSSession,
   mintGithubBotToken,
+  mintPrivateAgentLaunchLink,
   queueApprovalGatedXPost,
   recallMemoryEntries,
   restoreCheckpoint,
   revokeAgentIdentity,
   revokeFirewallGrant,
+  saveAgentAdapterConfig,
+  saveCoreBrainConfig,
   saveMilestoneCheckpointState,
   saveTeachPlaybook,
   sendInstantCommand,
   sendPartialVoiceTranscript,
   sendTaskChatMessage,
   submitVoiceTranscript,
+  swapTaskStepAssignment,
+  swapTaskWorkerAssignment,
   syncSpriteConnectors,
   testAgentMailOtpFilter,
   testDispatchChannelCards,
@@ -114,6 +125,7 @@ import { AvatarActivityDrawer } from "./AvatarActivityDrawer";
 import { LivePreviewCanvas } from "./LivePreviewCanvas";
 import { MuseDock, type AppScreen } from "./MuseDock";
 import { VoiceAssistantBar } from "./VoiceAssistantBar";
+import { AgentsModelsView } from "./views/AgentsModelsView";
 import { ApprovalsView } from "./views/ApprovalsView";
 import { ChatView } from "./views/ChatView";
 import { GoalsView } from "./views/GoalsView";
@@ -124,6 +136,7 @@ const SAFE_TASK_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
 const VALID_SCREENS: ReadonlySet<AppScreen> = new Set([
   "chat",
   "goals",
+  "agents",
   "approvals",
   "library",
   "settings",
@@ -171,6 +184,9 @@ export function InfiniteWorkspace() {
   const [brainStatus, setBrainStatus] = useState<BrainStatusInfo | null>(null);
   const [workerStatus, setWorkerStatus] = useState<WorkerRuntimeStatus | null>(
     null
+  );
+  const [workerProgress, setWorkerProgress] = useState<WorkerProgressEvent[]>(
+    []
   );
   const [lessons, setLessons] = useState<BugFixLesson[]>([]);
   const [memories, setMemories] = useState<MemoryEntry[]>([]);
@@ -803,6 +819,14 @@ export function InfiniteWorkspace() {
             } else if (msg.event === "workers:update") {
               if (isPlainRecord(msg.payload) && Array.isArray(msg.payload.clis)) {
                 setWorkerStatus(msg.payload as unknown as WorkerRuntimeStatus);
+              }
+            } else if (msg.event === "worker:progress") {
+              if (
+                isPlainRecord(msg.payload) &&
+                typeof msg.payload.taskId === "string"
+              ) {
+                const ev = msg.payload as unknown as WorkerProgressEvent;
+                setWorkerProgress((prev) => [ev, ...prev].slice(0, 24));
               }
             } else if (msg.event === "worker:run") {
               if (isPlainRecord(msg.payload) && typeof msg.payload.id === "string") {
@@ -1969,6 +1993,124 @@ export function InfiniteWorkspace() {
     }
   }
 
+  async function handleSaveCoreBrain(input: {
+    provider: CoreBrainProvider;
+    model: string;
+    apiKey?: string;
+  }) {
+    try {
+      const res = await saveCoreBrainConfig(input);
+      setBrainStatus(res.brainStatus);
+      setWorkerStatus((prev) =>
+        prev ? { ...prev, modelSettings: res.modelSettings } : prev
+      );
+      showToast(
+        `Core Brain saved: ${res.coreBrain.provider} · ${res.coreBrain.model} (stored outside Sprite).`
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Failed to save Core Brain config."
+      );
+    }
+  }
+
+  async function handleSaveAdapterConfig(input: {
+    engine?: WorkerCliEngine;
+    model?: string;
+    customModelId?: string;
+    thinkingEffort?: ThinkingEffort;
+    roleDefaults?: Partial<Record<ExecutiveRole, RoleDefaultAssignment>>;
+  }) {
+    try {
+      const res = await saveAgentAdapterConfig(input);
+      setWorkerStatus(res.workers);
+      showToast(
+        input.engine
+          ? `Updated ${input.engine} model & thinking effort.`
+          : "Updated executive role defaults."
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Failed to update model settings."
+      );
+    }
+  }
+
+  async function handleDetectModels(engine: WorkerCliEngine) {
+    try {
+      const res = await detectSpriteModels(engine);
+      if (res.modelSettings) {
+        setWorkerStatus((prev) =>
+          prev ? { ...prev, modelSettings: res.modelSettings } : prev
+        );
+      }
+      showToast(
+        `Detected ${res.models.length} models for ${engine} (${res.source}).`
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : `Model detection failed for ${engine}.`
+      );
+    }
+  }
+
+  async function handleMintPrivateLaunchLink(engine: WorkerCliEngine) {
+    try {
+      const link = await mintPrivateAgentLaunchLink(engine);
+      showToast(`Opened private owner-only ${engine} link (expires in 15m).`);
+      return link;
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Failed to mint private Sprite link."
+      );
+      return null;
+    }
+  }
+
+  async function handleSwapStepAssignment(
+    taskId: string,
+    stepId: string,
+    patch: {
+      engine?: WorkerCliEngine;
+      model?: string;
+      thinkingEffort?: ThinkingEffort;
+    }
+  ) {
+    try {
+      const res = await swapTaskStepAssignment(taskId, stepId, patch);
+      setTasks((prev) =>
+        prev.map((t) => (t.id === res.task.id ? res.task : t))
+      );
+      showToast("Updated ticket platform/model live.");
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Failed to swap ticket assignment."
+      );
+    }
+  }
+
+  async function handleSwapWorkerAssignment(
+    taskId: string,
+    workerId: string,
+    patch: {
+      engine?: WorkerCliEngine;
+      model?: string;
+      thinkingEffort?: ThinkingEffort;
+    }
+  ) {
+    try {
+      const res = await swapTaskWorkerAssignment(taskId, workerId, patch);
+      setTasks((prev) =>
+        prev.map((t) => (t.id === res.task.id ? res.task : t))
+      );
+      showToast("Updated role assignment live.");
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Failed to swap role assignment."
+      );
+    }
+  }
+
   async function handleTestDesktopAlert() {
     const pending = selectedTask?.pendingApproval;
     const channel = await notifyApprovalFirewall({
@@ -2092,6 +2234,11 @@ export function InfiniteWorkspace() {
             spriteStatus={spriteStatus}
             brainStatus={brainStatus}
             workerStatus={workerStatus}
+            workerProgress={
+              selectedTask
+                ? workerProgress.filter((ev) => ev.taskId === selectedTask.id)
+                : []
+            }
             lessons={lessons}
             speedClocks={speedClocks}
             doctorReport={doctorReport}
@@ -2106,10 +2253,24 @@ export function InfiniteWorkspace() {
             onRestoreCheckpoint={handleRestoreCheckpoint}
             onRecoverTask={handleRecoverTask}
             onExtendHorizon={handleExtendHorizon}
+            onSwapStepAssignment={handleSwapStepAssignment}
+            onSwapWorkerAssignment={handleSwapWorkerAssignment}
             onRunDoctor={handleRunDoctor}
             onSavePlaybook={handleSavePlaybook}
             onDeletePlaybook={handleDeletePlaybook}
             onDeleteLesson={handleDeleteLesson}
+          />
+        )}
+
+        {activeScreen === "agents" && (
+          <AgentsModelsView
+            brainStatus={brainStatus}
+            workerStatus={workerStatus}
+            onSaveCoreBrain={handleSaveCoreBrain}
+            onUpdateEnabledEngines={handleUpdateEnabledEngines}
+            onSaveAdapterConfig={handleSaveAdapterConfig}
+            onDetectModels={handleDetectModels}
+            onMintPrivateLaunchLink={handleMintPrivateLaunchLink}
           />
         )}
 

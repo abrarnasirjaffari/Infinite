@@ -15,6 +15,7 @@ import type {
   ProjectMode,
   TaskAgentPreferences,
   TaskTimeWindowOption,
+  ThinkingEffort,
   WorkerCliEngine,
   WorkerRuntimeStatus,
 } from "@infinite/shared";
@@ -512,6 +513,8 @@ export function ChatView({
     "opencode",
     "antigravity",
   ]);
+  const [overrideModel, setOverrideModel] = useState<string>("");
+  const [overrideEffort, setOverrideEffort] = useState<ThinkingEffort>("medium");
   const agentPickerRef = useRef<HTMLDivElement | null>(null);
   const threadEndRef = useRef<HTMLDivElement | null>(null);
   const submitLockRef = useRef(false);
@@ -576,15 +579,45 @@ export function ChatView({
       ? selectedEngines
       : defaultEnabledEngines;
 
+  const activeModelOverride: string = selectedTask
+    ? selectedTask.agentPreferences?.model || ""
+    : overrideModel;
+  const activeEffortOverride: ThinkingEffort = selectedTask
+    ? selectedTask.agentPreferences?.thinkingEffort || "medium"
+    : overrideEffort;
+
+  const composerModelChoices = useMemo(() => {
+    const primary = activeSelectedEngines[0];
+    const plat = availablePlatforms.find((p) => p.engine === primary);
+    const list = plat?.availableModels || [];
+    return Array.from(
+      new Set([
+        ...(plat?.defaultModel ? [plat.defaultModel] : []),
+        ...list,
+      ])
+    );
+  }, [activeSelectedEngines, availablePlatforms]);
+
   function applyConversationAgentPrefs(next: TaskAgentPreferences) {
+    const merged: TaskAgentPreferences = {
+      ...next,
+      ...(next.model !== undefined
+        ? { model: next.model || undefined }
+        : activeModelOverride
+          ? { model: activeModelOverride }
+          : {}),
+      thinkingEffort: next.thinkingEffort || activeEffortOverride,
+    };
     if (selectedTask) {
-      void onUpdateTaskMeta(selectedTask.id, { agentPreferences: next });
+      void onUpdateTaskMeta(selectedTask.id, { agentPreferences: merged });
       return;
     }
-    setAgentMode(next.mode);
-    if (next.mode === "custom" && next.selectedEngines.length > 0) {
-      setSelectedEngines(next.selectedEngines);
+    setAgentMode(merged.mode);
+    if (merged.mode === "custom" && merged.selectedEngines.length > 0) {
+      setSelectedEngines(merged.selectedEngines);
     }
+    if (next.model !== undefined) setOverrideModel(next.model || "");
+    if (next.thinkingEffort) setOverrideEffort(next.thinkingEffort);
   }
 
   function toggleCustomEngine(engine: WorkerCliEngine) {
@@ -946,12 +979,16 @@ export function ChatView({
               selectedEngines,
               primaryEngine:
                 selectedEngines.length === 1 ? selectedEngines[0] : undefined,
+              ...(overrideModel.trim() ? { model: overrideModel.trim() } : {}),
+              thinkingEffort: overrideEffort,
             }
           : {
               mode: "auto",
               selectedEngines: availablePlatforms
                 .filter((p) => p.enabled)
                 .map((p) => p.engine),
+              ...(overrideModel.trim() ? { model: overrideModel.trim() } : {}),
+              thinkingEffort: overrideEffort,
             };
 
       setAgentPickerOpen(false);
@@ -2234,6 +2271,65 @@ export function ChatView({
                           </div>
                         );
                       })}
+                    </div>
+
+                    {/* Quick Model + Thinking Effort Override */}
+                    <div className="mt-[8px] flex flex-col gap-[7px] border-t border-[var(--border-subtle)] pt-[8px]">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-medium text-[var(--ink-secondary)]">
+                          Model override
+                        </span>
+                        <select
+                          aria-label="Model override for this goal"
+                          value={activeModelOverride}
+                          onChange={(e) =>
+                            applyConversationAgentPrefs({
+                              mode: activeAgentMode,
+                              selectedEngines: activeSelectedEngines,
+                              model: e.target.value,
+                              thinkingEffort: activeEffortOverride,
+                            })
+                          }
+                          className="max-w-[170px] rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-app)] px-[7px] py-[3px] text-[11px] text-[var(--ink-primary)] outline-none focus:border-[var(--accent-blue)]"
+                        >
+                          <option value="">Platform default</option>
+                          {composerModelChoices.map((m) => (
+                            <option key={m} value={m}>
+                              {m}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-medium text-[var(--ink-secondary)]">
+                          Thinking effort
+                        </span>
+                        <div className="inline-flex rounded-full bg-[var(--bg-subtle)] p-[2px]">
+                          {(["low", "medium", "high"] as ThinkingEffort[]).map(
+                            (eff) => (
+                              <button
+                                key={eff}
+                                type="button"
+                                onClick={() =>
+                                  applyConversationAgentPrefs({
+                                    mode: activeAgentMode,
+                                    selectedEngines: activeSelectedEngines,
+                                    model: activeModelOverride,
+                                    thinkingEffort: eff,
+                                  })
+                                }
+                                className={`cursor-pointer rounded-full px-[8px] py-[1.5px] text-[10.5px] font-medium capitalize transition-colors ${
+                                  activeEffortOverride === eff
+                                    ? "bg-[var(--bg-card)] text-[var(--ink-primary)] shadow-xs"
+                                    : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                                }`}
+                              >
+                                {eff}
+                              </button>
+                            )
+                          )}
+                        </div>
+                      </div>
                     </div>
 
                     <div className="mt-[8px] flex items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-[8px]">

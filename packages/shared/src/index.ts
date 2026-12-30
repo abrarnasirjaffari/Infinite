@@ -43,6 +43,69 @@ export interface FastDecisionCheck {
 
 export type AgentSelectionMode = "auto" | "custom";
 
+export type ThinkingEffort = "low" | "medium" | "high";
+
+export type CoreBrainProvider = "gemini" | "anthropic" | "openai";
+
+export interface CoreBrainConfig {
+  provider: CoreBrainProvider;
+  model: string;
+  apiKeyConfigured: boolean;
+  apiKeyHint?: string;
+  keysOutsideSprite: true;
+  updatedAt: string;
+}
+
+export interface AgentAdapterConfig {
+  engine: WorkerCliEngine;
+  model: string;
+  customModelId?: string;
+  thinkingEffort: ThinkingEffort;
+  detectedModels?: string[];
+  lastDetectedAt?: string;
+}
+
+export interface RoleDefaultAssignment {
+  engine: WorkerCliEngine;
+  model?: string;
+  thinkingEffort?: ThinkingEffort;
+}
+
+export interface AgentModelSettings {
+  coreBrain: CoreBrainConfig;
+  adapters: Record<WorkerCliEngine, AgentAdapterConfig>;
+  roleDefaults: Record<ExecutiveRole, RoleDefaultAssignment>;
+  updatedAt: string;
+}
+
+export interface WorkerFileDiff {
+  path: string;
+  status: "added" | "modified" | "deleted";
+  additions: number;
+  deletions: number;
+  patchPreview?: string;
+}
+
+export interface WorkerProgressEvent {
+  taskId: string;
+  stepId: string;
+  stepTitle: string;
+  engine: WorkerCliEngine;
+  model?: string;
+  thinkingEffort?: ThinkingEffort;
+  phase:
+    | "starting"
+    | "running"
+    | "writing_files"
+    | "committing"
+    | "completed"
+    | "failed";
+  line?: string;
+  filesTouched?: string[];
+  diffs?: WorkerFileDiff[];
+  timestamp: string;
+}
+
 export type TaskTimeWindowOption = "auto" | "1h" | "12h" | "48h" | "48h+";
 
 export type TaskHorizonCategory = "quick" | "standard" | "long_horizon";
@@ -61,6 +124,9 @@ export interface TaskAgentPreferences {
   mode: AgentSelectionMode;
   selectedEngines: WorkerCliEngine[];
   primaryEngine?: WorkerCliEngine;
+  model?: string;
+  thinkingEffort?: ThinkingEffort;
+  roleOverrides?: Partial<Record<ExecutiveRole, RoleDefaultAssignment>>;
 }
 
 export interface PmBrainPlan {
@@ -107,6 +173,10 @@ export interface BrainStatusInfo {
   fallbackModel: string;
   plannerModel: string;
   fastCheckModel: string;
+  coreProvider?: CoreBrainProvider;
+  coreModel?: string;
+  apiKeyConfigured?: boolean;
+  apiKeyHint?: string;
   keysOutsideSprite: boolean;
   connectorName?: string;
   connectorGatewayUrl?: string;
@@ -122,6 +192,8 @@ export type WorkerExecutionMode =
 export interface ActiveEngineInfo {
   engine: WorkerCliEngine;
   label: AgentPlatformDisplayName | string;
+  model?: string;
+  thinkingEffort?: ThinkingEffort;
   executionMode: WorkerExecutionMode | "routing";
   selectionReason?: string;
   fallbackFromNative?: boolean;
@@ -137,6 +209,8 @@ export interface ChecklistItem {
   status: "done" | "fixing" | "in_progress" | "waiting_approval" | "remaining";
   worker: string;
   engine?: WorkerCliEngine;
+  model?: string;
+  thinkingEffort?: ThinkingEffort;
   selectionReason?: string;
   executionMode?: WorkerExecutionMode;
   fallbackFromNative?: boolean;
@@ -171,6 +245,9 @@ export interface InstalledAgentPlatform {
   installedOnSprite: boolean;
   version?: string;
   serviceUrl?: string;
+  defaultModel?: string;
+  thinkingEffort?: ThinkingEffort;
+  availableModels?: string[];
   authMode: "sprite_connector" | "oauth_or_connector" | "zero_key_gateway";
   keysOutsideSprite: true;
 }
@@ -235,6 +312,8 @@ export interface WorkerRunRecord {
   stepTitle: string;
   executiveRole: ExecutiveRole;
   engine: WorkerCliEngine;
+  model?: string;
+  thinkingEffort?: ThinkingEffort;
   executionMode: WorkerExecutionMode;
   fallbackFromNative?: boolean;
   workspaceDir: string;
@@ -244,6 +323,7 @@ export interface WorkerRunRecord {
   durationMs: number;
   stdoutPreview: string;
   filesTouched: string[];
+  diffs?: WorkerFileDiff[];
   startedAt: string;
   finishedAt: string;
 }
@@ -576,6 +656,7 @@ export interface WorkerRuntimeStatus {
   clis: WorkerCliAvailability[];
   installedPlatforms?: InstalledAgentPlatform[];
   enabledEngines?: WorkerCliEngine[];
+  modelSettings?: AgentModelSettings;
   activeLocks: StepOwnerLock[];
   playbooks: TeachPlaybook[];
   recentRuns: WorkerRunRecord[];
@@ -599,6 +680,8 @@ export interface SpecialistWorker {
   executiveRole?: ExecutiveRole;
   responsibility?: string;
   engine: AgentPlatformDisplayName;
+  model?: string;
+  thinkingEffort?: ThinkingEffort;
   selectionReason?: string;
   executionMode?: WorkerExecutionMode;
   status: "idle" | "working" | "done" | "fixing";

@@ -54,6 +54,33 @@ const CATEGORY_LABEL: Record<MemoryCategory, string> = {
   bug_fix: "Bug-Fix Lesson",
 };
 
+const MAX_MEMORY_TITLE_CHARS = 200;
+const MAX_MEMORY_CONTENT_CHARS = 4000;
+const INVISIBLE_MEM_CHARS_RE =
+  /[\u200B-\u200F\u061C\u202A-\u202E\u2060-\u206F\uFEFF\u00AD\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g;
+
+function cleanMemoryField(raw: string): string {
+  return raw.replace(INVISIBLE_MEM_CHARS_RE, "").trim();
+}
+
+function isSafeExternalHttpUrl(url: string | undefined): url is string {
+  if (!url || typeof url !== "string") return false;
+  try {
+    const parsed = new URL(url.trim());
+    if (parsed.username || parsed.password) return false;
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+function isSafeArtifactDownloadPath(downloadPath: string | undefined): downloadPath is string {
+  if (!downloadPath || typeof downloadPath !== "string") return false;
+  if (!downloadPath.startsWith("/api/proof/artifact/")) return false;
+  if (downloadPath.includes("..") || downloadPath.includes("\\")) return false;
+  return /^\/api\/proof\/artifact\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(downloadPath);
+}
+
 export function LibraryView({
   task,
   memories,
@@ -78,11 +105,14 @@ export function LibraryView({
   const [newCat, setNewCat] = useState<MemoryCategory>("preference");
   const [newTitle, setNewTitle] = useState("");
   const [newContent, setNewContent] = useState("");
+  const [newMemError, setNewMemError] = useState<string | null>(null);
   const [savingNew, setSavingNew] = useState(false);
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState("");
   const [editContent, setEditContent] = useState("");
+  const [editMemError, setEditMemError] = useState<string | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
   const [archiving, setArchiving] = useState(false);
   const [capInput, setCapInput] = useState(String(task?.budgetCapUsd || 15));
   const [capError, setCapError] = useState<string | null>(null);
@@ -144,31 +174,76 @@ export function LibraryView({
 
   async function handleCreateSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!newTitle.trim() || !newContent.trim() || savingNew) return;
+    if (savingNew) return;
+    const cleanTitle = cleanMemoryField(newTitle);
+    const cleanContent = cleanMemoryField(newContent);
+    if (!cleanTitle || !cleanContent) {
+      setNewMemError("Both title and memory details are required (visible text only).");
+      return;
+    }
+    if (cleanTitle.length > MAX_MEMORY_TITLE_CHARS) {
+      setNewMemError(`Title cannot exceed ${MAX_MEMORY_TITLE_CHARS} characters.`);
+      return;
+    }
+    if (cleanContent.length > MAX_MEMORY_CONTENT_CHARS) {
+      setNewMemError(`Memory details cannot exceed ${MAX_MEMORY_CONTENT_CHARS} characters.`);
+      return;
+    }
+    setNewMemError(null);
     setSavingNew(true);
     try {
       await onCreateMemory({
         category: newCat,
-        title: newTitle.trim(),
-        content: newContent.trim(),
+        title: cleanTitle,
+        content: cleanContent,
       });
       setNewTitle("");
       setNewContent("");
+      setNewMemError(null);
       setAddingOpen(false);
       setSearchResults(null);
+    } catch (err) {
+      setNewMemError(
+        err instanceof Error ? err.message : "Failed to save memory."
+      );
     } finally {
       setSavingNew(false);
     }
   }
 
   async function handleSaveEdit(id: string) {
-    if (!editTitle.trim() || !editContent.trim()) return;
-    await onUpdateMemory(id, {
-      title: editTitle.trim(),
-      content: editContent.trim(),
-    });
-    setEditingId(null);
-    setSearchResults(null);
+    if (savingEdit) return;
+    const cleanTitle = cleanMemoryField(editTitle);
+    const cleanContent = cleanMemoryField(editContent);
+    if (!cleanTitle || !cleanContent) {
+      setEditMemError("Title and memory details cannot be empty.");
+      return;
+    }
+    if (cleanTitle.length > MAX_MEMORY_TITLE_CHARS) {
+      setEditMemError(`Title cannot exceed ${MAX_MEMORY_TITLE_CHARS} characters.`);
+      return;
+    }
+    if (cleanContent.length > MAX_MEMORY_CONTENT_CHARS) {
+      setEditMemError(`Memory details cannot exceed ${MAX_MEMORY_CONTENT_CHARS} characters.`);
+      return;
+    }
+    setEditMemError(null);
+    setSavingEdit(true);
+    try {
+      await onUpdateMemory(id, {
+        title: cleanTitle,
+        content: cleanContent,
+      });
+      setEditingId(null);
+      setEditMemError(null);
+      setSearchResults(null);
+    } catch (err) {
+      setEditMemError(
+        err instanceof Error ? err.message : "Failed to update memory."
+      );
+    } finally {
+      setSavingEdit(false);
+    }
   }
 
   return (
@@ -202,11 +277,11 @@ export function LibraryView({
             <Archive className="size-[15px]" />
             {archiving ? "Archiving..." : "Archive Proof Bundle"}
           </button>
-          {receipt?.boxUrl && (
+          {isSafeExternalHttpUrl(receipt?.boxUrl) && (
             <a
               href={receipt.boxUrl}
               target="_blank"
-              rel="noreferrer"
+              rel="noopener noreferrer"
               className="inline-flex items-center justify-center rounded-full bg-[var(--accent-blue)] px-[18px] py-[10px] text-[13.5px] font-semibold text-white transition-colors hover:bg-[var(--accent-blue-hover)]"
             >
               Open Box Vault
@@ -287,21 +362,30 @@ export function LibraryView({
                 </span>
               </div>
               <div className="flex flex-wrap gap-2">
-                {receipt.artifacts.map((art) => (
-                  <a
-                    key={art.name}
-                    href={`${API_URL}${art.downloadPath}`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-1 text-[11.5px] font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--accent-blue)] hover:text-[var(--accent-blue)]"
-                  >
-                    <span>{art.name}</span>
-                    <span className="text-[10.5px] text-[var(--ink-secondary)]">
-                      ({Math.max(1, Math.round(art.sizeBytes / 1024))}KB)
+                {receipt.artifacts.map((art) =>
+                  isSafeArtifactDownloadPath(art.downloadPath) ? (
+                    <a
+                      key={art.name}
+                      href={`${API_URL}${art.downloadPath}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-1 text-[11.5px] font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--accent-blue)] hover:text-[var(--accent-blue)]"
+                    >
+                      <span>{art.name}</span>
+                      <span className="text-[10.5px] text-[var(--ink-secondary)]">
+                        ({Math.max(1, Math.round(art.sizeBytes / 1024))}KB)
+                      </span>
+                      <ExternalLink className="size-3" />
+                    </a>
+                  ) : (
+                    <span
+                      key={art.name}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-1 text-[11.5px] text-[var(--ink-secondary)]"
+                    >
+                      {art.name}
                     </span>
-                    <ExternalLink className="size-3" />
-                  </a>
-                ))}
+                  )
+                )}
               </div>
             </div>
           )}
@@ -524,22 +608,41 @@ export function LibraryView({
             </div>
             <input
               type="text"
+              maxLength={MAX_MEMORY_TITLE_CHARS}
               value={newTitle}
-              onChange={(e) => setNewTitle(e.target.value)}
+              onChange={(e) => {
+                setNewTitle(e.target.value);
+                if (newMemError) setNewMemError(null);
+              }}
               placeholder="Short memory title (e.g. Always use Inter font & high contrast buttons)"
               className="rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-card)] px-[12px] py-[8px] text-[13.5px] text-[var(--ink-primary)] focus:border-[var(--accent-blue)] focus:outline-none"
             />
             <textarea
               rows={2}
+              maxLength={MAX_MEMORY_CONTENT_CHARS}
               value={newContent}
-              onChange={(e) => setNewContent(e.target.value)}
+              onChange={(e) => {
+                setNewContent(e.target.value);
+                if (newMemError) setNewMemError(null);
+              }}
               placeholder="Details Infinite should recall automatically on future goals..."
               className="rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-card)] px-[12px] py-[8px] text-[13px] text-[var(--ink-primary)] focus:border-[var(--accent-blue)] focus:outline-none"
             />
-            <div className="flex justify-end">
+            {newMemError && (
+              <div
+                role="alert"
+                className="text-[12px] font-medium text-[var(--accent-red)]"
+              >
+                {newMemError}
+              </div>
+            )}
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] text-[var(--ink-secondary)]">
+                {newContent.length}/{MAX_MEMORY_CONTENT_CHARS} chars
+              </span>
               <button
                 type="submit"
-                disabled={savingNew || !newTitle.trim() || !newContent.trim()}
+                disabled={savingNew}
                 className="cursor-pointer rounded-full bg-[var(--accent-blue)] px-[16px] py-[8px] text-[13px] font-semibold text-white hover:bg-[var(--accent-blue-hover)] disabled:opacity-50"
               >
                 {savingNew ? "Indexing in Pinecone..." : "Save to Pinecone"}
@@ -638,30 +741,50 @@ export function LibraryView({
                     >
                       <input
                         type="text"
+                        maxLength={MAX_MEMORY_TITLE_CHARS}
                         value={editTitle}
-                        onChange={(e) => setEditTitle(e.target.value)}
+                        onChange={(e) => {
+                          setEditTitle(e.target.value);
+                          if (editMemError) setEditMemError(null);
+                        }}
                         className="rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-card)] px-[10px] py-[6px] text-[13.5px] font-medium text-[var(--ink-primary)] focus:outline-none"
                       />
                       <textarea
                         rows={2}
+                        maxLength={MAX_MEMORY_CONTENT_CHARS}
                         value={editContent}
-                        onChange={(e) => setEditContent(e.target.value)}
+                        onChange={(e) => {
+                          setEditContent(e.target.value);
+                          if (editMemError) setEditMemError(null);
+                        }}
                         className="rounded-[8px] border border-[var(--border-subtle)] bg-[var(--bg-card)] px-[10px] py-[6px] text-[12.5px] text-[var(--ink-primary)] focus:outline-none"
                       />
+                      {editMemError && (
+                        <div
+                          role="alert"
+                          className="text-[12px] font-medium text-[var(--accent-red)]"
+                        >
+                          {editMemError}
+                        </div>
+                      )}
                       <div className="flex justify-end gap-[6px]">
                         <button
                           type="button"
-                          onClick={() => setEditingId(null)}
+                          onClick={() => {
+                            setEditingId(null);
+                            setEditMemError(null);
+                          }}
                           className="cursor-pointer rounded-full bg-[var(--bg-card)] px-[12px] py-[5px] text-[12px] text-[var(--ink-secondary)]"
                         >
                           Cancel
                         </button>
                         <button
                           type="button"
-                          onClick={() => handleSaveEdit(mem.id)}
-                          className="cursor-pointer rounded-full bg-[var(--accent-blue)] px-[14px] py-[5px] text-[12px] font-semibold text-white"
+                          disabled={savingEdit}
+                          onClick={() => void handleSaveEdit(mem.id)}
+                          className="cursor-pointer rounded-full bg-[var(--accent-blue)] px-[14px] py-[5px] text-[12px] font-semibold text-white disabled:opacity-50"
                         >
-                          Save to Pinecone
+                          {savingEdit ? "Saving..." : "Save to Pinecone"}
                         </button>
                       </div>
                     </div>
@@ -672,7 +795,7 @@ export function LibraryView({
                           <span className="rounded-full bg-[var(--bg-card)] px-[8px] py-[2px] text-[10.5px] font-semibold text-[var(--ink-primary)]">
                             {CATEGORY_LABEL[mem.category]}
                           </span>
-                          <span className="text-[14px] font-semibold text-[var(--ink-primary)]">
+                          <span className="break-words text-[14px] font-semibold text-[var(--ink-primary)]">
                             {mem.title}
                           </span>
                           {typeof mem.score === "number" && (
@@ -687,7 +810,7 @@ export function LibraryView({
                               : "Local"}
                           </span>
                         </div>
-                        <p className="mt-[4px] text-[13px] leading-[1.45] text-[var(--ink-secondary)]">
+                        <p className="mt-[4px] break-words text-[13px] leading-[1.45] text-[var(--ink-secondary)]">
                           {mem.content}
                         </p>
                       </div>

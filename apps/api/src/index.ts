@@ -140,7 +140,105 @@ import type {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.resolve(__dirname, "../../../.env") });
 
+const DANGEROUS_PROTO_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function stripPrototypePollutionKeys(value: unknown, depth = 0): unknown {
+  if (depth > 16 || value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      value[i] = stripPrototypePollutionKeys(value[i], depth + 1);
+    }
+    return value;
+  }
+  const obj = value as Record<string, unknown>;
+  for (const key of Object.keys(obj)) {
+    if (DANGEROUS_PROTO_KEYS.has(key)) {
+      delete obj[key];
+      continue;
+    }
+    obj[key] = stripPrototypePollutionKeys(obj[key], depth + 1);
+  }
+  return obj;
+}
+
+const STRUCTURED_INVISIBLE_CHARS_RE =
+  /[\u200B-\u200F\u061C\u202A-\u202E\u2060-\u206F\uFEFF\u00AD\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g;
+
+function validateStructuredStringField(
+  raw: unknown,
+  options: { fieldName: string; maxLength: number; required: boolean }
+): { ok: true; value: string | undefined } | { ok: false; status: number; error: string } {
+  if (raw === undefined || raw === null) {
+    if (options.required) {
+      return {
+        ok: false,
+        status: 400,
+        error: `${options.fieldName} is required and must be a non-empty string.`,
+      };
+    }
+    return { ok: true, value: undefined };
+  }
+  if (typeof raw !== "string") {
+    return {
+      ok: false,
+      status: 400,
+      error: `${options.fieldName} must be a string.`,
+    };
+  }
+  if (raw.length > options.maxLength * 2) {
+    return {
+      ok: false,
+      status: 413,
+      error: `${options.fieldName} is too long (max ${options.maxLength.toLocaleString()} characters).`,
+    };
+  }
+  const cleaned = raw.replace(STRUCTURED_INVISIBLE_CHARS_RE, "").trim();
+  if (!cleaned) {
+    return {
+      ok: false,
+      status: 400,
+      error: `${options.fieldName} cannot be empty or invisible characters only.`,
+    };
+  }
+  if (cleaned.length > options.maxLength) {
+    return {
+      ok: false,
+      status: 400,
+      error: `${options.fieldName} cannot exceed ${options.maxLength.toLocaleString()} characters.`,
+    };
+  }
+  return { ok: true, value: cleaned };
+}
+
+function validateStringTags(raw: unknown): string[] | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  const list = Array.isArray(raw)
+    ? raw
+    : typeof raw === "string"
+      ? raw.split(",")
+      : null;
+  if (!list) return undefined;
+  const cleaned: string[] = [];
+  for (const item of list) {
+    if (typeof item !== "string") continue;
+    const tag = item.replace(STRUCTURED_INVISIBLE_CHARS_RE, "").trim().slice(0, 48);
+    if (tag && cleaned.length < 12) cleaned.push(tag);
+  }
+  return cleaned;
+}
+
 const app = express();
+app.disable("x-powered-by");
+app.use((_req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  res.setHeader(
+    "Content-Security-Policy",
+    "default-src 'none'; frame-ancestors 'none'"
+  );
+  next();
+});
 app.use(
   cors({
     origin: true,
@@ -166,6 +264,15 @@ app.use(
     },
   })
 );
+app.use((req, _res, next) => {
+  if (req.body && typeof req.body === "object") {
+    stripPrototypePollutionKeys(req.body);
+  }
+  if (req.query && typeof req.query === "object") {
+    stripPrototypePollutionKeys(req.query);
+  }
+  next();
+});
 
 const server = http.createServer(app);
 const wss = new WebSocketServer({ noServer: true });
@@ -1611,32 +1718,81 @@ app.get("/api/lessons", (_req, res) => {
 });
 
 app.post("/api/lessons", async (req, res) => {
-  const title = String(req.body?.title || "").trim();
-  const defectPattern = String(req.body?.defectPattern || "").trim();
-  const fixApplied = String(req.body?.fixApplied || "").trim();
-  if (!title || !fixApplied) {
-    res.status(400).json({ error: "title and fixApplied are required." });
+  const titleCheck = validateStructuredStringField(req.body?.title, {
+    fieldName: "title",
+    maxLength: 200,
+    required: true,
+  });
+  if (!titleCheck.ok) {
+    res.status(titleCheck.status).json({ error: titleCheck.error });
     return;
   }
+  const fixCheck = validateStructuredStringField(req.body?.fixApplied, {
+    fieldName: "fixApplied",
+    maxLength: 4000,
+    required: true,
+  });
+  if (!fixCheck.ok) {
+    res.status(fixCheck.status).json({ error: fixCheck.error });
+    return;
+  }
+  const defectCheck = validateStructuredStringField(req.body?.defectPattern, {
+    fieldName: "defectPattern",
+    maxLength: 2000,
+    required: false,
+  });
+  if (!defectCheck.ok) {
+    res.status(defectCheck.status).json({ error: defectCheck.error });
+    return;
+  }
+  const taskIdVal =
+    typeof req.body?.taskId === "string"
+      ? req.body.taskId.replace(STRUCTURED_INVISIBLE_CHARS_RE, "").trim().slice(0, 128) || "manual"
+      : "manual";
   const lesson = await saveBugFixLesson({
-    title,
-    defectPattern: defectPattern || title,
-    fixApplied,
-    tags: Array.isArray(req.body?.tags)
-      ? req.body.tags.map((t: unknown) => String(t))
-      : undefined,
-    taskId: String(req.body?.taskId || "manual"),
+    title: titleCheck.value!,
+    defectPattern: defectCheck.value || titleCheck.value!,
+    fixApplied: fixCheck.value!,
+    tags: validateStringTags(req.body?.tags),
+    taskId: taskIdVal,
   });
   broadcast("lessons:update", listLessons());
   res.status(201).json({ lesson, lessons: listLessons() });
 });
 
 app.put("/api/lessons/:id", async (req, res) => {
+  const titleCheck = validateStructuredStringField(req.body?.title, {
+    fieldName: "title",
+    maxLength: 200,
+    required: false,
+  });
+  if (!titleCheck.ok) {
+    res.status(titleCheck.status).json({ error: titleCheck.error });
+    return;
+  }
+  const defectCheck = validateStructuredStringField(req.body?.defectPattern, {
+    fieldName: "defectPattern",
+    maxLength: 2000,
+    required: false,
+  });
+  if (!defectCheck.ok) {
+    res.status(defectCheck.status).json({ error: defectCheck.error });
+    return;
+  }
+  const fixCheck = validateStructuredStringField(req.body?.fixApplied, {
+    fieldName: "fixApplied",
+    maxLength: 4000,
+    required: false,
+  });
+  if (!fixCheck.ok) {
+    res.status(fixCheck.status).json({ error: fixCheck.error });
+    return;
+  }
   const updated = await updateBugFixLesson(req.params.id, {
-    title: req.body?.title,
-    defectPattern: req.body?.defectPattern,
-    fixApplied: req.body?.fixApplied,
-    tags: Array.isArray(req.body?.tags) ? req.body.tags : undefined,
+    title: titleCheck.value,
+    defectPattern: defectCheck.value,
+    fixApplied: fixCheck.value,
+    tags: validateStringTags(req.body?.tags),
   });
   if (!updated) {
     res.status(404).json({ error: "Bug-fix lesson not found." });
@@ -1657,9 +1813,18 @@ app.delete("/api/lessons/:id", async (req, res) => {
 });
 
 app.post("/api/lessons/recall", async (req, res) => {
-  const query = String(req.body?.query || "").trim();
-  const topK = Number(req.body?.topK ?? 3);
-  const lessons = await recallBugFixLessons(query, topK);
+  const queryCheck = validateStructuredStringField(req.body?.query, {
+    fieldName: "query",
+    maxLength: 500,
+    required: false,
+  });
+  if (!queryCheck.ok) {
+    res.status(queryCheck.status).json({ error: queryCheck.error });
+    return;
+  }
+  const rawTopK = Number(req.body?.topK ?? 3);
+  const topK = Number.isFinite(rawTopK) ? Math.max(1, Math.min(20, Math.round(rawTopK))) : 3;
+  const lessons = await recallBugFixLessons(queryCheck.value || "", topK);
   res.json({ lessons });
 });
 
@@ -1680,39 +1845,88 @@ app.get("/api/memory", (req, res) => {
 });
 
 app.post("/api/memory", async (req, res) => {
-  const title = String(req.body?.title || "").trim();
-  const content = String(req.body?.content || "").trim();
-  const rawCat = String(req.body?.category || "preference");
-  const category: MemoryCategory = ["preference", "task_context", "bug_fix"].includes(rawCat)
-    ? (rawCat as MemoryCategory)
-    : "preference";
-  if (!title || !content) {
-    res.status(400).json({ error: "title and content are required." });
+  const titleCheck = validateStructuredStringField(req.body?.title, {
+    fieldName: "title",
+    maxLength: 200,
+    required: true,
+  });
+  if (!titleCheck.ok) {
+    res.status(titleCheck.status).json({ error: titleCheck.error });
     return;
   }
-  const tags = Array.isArray(req.body?.tags)
-    ? req.body.tags.map((t: unknown) => String(t))
-    : typeof req.body?.tags === "string"
-      ? req.body.tags.split(",").map((s: string) => s.trim())
-      : undefined;
+  const contentCheck = validateStructuredStringField(req.body?.content, {
+    fieldName: "content",
+    maxLength: 4000,
+    required: true,
+  });
+  if (!contentCheck.ok) {
+    res.status(contentCheck.status).json({ error: contentCheck.error });
+    return;
+  }
+  const rawCat = req.body?.category === undefined ? "preference" : req.body.category;
+  if (
+    typeof rawCat !== "string" ||
+    !["preference", "task_context", "bug_fix"].includes(rawCat)
+  ) {
+    res.status(400).json({
+      error: "category must be one of: preference, task_context, bug_fix.",
+    });
+    return;
+  }
+  const category = rawCat as MemoryCategory;
+  const tags = validateStringTags(req.body?.tags);
 
   const entry = await createMemory({
     category,
-    title,
-    content,
+    title: titleCheck.value!,
+    content: contentCheck.value!,
     tags,
-    taskId: req.body?.taskId ? String(req.body.taskId) : undefined,
+    taskId:
+      typeof req.body?.taskId === "string"
+        ? req.body.taskId.replace(STRUCTURED_INVISIBLE_CHARS_RE, "").trim().slice(0, 128) || undefined
+        : undefined,
   });
   broadcast("memory:update", listMemories());
   res.status(201).json({ memory: entry, memories: listMemories() });
 });
 
 app.put("/api/memory/:id", async (req, res) => {
+  const titleCheck = validateStructuredStringField(req.body?.title, {
+    fieldName: "title",
+    maxLength: 200,
+    required: false,
+  });
+  if (!titleCheck.ok) {
+    res.status(titleCheck.status).json({ error: titleCheck.error });
+    return;
+  }
+  const contentCheck = validateStructuredStringField(req.body?.content, {
+    fieldName: "content",
+    maxLength: 4000,
+    required: false,
+  });
+  if (!contentCheck.ok) {
+    res.status(contentCheck.status).json({ error: contentCheck.error });
+    return;
+  }
+  let category: MemoryCategory | undefined;
+  if (req.body?.category !== undefined) {
+    if (
+      typeof req.body.category !== "string" ||
+      !["preference", "task_context", "bug_fix"].includes(req.body.category)
+    ) {
+      res.status(400).json({
+        error: "category must be one of: preference, task_context, bug_fix.",
+      });
+      return;
+    }
+    category = req.body.category as MemoryCategory;
+  }
   const updated = await updateMemory(req.params.id, {
-    category: req.body?.category as MemoryCategory | undefined,
-    title: req.body?.title,
-    content: req.body?.content,
-    tags: Array.isArray(req.body?.tags) ? req.body.tags : undefined,
+    category,
+    title: titleCheck.value,
+    content: contentCheck.value,
+    tags: validateStringTags(req.body?.tags),
   });
   if (!updated) {
     res.status(404).json({ error: "Memory entry not found." });
@@ -1733,18 +1947,23 @@ app.delete("/api/memory/:id", async (req, res) => {
 });
 
 app.post("/api/memory/recall", async (req, res) => {
-  const query = String(req.body?.query || "").trim();
-  if (!query) {
-    res.status(400).json({ error: "query is required." });
+  const queryCheck = validateStructuredStringField(req.body?.query, {
+    fieldName: "query",
+    maxLength: 500,
+    required: true,
+  });
+  if (!queryCheck.ok) {
+    res.status(queryCheck.status).json({ error: queryCheck.error });
     return;
   }
-  const topK = Number(req.body?.topK ?? 5);
+  const rawTopK = Number(req.body?.topK ?? 5);
+  const topK = Number.isFinite(rawTopK) ? Math.max(1, Math.min(20, Math.round(rawTopK))) : 5;
   const rawCat = typeof req.body?.category === "string" ? req.body.category : undefined;
   const category =
     rawCat && ["preference", "task_context", "bug_fix"].includes(rawCat)
       ? (rawCat as MemoryCategory)
       : undefined;
-  const matches = await recallMemories(query, { topK, category });
+  const matches = await recallMemories(queryCheck.value!, { topK, category });
   res.json({ matches });
 });
 
@@ -1837,6 +2056,8 @@ app.get("/api/browser/screenshot/:taskId/:filename", async (req, res) => {
     return;
   }
   res.setHeader("Content-Type", "image/png");
+  res.setHeader("Content-Security-Policy", "sandbox; default-src 'none'; img-src 'self'");
+  res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("Cache-Control", "no-store");
   res.send(buf);
 });
@@ -3021,7 +3242,22 @@ app.get("/api/proof/artifact/:taskId/:filename", (req, res) => {
     res.status(404).json({ error: "Archived proof artifact not found." });
     return;
   }
+  const safeFilename = path.basename(req.params.filename).replace(/[^A-Za-z0-9._-]/g, "_");
+  const isActiveMarkup =
+    /html|svg|xml|javascript|ecmascript/i.test(found.contentType) ||
+    /\.(html?|svg|xml|m?js)$/i.test(safeFilename);
   res.setHeader("Content-Type", found.contentType);
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader(
+    "Content-Security-Policy",
+    "sandbox; default-src 'none'; img-src 'self'"
+  );
+  if (isActiveMarkup) {
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="${safeFilename}"`
+    );
+  }
   res.setHeader("Cache-Control", "no-store");
   res.send(found.buffer);
 });

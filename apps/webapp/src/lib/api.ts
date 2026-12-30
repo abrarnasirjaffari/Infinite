@@ -47,36 +47,134 @@ export interface TaskProjectInput {
 export const API_URL =
   process.env.NEXT_PUBLIC_API_URL || "http://localhost:4000";
 
+const DEFAULT_API_TIMEOUT_MS = 15_000;
+const LONG_API_TIMEOUT_MS = 45_000;
+
+async function apiFetch(
+  pathOrUrl: string,
+  init: RequestInit = {},
+  timeoutMs = DEFAULT_API_TIMEOUT_MS
+): Promise<Response> {
+  const url = pathOrUrl.startsWith("http")
+    ? pathOrUrl
+    : `${API_URL}${pathOrUrl}`;
+  const controller = new AbortController();
+  const externalSignal = init.signal;
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+  }
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
+  try {
+    return await fetch(url, {
+      ...init,
+      credentials: "include",
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (timedOut) {
+      throw new Error(
+        `Control Plane API request timed out after ${Math.round(timeoutMs / 1000)}s.`
+      );
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener("abort", onExternalAbort);
+    }
+  }
+}
+
+async function readJsonSafe<T = Record<string, unknown>>(
+  res: Response
+): Promise<T | null> {
+  const text = await res.text().catch(() => "");
+  if (!text) return null;
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    return null;
+  }
+}
+
+function formatApiError(
+  res: Response,
+  data: { error?: unknown } | null,
+  fallback: string
+): Error {
+  if (data && typeof data.error === "string" && data.error.trim()) {
+    return new Error(data.error.trim());
+  }
+  if (res.status === 429) {
+    return new Error("Too many requests — please wait a moment and try again.");
+  }
+  if (res.status === 502 || res.status === 503 || res.status === 504) {
+    return new Error(
+      `Control Plane temporarily unavailable (HTTP ${res.status}).`
+    );
+  }
+  return new Error(`${fallback} (HTTP ${res.status})`);
+}
+
+async function requestJson<T>(
+  path: string,
+  init: RequestInit,
+  fallbackError: string,
+  timeoutMs = DEFAULT_API_TIMEOUT_MS
+): Promise<T> {
+  const res = await apiFetch(path, init, timeoutMs);
+  const data = await readJsonSafe<T & { error?: unknown }>(res);
+  if (!res.ok) {
+    throw formatApiError(res, data, fallbackError);
+  }
+  if (data === null) {
+    throw new Error(`${fallbackError} (invalid JSON response)`);
+  }
+  return data;
+}
+
 export async function fetchSpriteStatus(): Promise<SpriteStatusInfo> {
-  const res = await fetch(`${API_URL}/api/sprite/status`, {
-    cache: "no-store",
-    credentials: "include",
-  });
-  if (!res.ok) throw new Error("Failed to load Fly.io Sprite status");
-  return res.json();
+  return requestJson<SpriteStatusInfo>(
+    "/api/sprite/status",
+    { cache: "no-store" },
+    "Failed to load Fly.io Sprite status"
+  );
 }
 
 export async function createSpriteCheckpoint(
   comment: string,
   taskId?: string
 ): Promise<SpriteCheckpoint> {
-  const res = await fetch(`${API_URL}/api/sprite/checkpoints`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    credentials: "include",
-    body: JSON.stringify({ comment, taskId }),
-  });
-  if (!res.ok) throw new Error("Failed to create Sprite checkpoint");
-  const data = await res.json();
+  const data = await requestJson<{ checkpoint: SpriteCheckpoint }>(
+    "/api/sprite/checkpoints",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ comment, taskId }),
+    },
+    "Failed to create Sprite checkpoint",
+    LONG_API_TIMEOUT_MS
+  );
   return data.checkpoint;
 }
 
 export async function testSpriteCheckpointRestore(): Promise<SpriteCheckpointTestResult> {
-  const res = await fetch(`${API_URL}/api/sprite/test-checkpoint`, {
-    method: "POST",
-    credentials: "include",
-  });
-  return res.json();
+  return requestJson<SpriteCheckpointTestResult>(
+    "/api/sprite/test-checkpoint",
+    { method: "POST" },
+    "Checkpoint & Restore test failed",
+    LONG_API_TIMEOUT_MS
+  );
 }
 
 export async function syncSpriteConnectors(): Promise<{
@@ -84,59 +182,56 @@ export async function syncSpriteConnectors(): Promise<{
   synced: string[];
   skippedMissingEnv: string[];
 }> {
-  const res = await fetch(`${API_URL}/api/sprite/connectors/sync`, {
-    method: "POST",
-    credentials: "include",
-  });
-  if (!res.ok) throw new Error("Failed to sync Sprites Connectors");
-  return res.json();
+  return requestJson(
+    "/api/sprite/connectors/sync",
+    { method: "POST" },
+    "Failed to sync Sprites Connectors",
+    LONG_API_TIMEOUT_MS
+  );
 }
 
 export async function fetchAuthSession(): Promise<WorkOSAuthSession> {
-  const res = await fetch(`${API_URL}/api/auth/session`, {
-    cache: "no-store",
-    credentials: "include",
-  });
-  if (!res.ok) throw new Error("Failed to load WorkOS session");
-  return res.json();
+  return requestJson<WorkOSAuthSession>(
+    "/api/auth/session",
+    { cache: "no-store" },
+    "Failed to load WorkOS session"
+  );
 }
 
 export async function getWorkOSLoginUrl(returnTo?: string): Promise<string> {
   const qs = new URLSearchParams({ format: "json" });
   if (returnTo) qs.set("returnTo", returnTo);
-  const res = await fetch(`${API_URL}/api/auth/login?${qs.toString()}`, {
-    cache: "no-store",
-    credentials: "include",
-  });
-  const data = await res.json();
-  if (!res.ok || !data.url) {
+  const data = await requestJson<{ url?: string; error?: string }>(
+    `/api/auth/login?${qs.toString()}`,
+    { cache: "no-store" },
+    "WorkOS AuthKit is not configured yet"
+  );
+  if (!data.url) {
     throw new Error(data.error || "WorkOS AuthKit is not configured yet.");
   }
   return data.url;
 }
 
 export async function logoutWorkOSSession(): Promise<void> {
-  await fetch(`${API_URL}/api/auth/logout`, {
-    method: "POST",
-    credentials: "include",
-  });
+  await apiFetch("/api/auth/logout", { method: "POST" });
 }
 
 export async function updateScopedPermission(
   permissionId: string,
   mode: PermissionMode
 ): Promise<{ permissions: ScopedPermissionRule[]; version: number }> {
-  const res = await fetch(
-    `${API_URL}/api/auth/permissions/${encodeURIComponent(permissionId)}`,
+  const data = await requestJson<{
+    permissions: ScopedPermissionRule[];
+    version?: number;
+  }>(
+    `/api/auth/permissions/${encodeURIComponent(permissionId)}`,
     {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      credentials: "include",
       body: JSON.stringify({ mode }),
-    }
+    },
+    "Failed to update permission"
   );
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || "Failed to update permission");
   return {
     permissions: data.permissions,
     version: typeof data.version === "number" ? data.version : 0,
@@ -144,12 +239,11 @@ export async function updateScopedPermission(
 }
 
 export async function fetchAgentIdentity(): Promise<DedicatedAgentIdentity> {
-  const res = await fetch(`${API_URL}/api/agent-identity`, {
-    cache: "no-store",
-    credentials: "include",
-  });
-  if (!res.ok) throw new Error("Failed to load Dedicated Agent Identity");
-  return res.json();
+  return requestJson<DedicatedAgentIdentity>(
+    "/api/agent-identity",
+    { cache: "no-store" },
+    "Failed to load Dedicated Agent Identity"
+  );
 }
 
 export async function updateAgentIdentity(
@@ -161,56 +255,58 @@ export async function updateAgentIdentity(
     filterOtpEmails?: boolean;
   }
 ): Promise<DedicatedAgentIdentity> {
-  const res = await fetch(`${API_URL}/api/agent-identity/${id}`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    credentials: "include",
-    body: JSON.stringify(patch),
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || "Failed to update agent identity");
+  const data = await requestJson<{ identity: DedicatedAgentIdentity }>(
+    `/api/agent-identity/${encodeURIComponent(id)}`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    },
+    "Failed to update agent identity"
+  );
   return data.identity;
 }
 
 export async function revokeAgentIdentity(
   id: AgentIdentityId
 ): Promise<DedicatedAgentIdentity> {
-  const res = await fetch(`${API_URL}/api/agent-identity/${id}/revoke`, {
-    method: "POST",
-    credentials: "include",
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || "Failed to revoke agent identity");
+  const data = await requestJson<{ identity: DedicatedAgentIdentity }>(
+    `/api/agent-identity/${encodeURIComponent(id)}/revoke`,
+    { method: "POST" },
+    "Failed to revoke agent identity"
+  );
   return data.identity;
 }
 
 export async function testAgentMailOtpFilter(): Promise<DedicatedAgentIdentity> {
-  const res = await fetch(`${API_URL}/api/agent-identity/mail/ingest`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    credentials: "include",
-    body: JSON.stringify({
-      from: "security@github.com",
-      subject: "Your login verification code 738291",
-      body: "Use OTP code 738291 or reset password at https://github.com/password_reset?token=demo999 before editing the repo.",
-    }),
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || "Failed to test OTP filter");
+  const data = await requestJson<{ identity: DedicatedAgentIdentity }>(
+    "/api/agent-identity/mail/ingest",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        from: "security@github.com",
+        subject: "Your login verification code 738291",
+        body: "Use OTP code 738291 or reset password at https://github.com/password_reset?token=demo999 before editing the repo.",
+      }),
+    },
+    "Failed to test OTP filter"
+  );
   return data.identity;
 }
 
 export async function mintGithubBotToken(
   repository = "abrarnasirjaffari/Infinite"
 ): Promise<DedicatedAgentIdentity> {
-  const res = await fetch(`${API_URL}/api/agent-identity/github/mint-token`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    credentials: "include",
-    body: JSON.stringify({ repository }),
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || "Failed to mint 1h GitHub token");
+  const data = await requestJson<{ identity: DedicatedAgentIdentity }>(
+    "/api/agent-identity/github/mint-token",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ repository }),
+    },
+    "Failed to mint 1h GitHub token"
+  );
   return data.identity;
 }
 
@@ -218,58 +314,59 @@ export async function queueApprovalGatedXPost(
   taskId: string,
   text?: string
 ): Promise<{ task: AgentTask; identity: DedicatedAgentIdentity }> {
-  const res = await fetch(`${API_URL}/api/agent-identity/x/draft-post`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    credentials: "include",
-    body: JSON.stringify({ taskId, text }),
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || "Failed to queue X post");
+  const data = await requestJson<{
+    task: AgentTask;
+    identity: DedicatedAgentIdentity;
+  }>(
+    "/api/agent-identity/x/draft-post",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ taskId, text }),
+    },
+    "Failed to queue X post"
+  );
   return { task: data.task, identity: data.identity };
 }
 
 export async function fetchTasks(): Promise<AgentTask[]> {
-  const res = await fetch(`${API_URL}/api/tasks`, {
-    cache: "no-store",
-    credentials: "include",
-  });
-  if (!res.ok) throw new Error("Failed to load tasks");
-  const data = await res.json();
-  return data.tasks;
+  const data = await requestJson<{ tasks: AgentTask[] }>(
+    "/api/tasks",
+    { cache: "no-store" },
+    "Failed to load tasks"
+  );
+  return Array.isArray(data.tasks) ? data.tasks : [];
 }
 
 export async function fetchProfile(): Promise<AgentProfile> {
-  const res = await fetch(`${API_URL}/api/profile`, {
-    cache: "no-store",
-    credentials: "include",
-  });
-  if (!res.ok) throw new Error("Failed to load profile");
-  return res.json();
+  return requestJson<AgentProfile>(
+    "/api/profile",
+    { cache: "no-store" },
+    "Failed to load profile"
+  );
 }
 
 export async function fetchBrainStatus(): Promise<BrainStatusInfo> {
-  const res = await fetch(`${API_URL}/api/brain/status`, {
-    cache: "no-store",
-    credentials: "include",
-  });
-  if (!res.ok) throw new Error("Failed to load Gemini PM Brain status");
-  return res.json();
+  return requestJson<BrainStatusInfo>(
+    "/api/brain/status",
+    { cache: "no-store" },
+    "Failed to load Gemini PM Brain status"
+  );
 }
 
 export async function inspectProjectContext(
   input: TaskProjectInput
 ): Promise<ProjectContext> {
-  const res = await fetch(`${API_URL}/api/brain/inspect-project`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    credentials: "include",
-    body: JSON.stringify(input),
-  });
-  const data = await res.json().catch(() => null);
-  if (!res.ok) {
-    throw new Error(data?.error || "Failed to inspect project");
-  }
+  const data = await requestJson<{ projectContext: ProjectContext }>(
+    "/api/brain/inspect-project",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    },
+    "Failed to inspect project",
+    LONG_API_TIMEOUT_MS
+  );
   return data.projectContext;
 }
 
@@ -285,17 +382,16 @@ export async function createTask(
   if (idempotencyKey) {
     headers["Idempotency-Key"] = idempotencyKey;
   }
-  const res = await fetch(`${API_URL}/api/tasks`, {
-    method: "POST",
-    headers,
-    credentials: "include",
-    body: JSON.stringify({ instruction, budgetCapUsd, projectContext }),
-  });
-  if (!res.ok) {
-    const data = await res.json().catch(() => null);
-    throw new Error(data?.error || "Failed to start task");
-  }
-  const data = await res.json();
+  const data = await requestJson<{ task: AgentTask }>(
+    "/api/tasks",
+    {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ instruction, budgetCapUsd, projectContext }),
+    },
+    "Failed to start task",
+    LONG_API_TIMEOUT_MS
+  );
   return data.task;
 }
 
@@ -310,16 +406,16 @@ export async function sendTaskChatMessage(
   if (idempotencyKey) {
     headers["Idempotency-Key"] = idempotencyKey;
   }
-  const res = await fetch(`${API_URL}/api/tasks/${encodeURIComponent(taskId)}/message`, {
-    method: "POST",
-    headers,
-    credentials: "include",
-    body: JSON.stringify({ message }),
-  });
-  const data = await res.json().catch(() => null);
-  if (!res.ok) {
-    throw new Error(data?.error || "Failed to send message");
-  }
+  const data = await requestJson<{ task: AgentTask }>(
+    `/api/tasks/${encodeURIComponent(taskId)}/message`,
+    {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ message }),
+    },
+    "Failed to send message",
+    LONG_API_TIMEOUT_MS
+  );
   return data.task;
 }
 
@@ -327,28 +423,24 @@ export async function updateTaskMeta(
   taskId: string,
   patch: { title?: string; pinned?: boolean; archived?: boolean }
 ): Promise<AgentTask> {
-  const res = await fetch(`${API_URL}/api/tasks/${encodeURIComponent(taskId)}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    credentials: "include",
-    body: JSON.stringify(patch),
-  });
-  const data = await res.json().catch(() => null);
-  if (!res.ok) {
-    throw new Error(data?.error || "Failed to update chat");
-  }
+  const data = await requestJson<{ task: AgentTask }>(
+    `/api/tasks/${encodeURIComponent(taskId)}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    },
+    "Failed to update chat"
+  );
   return data.task;
 }
 
 export async function deleteTask(taskId: string): Promise<void> {
-  const res = await fetch(`${API_URL}/api/tasks/${encodeURIComponent(taskId)}`, {
-    method: "DELETE",
-    credentials: "include",
-  });
-  const data = await res.json().catch(() => null);
-  if (!res.ok) {
-    throw new Error(data?.error || "Failed to delete chat");
-  }
+  await requestJson(
+    `/api/tasks/${encodeURIComponent(taskId)}`,
+    { method: "DELETE" },
+    "Failed to delete chat"
+  );
 }
 
 export async function decideApproval(
@@ -362,49 +454,50 @@ export async function decideApproval(
     commandPreview?: string;
   }
 ): Promise<{ task: AgentTask; firewall?: FirewallStatusSummary }> {
-  const res = await fetch(`${API_URL}/api/tasks/${taskId}/approval`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    credentials: "include",
-    body: JSON.stringify({
-      decision,
-      via,
-      scope: options?.scope || "once",
-      confirmToken: options?.confirmToken,
-      commandHash: options?.commandHash,
-      commandPreview: options?.commandPreview,
-    }),
-  });
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(data.error || "Failed to submit approval");
-  }
+  const data = await requestJson<{
+    task: AgentTask;
+    firewall?: FirewallStatusSummary;
+  }>(
+    `/api/tasks/${encodeURIComponent(taskId)}/approval`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        decision,
+        via,
+        scope: options?.scope || "once",
+        confirmToken: options?.confirmToken,
+        commandHash: options?.commandHash,
+        commandPreview: options?.commandPreview,
+      }),
+    },
+    "Failed to submit approval",
+    LONG_API_TIMEOUT_MS
+  );
   return { task: data.task, firewall: data.firewall };
 }
 
 export async function fetchFirewallStatus(): Promise<FirewallStatusSummary> {
-  const res = await fetch(`${API_URL}/api/firewall/status`, {
-    cache: "no-store",
-    credentials: "include",
-  });
-  if (!res.ok) throw new Error("Failed to load Approval Firewall status");
-  return res.json();
+  return requestJson<FirewallStatusSummary>(
+    "/api/firewall/status",
+    { cache: "no-store" },
+    "Failed to load Approval Firewall status"
+  );
 }
 
 export async function updateFirewallPolicy(
   type: RiskyActionType,
   enabled: boolean
 ): Promise<FirewallStatusSummary> {
-  const res = await fetch(`${API_URL}/api/firewall/policies/${type}`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    credentials: "include",
-    body: JSON.stringify({ enabled }),
-  });
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(data.error || "Failed to update Firewall policy");
-  }
+  const data = await requestJson<{ firewall: FirewallStatusSummary }>(
+    `/api/firewall/policies/${encodeURIComponent(type)}`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled }),
+    },
+    "Failed to update Firewall policy"
+  );
   return data.firewall;
 }
 
@@ -413,56 +506,50 @@ export async function revokeFirewallGrant(
   grantId?: string
 ): Promise<FirewallStatusSummary> {
   const qs = grantId ? `?grantId=${encodeURIComponent(grantId)}` : "";
-  const res = await fetch(
-    `${API_URL}/api/firewall/grants/${encodeURIComponent(taskId)}${qs}`,
-    {
-      method: "DELETE",
-      credentials: "include",
-    }
+  const data = await requestJson<{ firewall: FirewallStatusSummary }>(
+    `/api/firewall/grants/${encodeURIComponent(taskId)}${qs}`,
+    { method: "DELETE" },
+    "Failed to revoke Firewall task grant"
   );
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(data.error || "Failed to revoke Firewall task grant");
-  }
   return data.firewall;
 }
 
 export async function fetchChannelStatus(): Promise<ChannelStatusSummary> {
-  const res = await fetch(`${API_URL}/api/channels/status`, {
-    cache: "no-store",
-    credentials: "include",
-  });
-  if (!res.ok) throw new Error("Failed to load Telegram & Slack status");
-  return res.json();
+  return requestJson<ChannelStatusSummary>(
+    "/api/channels/status",
+    { cache: "no-store" },
+    "Failed to load Telegram & Slack status"
+  );
 }
 
 export async function toggleChannelAdapter(
   channel: ChannelPlatform,
   enabled: boolean
 ): Promise<ChannelStatusSummary> {
-  const res = await fetch(`${API_URL}/api/channels/${channel}/toggle`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    credentials: "include",
-    body: JSON.stringify({ enabled }),
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || "Failed to toggle channel");
+  const data = await requestJson<{ channels: ChannelStatusSummary }>(
+    `/api/channels/${encodeURIComponent(channel)}/toggle`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled }),
+    },
+    "Failed to toggle channel"
+  );
   return data.channels;
 }
 
 export async function createChannelPairingCode(
   channel: ChannelPlatform
 ): Promise<{ pairing: ChannelPairingCode; channels: ChannelStatusSummary }> {
-  const res = await fetch(`${API_URL}/api/channels/pair/create`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    credentials: "include",
-    body: JSON.stringify({ channel }),
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || "Failed to create pairing code");
-  return data;
+  return requestJson(
+    "/api/channels/pair/create",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ channel }),
+    },
+    "Failed to create pairing code"
+  );
 }
 
 export async function claimChannelPairingCode(input: {
@@ -471,43 +558,41 @@ export async function claimChannelPairingCode(input: {
   chatId: string;
   label?: string;
 }): Promise<ChannelStatusSummary> {
-  const res = await fetch(`${API_URL}/api/channels/pair/claim`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    credentials: "include",
-    body: JSON.stringify(input),
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || "Failed to claim pairing code");
+  const data = await requestJson<{ channels: ChannelStatusSummary }>(
+    "/api/channels/pair/claim",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    },
+    "Failed to claim pairing code"
+  );
   return data.channels;
 }
 
 export async function unpairChannelTarget(
   targetId: string
 ): Promise<ChannelStatusSummary> {
-  const res = await fetch(
-    `${API_URL}/api/channels/paired/${encodeURIComponent(targetId)}`,
-    {
-      method: "DELETE",
-      credentials: "include",
-    }
+  const data = await requestJson<{ channels: ChannelStatusSummary }>(
+    `/api/channels/paired/${encodeURIComponent(targetId)}`,
+    { method: "DELETE" },
+    "Failed to unpair channel target"
   );
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || "Failed to unpair channel target");
   return data.channels;
 }
 
 export async function testDispatchChannelCards(
   taskId?: string
 ): Promise<ChannelStatusSummary> {
-  const res = await fetch(`${API_URL}/api/channels/test-dispatch`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    credentials: "include",
-    body: JSON.stringify({ taskId }),
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || "Channel dispatch failed");
+  const data = await requestJson<{ channels: ChannelStatusSummary }>(
+    "/api/channels/test-dispatch",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ taskId }),
+    },
+    "Channel dispatch failed"
+  );
   return data.channels;
 }
 
@@ -515,43 +600,42 @@ export async function restoreCheckpoint(
   taskId: string,
   checkpointId: string
 ): Promise<AgentTask> {
-  const res = await fetch(`${API_URL}/api/tasks/${taskId}/restore`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    credentials: "include",
-    body: JSON.stringify({ checkpointId }),
-  });
-  if (!res.ok) throw new Error("Failed to restore snapshot");
-  const data = await res.json();
+  const data = await requestJson<{ task: AgentTask }>(
+    `/api/tasks/${encodeURIComponent(taskId)}/restore`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ checkpointId }),
+    },
+    "Failed to restore snapshot",
+    LONG_API_TIMEOUT_MS
+  );
   return data.task;
 }
 
 export async function fetchWorkerStatus(): Promise<WorkerRuntimeStatus> {
-  const res = await fetch(`${API_URL}/api/workers/status`, {
-    cache: "no-store",
-    credentials: "include",
-  });
-  if (!res.ok) throw new Error("Failed to load Sprite worker status");
-  return res.json();
+  return requestJson<WorkerRuntimeStatus>(
+    "/api/workers/status",
+    { cache: "no-store" },
+    "Failed to load Sprite worker status"
+  );
 }
 
 export async function fetchMemoryStatus(): Promise<PineconeMemoryStatus> {
-  const res = await fetch(`${API_URL}/api/memory/status`, {
-    cache: "no-store",
-    credentials: "include",
-  });
-  if (!res.ok) throw new Error("Failed to load Pinecone memory status");
-  return res.json();
+  return requestJson<PineconeMemoryStatus>(
+    "/api/memory/status",
+    { cache: "no-store" },
+    "Failed to load Pinecone memory status"
+  );
 }
 
 export async function fetchMemories(): Promise<MemoryEntry[]> {
-  const res = await fetch(`${API_URL}/api/memory`, {
-    cache: "no-store",
-    credentials: "include",
-  });
-  if (!res.ok) throw new Error("Failed to load memories");
-  const data = await res.json();
-  return data.memories;
+  const data = await requestJson<{ memories: MemoryEntry[] }>(
+    "/api/memory",
+    { cache: "no-store" },
+    "Failed to load memories"
+  );
+  return Array.isArray(data.memories) ? data.memories : [];
 }
 
 export async function createMemoryEntry(input: {
@@ -560,97 +644,95 @@ export async function createMemoryEntry(input: {
   content: string;
   tags?: string[];
 }): Promise<{ memory: MemoryEntry; memories: MemoryEntry[] }> {
-  const res = await fetch(`${API_URL}/api/memory`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    credentials: "include",
-    body: JSON.stringify(input),
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || "Failed to save memory");
-  return data;
+  return requestJson(
+    "/api/memory",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    },
+    "Failed to save memory"
+  );
 }
 
 export async function updateMemoryEntry(
   id: string,
   patch: { title?: string; content?: string; category?: MemoryCategory }
 ): Promise<MemoryEntry[]> {
-  const res = await fetch(`${API_URL}/api/memory/${encodeURIComponent(id)}`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    credentials: "include",
-    body: JSON.stringify(patch),
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || "Failed to update memory");
-  return data.memories;
+  const data = await requestJson<{ memories: MemoryEntry[] }>(
+    `/api/memory/${encodeURIComponent(id)}`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    },
+    "Failed to update memory"
+  );
+  return Array.isArray(data.memories) ? data.memories : [];
 }
 
 export async function deleteMemoryEntry(id: string): Promise<MemoryEntry[]> {
-  const res = await fetch(`${API_URL}/api/memory/${encodeURIComponent(id)}`, {
-    method: "DELETE",
-    credentials: "include",
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || "Failed to delete memory");
-  return data.memories;
+  const data = await requestJson<{ memories: MemoryEntry[] }>(
+    `/api/memory/${encodeURIComponent(id)}`,
+    { method: "DELETE" },
+    "Failed to delete memory"
+  );
+  return Array.isArray(data.memories) ? data.memories : [];
 }
 
 export async function recallMemoryEntries(
   query: string,
   category?: MemoryCategory
 ): Promise<MemoryEntry[]> {
-  const res = await fetch(`${API_URL}/api/memory/recall`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    credentials: "include",
-    body: JSON.stringify({ query, category, topK: 6 }),
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || "Semantic recall failed");
-  return data.matches;
+  const data = await requestJson<{ matches: MemoryEntry[] }>(
+    "/api/memory/recall",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ query, category, topK: 6 }),
+    },
+    "Semantic recall failed"
+  );
+  return Array.isArray(data.matches) ? data.matches : [];
 }
 
 export async function fetchDoctorReport(): Promise<DoctorReport> {
-  const res = await fetch(`${API_URL}/api/doctor`, {
-    cache: "no-store",
-    credentials: "include",
-  });
-  if (!res.ok) throw new Error("Failed to run infinite doctor");
-  return res.json();
+  return requestJson<DoctorReport>(
+    "/api/doctor",
+    { cache: "no-store" },
+    "Failed to run infinite doctor",
+    LONG_API_TIMEOUT_MS
+  );
 }
 
 export async function fetchSpeedMetrics(): Promise<SpeedClockSummary> {
-  const res = await fetch(`${API_URL}/api/speed/metrics`, {
-    cache: "no-store",
-    credentials: "include",
-  });
-  if (!res.ok) throw new Error("Failed to load speed clocks");
-  return res.json();
+  return requestJson<SpeedClockSummary>(
+    "/api/speed/metrics",
+    { cache: "no-store" },
+    "Failed to load speed clocks"
+  );
 }
 
 export async function browseLocalProjectFolders(
   dir?: string
 ): Promise<{ baseDir: string; projects: LocalProjectEntry[] }> {
   const qs = dir ? `?dir=${encodeURIComponent(dir)}` : "";
-  const res = await fetch(`${API_URL}/api/projects/local-browse${qs}`, {
-    cache: "no-store",
-    credentials: "include",
-  });
-  if (!res.ok) throw new Error("Failed to browse local folders");
-  return res.json();
+  return requestJson(
+    `/api/projects/local-browse${qs}`,
+    { cache: "no-store" },
+    "Failed to browse local folders"
+  );
 }
 
 export async function deleteTeachPlaybook(
   slug: string
 ): Promise<TeachPlaybook[]> {
-  const res = await fetch(`${API_URL}/api/playbooks/${encodeURIComponent(slug)}`, {
-    method: "DELETE",
-    credentials: "include",
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || "Failed to delete playbook");
-  return data.playbooks;
+  const data = await requestJson<{ playbooks: TeachPlaybook[] }>(
+    `/api/playbooks/${encodeURIComponent(slug)}`,
+    { method: "DELETE" },
+    "Failed to delete playbook"
+  );
+  return Array.isArray(data.playbooks) ? data.playbooks : [];
 }
 
 export async function saveTeachPlaybook(input: {
@@ -659,36 +741,39 @@ export async function saveTeachPlaybook(input: {
   triggers?: string[];
   preferredEngine?: WorkerCliEngine;
   markdown: string;
-}): Promise<{ playbook: TeachPlaybook; syncedToSprite: boolean; playbooks: TeachPlaybook[] }> {
-  const res = await fetch(`${API_URL}/api/playbooks`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    credentials: "include",
-    body: JSON.stringify(input),
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || "Failed to save SKILL.md playbook");
-  return data;
+}): Promise<{
+  playbook: TeachPlaybook;
+  syncedToSprite: boolean;
+  playbooks: TeachPlaybook[];
+}> {
+  return requestJson(
+    "/api/playbooks",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    },
+    "Failed to save SKILL.md playbook",
+    LONG_API_TIMEOUT_MS
+  );
 }
 
 export async function fetchBugFixLessons(): Promise<BugFixLesson[]> {
-  const res = await fetch(`${API_URL}/api/lessons`, {
-    cache: "no-store",
-    credentials: "include",
-  });
-  if (!res.ok) throw new Error("Failed to load Hermes bug-fix lessons");
-  const data = await res.json();
-  return data.lessons;
+  const data = await requestJson<{ lessons: BugFixLesson[] }>(
+    "/api/lessons",
+    { cache: "no-store" },
+    "Failed to load Hermes bug-fix lessons"
+  );
+  return Array.isArray(data.lessons) ? data.lessons : [];
 }
 
 export async function deleteLesson(id: string): Promise<BugFixLesson[]> {
-  const res = await fetch(`${API_URL}/api/lessons/${id}`, {
-    method: "DELETE",
-    credentials: "include",
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || "Failed to delete lesson");
-  return data.lessons;
+  const data = await requestJson<{ lessons: BugFixLesson[] }>(
+    `/api/lessons/${encodeURIComponent(id)}`,
+    { method: "DELETE" },
+    "Failed to delete lesson"
+  );
+  return Array.isArray(data.lessons) ? data.lessons : [];
 }
 
 export async function triggerTaskRecovery(
@@ -699,30 +784,32 @@ export async function triggerTaskRecovery(
   restoredLiveCheckpoint: boolean;
   task: AgentTask;
 }> {
-  const res = await fetch(`${API_URL}/api/tasks/${taskId}/recover`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    credentials: "include",
-    body: JSON.stringify(options || {}),
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || "Failed to run crash recovery");
-  return data;
+  return requestJson(
+    `/api/tasks/${encodeURIComponent(taskId)}/recover`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(options || {}),
+    },
+    "Failed to run crash recovery",
+    LONG_API_TIMEOUT_MS
+  );
 }
 
 export async function saveMilestoneCheckpointState(
   taskId: string,
   comment?: string
 ): Promise<{ checkpoint: SpriteCheckpoint; task: AgentTask }> {
-  const res = await fetch(`${API_URL}/api/tasks/${taskId}/checkpoint-state`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    credentials: "include",
-    body: JSON.stringify({ comment }),
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || "Failed to save 48h checkpoint");
-  return data;
+  return requestJson(
+    `/api/tasks/${encodeURIComponent(taskId)}/checkpoint-state`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ comment }),
+    },
+    "Failed to save 48h checkpoint",
+    LONG_API_TIMEOUT_MS
+  );
 }
 
 export async function sendInstantCommand(
@@ -730,53 +817,57 @@ export async function sendInstantCommand(
   action: InstantCommandAction,
   source = "web"
 ): Promise<{ result: InstantCommandResult; task: AgentTask }> {
-  const res = await fetch(`${API_URL}/api/tasks/${taskId}/command`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    credentials: "include",
-    body: JSON.stringify({ action, source }),
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || "Instant command failed");
-  return data;
+  return requestJson(
+    `/api/tasks/${encodeURIComponent(taskId)}/command`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action, source }),
+    },
+    "Instant command failed"
+  );
 }
 
 export async function hardStopTask(taskId: string): Promise<AgentTask> {
-  const res = await fetch(`${API_URL}/api/budget/${encodeURIComponent(taskId)}/emergency-stop`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    credentials: "include",
-    body: JSON.stringify({ reason: "User triggered 100% emergency budget stop" }),
-  });
-  if (!res.ok) throw new Error("Failed to stop task");
-  const data = await res.json();
+  const data = await requestJson<{ task: AgentTask }>(
+    `/api/budget/${encodeURIComponent(taskId)}/emergency-stop`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        reason: "User triggered 100% emergency budget stop",
+      }),
+    },
+    "Failed to stop task"
+  );
   return data.task;
 }
 
 export async function fetchBoxVaultStatus(): Promise<BoxVaultStatus> {
-  const res = await fetch(`${API_URL}/api/proof/status`, {
-    cache: "no-store",
-    credentials: "include",
-  });
-  if (!res.ok) throw new Error("Failed to load Box Proof Vault status");
-  return res.json();
+  return requestJson<BoxVaultStatus>(
+    "/api/proof/status",
+    { cache: "no-store" },
+    "Failed to load Box Proof Vault status"
+  );
 }
 
 export async function archiveProofBundle(
   taskId: string
-): Promise<{ receipt: BoxProofReceipt; task: AgentTask; boxStatus: BoxVaultStatus }> {
-  const res = await fetch(
-    `${API_URL}/api/proof/archive/${encodeURIComponent(taskId)}`,
+): Promise<{
+  receipt: BoxProofReceipt;
+  task: AgentTask;
+  boxStatus: BoxVaultStatus;
+}> {
+  return requestJson(
+    `/api/proof/archive/${encodeURIComponent(taskId)}`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      credentials: "include",
       body: JSON.stringify({}),
-    }
+    },
+    "Failed to archive proof bundle",
+    LONG_API_TIMEOUT_MS
   );
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || "Failed to archive proof bundle");
-  return data;
 }
 
 export async function updateBudgetCap(
@@ -793,40 +884,37 @@ export async function updateBudgetCap(
     verifiedZeroActiveWorkers: boolean;
   };
 }> {
-  const res = await fetch(
-    `${API_URL}/api/budget/${encodeURIComponent(taskId)}/cap`,
+  return requestJson(
+    `/api/budget/${encodeURIComponent(taskId)}/cap`,
     {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      credentials: "include",
       body: JSON.stringify({ budgetCapUsd }),
-    }
+    },
+    "Failed to update budget cap"
   );
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || "Failed to update budget cap");
-  return data;
 }
 
 export async function fetchVoiceStatus(): Promise<DeepgramVoiceStatus> {
-  const res = await fetch(`${API_URL}/api/voice/status`, {
-    cache: "no-store",
-    credentials: "include",
-  });
-  if (!res.ok) throw new Error("Failed to load Deepgram Voice status");
-  return res.json();
+  return requestJson<DeepgramVoiceStatus>(
+    "/api/voice/status",
+    { cache: "no-store" },
+    "Failed to load Deepgram Voice status"
+  );
 }
 
 export async function sendPartialVoiceTranscript(
   partialText: string
 ): Promise<VoicePartialPrewarmResult> {
-  const res = await fetch(`${API_URL}/api/voice/partial`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    credentials: "include",
-    body: JSON.stringify({ partialText }),
-  });
-  if (!res.ok) throw new Error("Partial transcript pre-warm failed");
-  return res.json();
+  return requestJson<VoicePartialPrewarmResult>(
+    "/api/voice/partial",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ partialText }),
+    },
+    "Partial transcript pre-warm failed"
+  );
 }
 
 export async function submitVoiceTranscript(input: {
@@ -842,37 +930,42 @@ export async function submitVoiceTranscript(input: {
   task?: AgentTask;
   voiceStatus?: DeepgramVoiceStatus;
 }> {
-  const res = await fetch(`${API_URL}/api/voice/transcribe`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    credentials: "include",
-    body: JSON.stringify(input),
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || "Voice transcription failed");
-  return data;
+  return requestJson(
+    "/api/voice/transcribe",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    },
+    "Voice transcription failed",
+    LONG_API_TIMEOUT_MS
+  );
 }
 
 export async function fetchTelemetryStatus(): Promise<PostHogTelemetrySummary> {
-  const res = await fetch(`${API_URL}/api/telemetry/status`, {
-    cache: "no-store",
-    credentials: "include",
-  });
-  if (!res.ok) throw new Error("Failed to load PostHog telemetry status");
-  return res.json();
+  return requestJson<PostHogTelemetrySummary>(
+    "/api/telemetry/status",
+    { cache: "no-store" },
+    "Failed to load PostHog telemetry status"
+  );
 }
 
 export async function trackTelemetryEvent(
   event: string,
   properties?: Record<string, string | number | boolean>
 ): Promise<PostHogTelemetrySummary | null> {
-  const res = await fetch(`${API_URL}/api/telemetry/track`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    credentials: "include",
-    body: JSON.stringify({ event, properties }),
-  });
-  if (!res.ok) return null;
-  const data = await res.json();
-  return data.telemetry || null;
+  try {
+    const res = await apiFetch("/api/telemetry/track", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ event, properties }),
+    });
+    if (!res.ok) return null;
+    const data = await readJsonSafe<{ telemetry?: PostHogTelemetrySummary }>(
+      res
+    );
+    return data?.telemetry || null;
+  } catch {
+    return null;
+  }
 }

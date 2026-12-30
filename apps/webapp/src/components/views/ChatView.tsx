@@ -272,9 +272,10 @@ function makeSubmitIdempotencyKey(prefix: string): string {
 }
 
 function isSafeHttpUrl(url: string | undefined): url is string {
-  if (!url) return false;
+  if (!url || typeof url !== "string") return false;
   try {
-    const parsed = new URL(url);
+    const parsed = new URL(url.trim());
+    if (parsed.username || parsed.password) return false;
     return parsed.protocol === "http:" || parsed.protocol === "https:";
   } catch {
     return false;
@@ -1397,7 +1398,7 @@ export function ChatView({
                           <a
                             href={msg.link.href}
                             target="_blank"
-                            rel="noreferrer"
+                            rel="noopener noreferrer"
                             className="font-medium text-[var(--accent-blue)] hover:underline"
                           >
                             {msg.link.label}

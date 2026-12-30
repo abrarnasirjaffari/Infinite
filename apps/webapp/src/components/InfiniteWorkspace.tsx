@@ -116,6 +116,46 @@ import { GoalsView } from "./views/GoalsView";
 import { LibraryView } from "./views/LibraryView";
 import { SettingsView } from "./views/SettingsView";
 
+const SAFE_TASK_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
+const VALID_SCREENS: ReadonlySet<AppScreen> = new Set([
+  "chat",
+  "goals",
+  "approvals",
+  "library",
+  "settings",
+]);
+const STREAM_STALE_TIMEOUT_MS = 30_000;
+
+function isValidAppScreen(value: unknown): value is AppScreen {
+  return typeof value === "string" && VALID_SCREENS.has(value as AppScreen);
+}
+
+function isSafeRedirectHttpUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+function isValidTaskPayload(value: unknown): value is AgentTask {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const candidate = value as Record<string, unknown>;
+  return (
+    typeof candidate.id === "string" &&
+    SAFE_TASK_ID_RE.test(candidate.id) &&
+    typeof candidate.title === "string" &&
+    Array.isArray(candidate.checklist) &&
+    Array.isArray(candidate.checkpoints) &&
+    Array.isArray(candidate.logs)
+  );
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+
 export function InfiniteWorkspace() {
   const [activeScreen, setActiveScreen] = useState<AppScreen>("chat");
   const [theme, setTheme] = useState<"light" | "dark">("light");
@@ -169,6 +209,8 @@ export function InfiniteWorkspace() {
     useState<DedicatedAgentIdentity | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const hydrateSeqRef = useRef(0);
+  const wsReconnectNowRef = useRef<(() => void) | null>(null);
+  const streamWatchdogRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [apiConnected, setApiConnected] = useState(false);
   const [initialLoadDone, setInitialLoadDone] = useState(false);
   const [reconnecting, setReconnecting] = useState(false);
@@ -269,22 +311,75 @@ export function InfiniteWorkspace() {
     document.documentElement.style.colorScheme = theme;
   }, [theme]);
 
-  // Restore last active screen across F5 refresh (without SSR hydration mismatch)
+  function selectScreen(next: AppScreen, pushHistory = true) {
+    if (!isValidAppScreen(next)) return;
+    setActiveScreen(next);
+    if (pushHistory && typeof window !== "undefined") {
+      try {
+        const currentState = window.history.state as { infiniteScreen?: string } | null;
+        if (currentState?.infiniteScreen !== next) {
+          window.history.pushState({ infiniteScreen: next }, "", window.location.pathname);
+        }
+      } catch {
+        // ignore history API restrictions
+      }
+    }
+  }
+
+  // Restore last active screen across F5 refresh, handle ?auth_error safely, and sync browser Back/Forward
   useEffect(() => {
     try {
+      const params = new URLSearchParams(window.location.search);
+      const rawAuthError = params.get("auth_error");
+      if (rawAuthError) {
+        const safeErr = rawAuthError
+          .replace(/[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\uFEFF]/g, "")
+          .trim()
+          .slice(0, 120);
+        if (safeErr) {
+          showToast(`Sign-in error: ${safeErr}`);
+        }
+        window.history.replaceState(
+          window.history.state,
+          "",
+          window.location.pathname
+        );
+      }
+    } catch {
+      // ignore URL parsing errors
+    }
+
+    try {
       const savedScreen = window.sessionStorage.getItem("infinite:activeScreen");
-      if (
-        savedScreen === "chat" ||
-        savedScreen === "goals" ||
-        savedScreen === "approvals" ||
-        savedScreen === "library" ||
-        savedScreen === "settings"
-      ) {
+      if (isValidAppScreen(savedScreen)) {
         setActiveScreen(savedScreen);
+        window.history.replaceState(
+          { infiniteScreen: savedScreen },
+          "",
+          window.location.pathname
+        );
+      } else {
+        if (savedScreen !== null) {
+          window.sessionStorage.removeItem("infinite:activeScreen");
+        }
+        window.history.replaceState(
+          { infiniteScreen: "chat" },
+          "",
+          window.location.pathname
+        );
       }
     } catch {
       // ignore storage errors
     }
+
+    function onPopState(ev: PopStateEvent) {
+      const state = ev.state as { infiniteScreen?: unknown } | null;
+      if (isValidAppScreen(state?.infiniteScreen)) {
+        setActiveScreen(state.infiniteScreen);
+      }
+    }
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
   useEffect(() => {
@@ -313,14 +408,8 @@ export function InfiniteWorkspace() {
     void detectDesktopRuntime().then((info) => setDesktopRuntime(info));
     void subscribeDesktopTrayEvents({
       onNavigate: (screen) => {
-        if (
-          screen === "chat" ||
-          screen === "goals" ||
-          screen === "approvals" ||
-          screen === "library" ||
-          screen === "settings"
-        ) {
-          setActiveScreen(screen);
+        if (isValidAppScreen(screen)) {
+          selectScreen(screen);
         }
       },
       onEmergencyStop: () => {
@@ -431,8 +520,15 @@ export function InfiniteWorkspace() {
         if (cur && loadedTasks.some((t) => t.id === cur)) return cur;
         try {
           const savedId = window.sessionStorage.getItem("infinite:selectedTaskId");
-          if (savedId && loadedTasks.some((t) => t.id === savedId)) {
+          if (
+            savedId &&
+            SAFE_TASK_ID_RE.test(savedId) &&
+            loadedTasks.some((t) => t.id === savedId)
+          ) {
             return savedId;
+          }
+          if (savedId && !SAFE_TASK_ID_RE.test(savedId)) {
+            window.sessionStorage.removeItem("infinite:selectedTaskId");
           }
         } catch {
           // ignore storage errors
@@ -479,34 +575,85 @@ export function InfiniteWorkspace() {
 
     const wsUrl = API_URL.replace(/^http/, "ws") + "/ws";
 
+    function clearStreamWatchdog() {
+      if (streamWatchdogRef.current) {
+        clearTimeout(streamWatchdogRef.current);
+        streamWatchdogRef.current = null;
+      }
+    }
+
+    function armStreamWatchdog(messageId: string) {
+      clearStreamWatchdog();
+      streamWatchdogRef.current = setTimeout(() => {
+        setStreamingMessage((cur) =>
+          cur && cur.messageId === messageId ? null : cur
+        );
+      }, STREAM_STALE_TIMEOUT_MS);
+    }
+
+    function scheduleReconnect() {
+      if (!active) return;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      const baseDelay = Math.min(15_000, 1000 * Math.pow(2, attempt));
+      const jitter = Math.round(baseDelay * (0.8 + Math.random() * 0.4));
+      attempt = Math.min(attempt + 1, 5);
+      reconnectTimer = setTimeout(connectWs, jitter);
+    }
+
     function connectWs() {
       if (!active) return;
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      if (ws) {
+        const stale = ws;
+        ws = null;
+        stale.onopen = null;
+        stale.onclose = null;
+        stale.onerror = null;
+        stale.onmessage = null;
+        try {
+          stale.close();
+        } catch {
+          // ignore close errors
+        }
+      }
+
       try {
-        ws = new WebSocket(wsUrl);
-        ws.onopen = () => {
-          if (!active) return;
+        const socket = new WebSocket(wsUrl);
+        ws = socket;
+        socket.onopen = () => {
+          if (!active || ws !== socket) return;
           const wasReconnect = attempt > 0;
           attempt = 0;
-          setApiConnected(true);
           if (wasReconnect) {
             void hydrateFromApi(true);
+          } else {
+            // Re-verify API health if initial HTTP hydration failed
+            setApiConnected((cur) => cur);
           }
         };
-        ws.onclose = () => {
-          if (!active) return;
+        socket.onclose = () => {
+          if (!active || ws !== socket) return;
+          ws = null;
+          clearStreamWatchdog();
+          setStreamingMessage(null);
           setApiConnected(false);
-          const delayMs = Math.min(15000, 1000 * Math.pow(2, attempt));
-          attempt = Math.min(attempt + 1, 5);
-          reconnectTimer = setTimeout(connectWs, delayMs);
+          scheduleReconnect();
         };
-        ws.onerror = () => {
-          // onclose handles reconnect
+        socket.onerror = () => {
+          // onclose handles reconnect cleanly
         };
-        ws.onmessage = (ev) => {
+        socket.onmessage = (ev) => {
+          if (!active || ws !== socket) return;
           try {
-            const msg = JSON.parse(ev.data);
+            const msg = JSON.parse(String(ev.data ?? ""));
+            if (!isPlainRecord(msg) || typeof msg.event !== "string") return;
+
             if (msg.event === "task:update" || msg.event === "task:created") {
-              const incoming: AgentTask = msg.payload;
+              if (!isValidTaskPayload(msg.payload)) return;
+              const incoming = msg.payload;
               setTasks((prev) => {
                 const exists = prev.some((t) => t.id === incoming.id);
                 return exists
@@ -518,40 +665,74 @@ export function InfiniteWorkspace() {
                 const finalized = incoming.chatMessages?.some(
                   (m) => m.id === cur.messageId
                 );
-                return finalized ? null : cur;
+                if (finalized) {
+                  clearStreamWatchdog();
+                  return null;
+                }
+                return cur;
               });
             } else if (msg.event === "task:deleted") {
-              const deletedId = msg.payload?.taskId as string | undefined;
+              const deletedId = isPlainRecord(msg.payload) &&
+                typeof msg.payload.taskId === "string"
+                ? msg.payload.taskId
+                : undefined;
               if (deletedId) {
                 setTasks((prev) => prev.filter((t) => t.id !== deletedId));
                 setSelectedId((cur) => (cur === deletedId ? null : cur));
-                setStreamingMessage((cur) =>
-                  cur && cur.taskId === deletedId ? null : cur
-                );
+                setStreamingMessage((cur) => {
+                  if (cur && cur.taskId === deletedId) {
+                    clearStreamWatchdog();
+                    return null;
+                  }
+                  return cur;
+                });
               }
             } else if (
               msg.event === "chat:stream_start" ||
               msg.event === "chat:stream_delta"
             ) {
-              const delta = msg.payload as ChatStreamDeltaEvent;
-              if (delta?.taskId && delta?.messageId) {
+              if (!isPlainRecord(msg.payload)) return;
+              const taskId = msg.payload.taskId;
+              const messageId = msg.payload.messageId;
+              const text = msg.payload.text;
+              if (
+                typeof taskId === "string" &&
+                typeof messageId === "string" &&
+                typeof text === "string"
+              ) {
+                const delta: ChatStreamDeltaEvent = {
+                  taskId,
+                  messageId,
+                  text,
+                  delta: typeof msg.payload.delta === "string" ? msg.payload.delta : "",
+                  done: Boolean(msg.payload.done),
+                };
                 setStreamingMessage(delta);
+                armStreamWatchdog(messageId);
               }
             } else if (msg.event === "chat:stream_done") {
-              const done = msg.payload as ChatStreamDeltaEvent;
-              setStreamingMessage((cur) =>
-                cur && cur.messageId === done?.messageId ? null : cur
-              );
+              const doneMessageId =
+                isPlainRecord(msg.payload) && typeof msg.payload.messageId === "string"
+                  ? msg.payload.messageId
+                  : null;
+              setStreamingMessage((cur) => {
+                if (!cur) return null;
+                if (!doneMessageId || cur.messageId === doneMessageId) {
+                  clearStreamWatchdog();
+                  return null;
+                }
+                return cur;
+              });
             } else if (msg.event === "auth:permissions") {
               const incomingList: ScopedPermissionRule[] | null = Array.isArray(
                 msg.payload
               )
-                ? msg.payload
-                : Array.isArray(msg.payload?.permissions)
-                  ? msg.payload.permissions
+                ? (msg.payload as ScopedPermissionRule[])
+                : isPlainRecord(msg.payload) && Array.isArray(msg.payload.permissions)
+                  ? (msg.payload.permissions as ScopedPermissionRule[])
                   : null;
               const incomingVersion: number =
-                typeof msg.payload?.version === "number"
+                isPlainRecord(msg.payload) && typeof msg.payload.version === "number"
                   ? msg.payload.version
                   : 0;
               if (incomingList) {
@@ -582,48 +763,94 @@ export function InfiniteWorkspace() {
                 });
               }
             } else if (msg.event === "agent:identity") {
-              setAgentIdentity(msg.payload);
+              if (isPlainRecord(msg.payload) && Array.isArray(msg.payload.identities)) {
+                setAgentIdentity(msg.payload as unknown as DedicatedAgentIdentity);
+              }
             } else if (msg.event === "playbooks:update") {
-              setWorkerStatus((prev) =>
-                prev ? { ...prev, playbooks: msg.payload } : prev
-              );
+              if (Array.isArray(msg.payload)) {
+                setWorkerStatus((prev) =>
+                  prev ? { ...prev, playbooks: msg.payload as WorkerRuntimeStatus["playbooks"] } : prev
+                );
+              }
             } else if (msg.event === "lessons:update") {
-              setLessons(msg.payload);
+              if (Array.isArray(msg.payload)) {
+                setLessons(msg.payload as BugFixLesson[]);
+              }
             } else if (msg.event === "memory:update") {
-              setMemories(msg.payload);
+              if (Array.isArray(msg.payload)) {
+                setMemories(msg.payload as MemoryEntry[]);
+              }
             } else if (msg.event === "firewall:update") {
-              setFirewallStatus(msg.payload);
+              if (isPlainRecord(msg.payload) && Array.isArray(msg.payload.policies)) {
+                setFirewallStatus(msg.payload as unknown as FirewallStatusSummary);
+              }
             } else if (msg.event === "channels:update") {
-              setChannelStatus(msg.payload);
+              if (isPlainRecord(msg.payload) && Array.isArray(msg.payload.pairedTargets)) {
+                setChannelStatus(msg.payload as unknown as ChannelStatusSummary);
+              }
             } else if (msg.event === "voice:update") {
-              setVoiceStatus(msg.payload);
+              if (isPlainRecord(msg.payload)) {
+                setVoiceStatus(msg.payload as unknown as DeepgramVoiceStatus);
+              }
             } else if (msg.event === "telemetry:update") {
-              setTelemetry(msg.payload);
+              if (isPlainRecord(msg.payload)) {
+                setTelemetry(msg.payload as unknown as PostHogTelemetrySummary);
+              }
             } else if (msg.event === "worker:run") {
-              setWorkerStatus((prev) =>
-                prev
-                  ? {
-                      ...prev,
-                      recentRuns: [msg.payload, ...prev.recentRuns].slice(0, 15),
-                    }
-                  : prev
-              );
+              if (isPlainRecord(msg.payload) && typeof msg.payload.id === "string") {
+                setWorkerStatus((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        recentRuns: [
+                          msg.payload as unknown as WorkerRuntimeStatus["recentRuns"][number],
+                          ...(Array.isArray(prev.recentRuns) ? prev.recentRuns : []),
+                        ].slice(0, 15),
+                      }
+                    : prev
+                );
+              }
             }
           } catch {
-            // ignore malformed messages
+            // ignore malformed messages safely
           }
         };
       } catch {
         setApiConnected(false);
+        scheduleReconnect();
       }
     }
 
+    wsReconnectNowRef.current = () => {
+      attempt = 0;
+      connectWs();
+    };
+
+    function onBrowserOnline() {
+      if (!active) return;
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        attempt = 0;
+        connectWs();
+      }
+      void hydrateFromApi(true);
+    }
+
+    window.addEventListener("online", onBrowserOnline);
     connectWs();
 
     return () => {
       active = false;
+      wsReconnectNowRef.current = null;
+      window.removeEventListener("online", onBrowserOnline);
+      clearStreamWatchdog();
       if (reconnectTimer) clearTimeout(reconnectTimer);
-      ws?.close();
+      if (ws) {
+        ws.onopen = null;
+        ws.onclose = null;
+        ws.onerror = null;
+        ws.onmessage = null;
+        ws.close();
+      }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -632,7 +859,10 @@ export function InfiniteWorkspace() {
     setReconnecting(true);
     try {
       const ok = await hydrateFromApi(false);
-      if (ok) showToast("Reconnected to Control Plane API.");
+      if (ok) {
+        wsReconnectNowRef.current?.();
+        showToast("Reconnected to Control Plane API.");
+      }
     } finally {
       setReconnecting(false);
     }
@@ -979,6 +1209,9 @@ export function InfiniteWorkspace() {
   async function handleWorkOSLogin() {
     try {
       const url = await getWorkOSLoginUrl(window.location.origin);
+      if (!isSafeRedirectHttpUrl(url)) {
+        throw new Error("Blocked unsafe WorkOS redirect URL.");
+      }
       window.location.href = url;
     } catch (err) {
       showToast(
@@ -1325,7 +1558,11 @@ export function InfiniteWorkspace() {
     content: string;
     tags?: string[];
   }) {
-    if (!apiConnected) return;
+    if (!apiConnected) {
+      const msg = "Control Plane API is offline — cannot save memory.";
+      showToast(msg);
+      throw new Error(msg);
+    }
     try {
       const res = await createMemoryEntry(input);
       setMemories(res.memories);
@@ -1337,7 +1574,9 @@ export function InfiniteWorkspace() {
           : "Saved memory locally."
       );
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "Failed to save memory.");
+      const msg = err instanceof Error ? err.message : "Failed to save memory.";
+      showToast(msg);
+      throw new Error(msg);
     }
   }
 
@@ -1345,21 +1584,26 @@ export function InfiniteWorkspace() {
     id: string,
     patch: { title?: string; content?: string; category?: MemoryCategory }
   ) {
-    if (!apiConnected) return;
+    if (!apiConnected) {
+      const msg = "Control Plane API is offline — cannot update memory.";
+      showToast(msg);
+      throw new Error(msg);
+    }
     try {
       const updated = await updateMemoryEntry(id, patch);
       setMemories(updated);
       showToast("Updated memory in Pinecone.");
     } catch (err) {
-      showToast(
-        err instanceof Error ? err.message : "Failed to update memory."
-      );
+      const msg =
+        err instanceof Error ? err.message : "Failed to update memory.";
+      showToast(msg);
+      throw new Error(msg);
     }
   }
 
   async function handleDeleteMemory(id: string) {
     if (!apiConnected) {
-      setMemories((prev) => prev.filter((m) => m.id !== id));
+      showToast("Control Plane API is offline — cannot delete memory.");
       return;
     }
     try {
@@ -1387,7 +1631,7 @@ export function InfiniteWorkspace() {
 
   async function handleDeleteLesson(id: string) {
     if (!apiConnected) {
-      setLessons((prev) => prev.filter((l) => l.id !== id));
+      showToast("Control Plane API is offline — cannot delete lesson.");
       return;
     }
     try {
@@ -1633,7 +1877,7 @@ export function InfiniteWorkspace() {
     <div className="flex h-[100dvh] w-full flex-col-reverse overflow-hidden bg-[var(--bg-app)] text-[var(--ink-primary)] sm:flex-row">
       <MuseDock
         activeScreen={activeScreen}
-        onSelectScreen={setActiveScreen}
+        onSelectScreen={(screen) => selectScreen(screen)}
         hasPendingApproval={tasks.some((t) => Boolean(t.pendingApproval))}
         budgetWarning80={selectedBudgetWarning80}
         budgetHardStopped={selectedBudgetHardStopped}
@@ -1710,7 +1954,7 @@ export function InfiniteWorkspace() {
             onOpenPreview={() => {
               if (selectedTask) setPreviewOpen(true);
             }}
-            onOpenBudget={() => setActiveScreen("library")}
+            onOpenBudget={() => selectScreen("library")}
             onVoicePrompt={handleVoicePrompt}
             onLiveCall={handleLiveCall}
             voiceListening={voiceListening && voicePanelMode !== "live_call"}
@@ -1733,9 +1977,9 @@ export function InfiniteWorkspace() {
             lessons={lessons}
             speedClocks={speedClocks}
             doctorReport={doctorReport}
-            onOpenChat={() => setActiveScreen("chat")}
+            onOpenChat={() => selectScreen("chat")}
             onNewGoal={() => {
-              setActiveScreen("chat");
+              selectScreen("chat");
               setTimeout(() => {
                 document.getElementById("infinite-composer-input")?.focus();
               }, 80);
@@ -1828,8 +2072,8 @@ export function InfiniteWorkspace() {
         onToggleOtpFilter={(enabled) =>
           handleUpdateAgentIdentity("agentmail", { filterOtpEmails: enabled })
         }
-        onOpenSettings={() => setActiveScreen("settings")}
-        onOpenLibrary={() => setActiveScreen("library")}
+        onOpenSettings={() => selectScreen("settings")}
+        onOpenLibrary={() => selectScreen("library")}
       />
 
       {/* Interactive Deepgram Voice Agent Live Call & Voice Approval Panel */}

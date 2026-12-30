@@ -20,13 +20,82 @@ interface Props {
   onRestore: (checkpointId: string) => void;
 }
 
-function isSafeHttpUrl(url: string | undefined): url is string {
-  if (!url) return false;
+function isBlockedPreviewHost(hostname: string): boolean {
+  const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (!host) return true;
+  if (
+    host === "localhost" ||
+    host === "0.0.0.0" ||
+    host === "::1" ||
+    host === "::" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal")
+  ) {
+    return true;
+  }
+  // Block IPv4 loopback, private RFC1918, link-local / cloud metadata (169.254.x.x), and CGNAT
+  const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4Match) {
+    const [a, b] = [Number(ipv4Match[1]), Number(ipv4Match[2])];
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+  }
+  // Block IPv6 private/link-local/mapped-v4 ranges
+  if (
+    host.startsWith("fe80:") ||
+    host.startsWith("fc") ||
+    host.startsWith("fd") ||
+    host.startsWith("::ffff:")
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function validateSafePreviewUrl(
+  url: string | undefined
+): { url: string | null; blockedReason: string | null } {
+  const raw = typeof url === "string" ? url.trim() : "";
+  if (!raw) return { url: null, blockedReason: null };
   try {
-    const parsed = new URL(url);
-    return parsed.protocol === "http:" || parsed.protocol === "https:";
+    const parsed = new URL(raw);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return {
+        url: null,
+        blockedReason: `Blocked unsafe preview protocol "${parsed.protocol}" (only http/https allowed).`,
+      };
+    }
+    if (parsed.username || parsed.password) {
+      return {
+        url: null,
+        blockedReason: "Blocked preview URL containing embedded credentials.",
+      };
+    }
+    if (isBlockedPreviewHost(parsed.hostname)) {
+      return {
+        url: null,
+        blockedReason: `Blocked loopback/private network preview host "${parsed.hostname}" to prevent SSRF and self-framing.`,
+      };
+    }
+    if (
+      typeof window !== "undefined" &&
+      parsed.origin === window.location.origin
+    ) {
+      return {
+        url: null,
+        blockedReason: "Blocked same-origin preview URL to prevent recursive framing.",
+      };
+    }
+    return { url: parsed.toString(), blockedReason: null };
   } catch {
-    return false;
+    return {
+      url: null,
+      blockedReason: "Blocked malformed preview URL.",
+    };
   }
 }
 
@@ -34,7 +103,9 @@ export function LivePreviewCanvas({ task, onRestore }: Props) {
   const [viewport, setViewport] = useState<"desktop" | "mobile">("desktop");
   const [showTechDetails, setShowTechDetails] = useState(false);
 
-  const safePreviewUrl = isSafeHttpUrl(task.previewUrl) ? task.previewUrl : null;
+  const previewCheck = validateSafePreviewUrl(task.previewUrl);
+  const safePreviewUrl = previewCheck.url;
+  const blockedPreviewReason = previewCheck.blockedReason;
   const latestQuality = task.qualityReports?.[0] ?? null;
   const latestRun = task.workerRuns?.[0] ?? null;
 
@@ -62,7 +133,7 @@ export function LivePreviewCanvas({ task, onRestore }: Props) {
             <a
               href={safePreviewUrl}
               target="_blank"
-              rel="noreferrer"
+              rel="noopener noreferrer"
               className="inline-flex shrink-0 items-center gap-1 text-[var(--accent-blue)] hover:underline"
             >
               <ExternalLink className="h-3 w-3" aria-hidden="true" />
@@ -130,11 +201,27 @@ export function LivePreviewCanvas({ task, onRestore }: Props) {
               title={`Sandboxed preview for ${task.title}`}
               src={safePreviewUrl}
               sandbox="allow-scripts allow-forms"
+              allow=""
+              loading="lazy"
               referrerPolicy="no-referrer"
               className="h-[460px] w-full border-0 bg-white"
             />
           ) : (
             <div className="flex flex-col gap-5 p-4 sm:p-8">
+              {blockedPreviewReason && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2.5 rounded-xl border border-red-500/30 bg-[var(--bg-danger-soft)] px-4 py-3 text-xs text-[var(--accent-red)]"
+                >
+                  <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                  <div>
+                    <strong className="font-semibold">
+                      Iframe Sandbox Blocked Unsafe Preview URL:
+                    </strong>{" "}
+                    {blockedPreviewReason}
+                  </div>
+                </div>
+              )}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent-blue)]/12 px-2.5 py-1 text-[11px] font-medium text-[var(--accent-blue)]">
                   <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />

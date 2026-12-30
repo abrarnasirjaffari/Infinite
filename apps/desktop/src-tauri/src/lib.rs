@@ -44,6 +44,23 @@ fn get_desktop_info() -> DesktopInfo {
     }
 }
 
+fn sanitize_ipc_text(raw: &str, max_chars: usize) -> String {
+    raw.chars()
+        .filter(|c| !c.is_control() || *c == ' ')
+        .take(max_chars)
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+fn sanitize_usd(value: f64) -> Option<f64> {
+    if value.is_finite() && (0.0..=100_000.0).contains(&value) {
+        Some((value * 100.0).round() / 100.0)
+    } else {
+        None
+    }
+}
+
 #[tauri::command]
 fn send_approval_alert(
     app: AppHandle,
@@ -53,13 +70,23 @@ fn send_approval_alert(
     task_id: Option<String>,
     estimated_cost_usd: Option<f64>,
 ) -> Result<String, String> {
+    let clean_title = sanitize_ipc_text(&title, 120);
+    if clean_title.is_empty() {
+        return Err("Alert title cannot be empty.".into());
+    }
+    let clean_body = sanitize_ipc_text(&body, 320);
+    let clean_task_id = task_id
+        .map(|id| sanitize_ipc_text(&id, 64))
+        .filter(|id| !id.is_empty());
+
     let cost_tag = estimated_cost_usd
+        .and_then(sanitize_usd)
         .map(|c| format!(" (${c:.2})"))
         .unwrap_or_default();
-    let full_title = format!("Approval Firewall{cost_tag} — {title}");
-    let full_body = match task_id {
-        Some(id) => format!("{body} · Task {id}"),
-        None => body,
+    let full_title = format!("Approval Firewall{cost_tag} — {clean_title}");
+    let full_body = match clean_task_id {
+        Some(id) => format!("{clean_body} · Task {id}"),
+        None => clean_body,
     };
 
     app.notification()
@@ -71,7 +98,7 @@ fn send_approval_alert(
 
     if let Ok(guard) = state.status_item.lock() {
         if let Some(item) = guard.as_ref() {
-            let _ = item.set_text(format!("Approval Waiting: {title}"));
+            let _ = item.set_text(format!("Approval Waiting: {clean_title}"));
         }
     }
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
@@ -89,14 +116,18 @@ fn send_budget_warning_alert(
     budget_cap_usd: f64,
     pct: u32,
 ) -> Result<String, String> {
-    let (title, body) = if pct >= 100 {
+    let safe_spent = sanitize_usd(spent_usd).unwrap_or(0.0);
+    let safe_cap = sanitize_usd(budget_cap_usd).unwrap_or(15.0).max(1.0);
+    let safe_pct = pct.min(100);
+
+    let (title, body) = if safe_pct >= 100 {
         (
-            format!("Infinite — 100% Budget Hard Stop (${spent_usd:.2} / ${budget_cap_usd:.2})"),
+            format!("Infinite — 100% Budget Hard Stop (${safe_spent:.2} / ${safe_cap:.2})"),
             "Spending frozen automatically with 0 active Sprite workers.".to_string(),
         )
     } else {
         (
-            format!("Infinite — {pct}% Budget Warning (${spent_usd:.2} / ${budget_cap_usd:.2})"),
+            format!("Infinite — {safe_pct}% Budget Warning (${safe_spent:.2} / ${safe_cap:.2})"),
             "Approaching hard budget cap. Review or adjust cap in Proof & Budget.".to_string(),
         )
     };
@@ -110,7 +141,7 @@ fn send_budget_warning_alert(
 
     if let Ok(guard) = state.status_item.lock() {
         if let Some(item) = guard.as_ref() {
-            let _ = item.set_text(format!("Budget {pct}% · ${spent_usd:.2} / ${budget_cap_usd:.2}"));
+            let _ = item.set_text(format!("Budget {safe_pct}% · ${safe_spent:.2} / ${safe_cap:.2}"));
         }
     }
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
@@ -128,14 +159,21 @@ fn update_tray_status(
     pending_approvals: u32,
     budget_pct: u32,
 ) -> Result<(), String> {
-    let display = if pending_approvals > 0 {
-        format!("Approval Firewall ({pending_approvals}) · {status_label}")
-    } else if budget_pct >= 100 {
-        format!("Budget 100% Hard Stop · {status_label}")
-    } else if budget_pct >= 80 {
-        format!("Budget {budget_pct}% Warning · {status_label}")
+    let clean_label = {
+        let s = sanitize_ipc_text(&status_label, 96);
+        if s.is_empty() { "Ready".to_string() } else { s }
+    };
+    let safe_pending = pending_approvals.min(999);
+    let safe_pct = budget_pct.min(100);
+
+    let display = if safe_pending > 0 {
+        format!("Approval Firewall ({safe_pending}) · {clean_label}")
+    } else if safe_pct >= 100 {
+        format!("Budget 100% Hard Stop · {clean_label}")
+    } else if safe_pct >= 80 {
+        format!("Budget {safe_pct}% Warning · {clean_label}")
     } else {
-        format!("Infinite · {status_label} ({budget_pct}% budget)")
+        format!("Infinite · {clean_label} ({safe_pct}% budget)")
     };
 
     if let Ok(guard) = state.status_item.lock() {
@@ -249,8 +287,8 @@ pub fn run() {
                         let _ = app
                             .notification()
                             .builder()
-                            .title("Approval Firewall — Publish to acme-cloud.fly.dev?")
-                            .body("Snapshot #14 armed · $0.18 est. · Click Infinite to Approve Once or Undo.")
+                            .title("Approval Firewall — Native OS Alert Ready")
+                            .body("Fly.io Sprite snapshots armed · 0 raw keys in VM · Approve Once or Undo from tray.")
                             .show();
                     }
                     "emergency-stop" => {

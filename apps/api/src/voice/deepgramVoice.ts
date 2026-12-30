@@ -73,6 +73,35 @@ export function getDeepgramVoiceStatus(): DeepgramVoiceStatus {
   };
 }
 
+const VOICE_INVISIBLE_CHARS_RE =
+  /[\u200B-\u200F\u061C\u202A-\u202E\u2060-\u206F\uFEFF\u00AD\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g;
+
+function isSafePublicAudioUrl(raw?: string): boolean {
+  if (!raw || typeof raw !== "string") return false;
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol !== "https:") return false;
+    if (parsed.username || parsed.password) return false;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === "localhost" ||
+      host === "127.0.0.1" ||
+      host === "0.0.0.0" ||
+      host === "::1" ||
+      host.startsWith("169.254.") ||
+      host.startsWith("10.") ||
+      host.startsWith("192.168.") ||
+      host.endsWith(".local") ||
+      host.endsWith(".internal")
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Deterministic low-latency (<1ms) intent & budget parser for spoken goals and
  * Approval Firewall voice sign-off ("approve once", "approve for task", "reject & undo", "stop").
@@ -83,15 +112,25 @@ export function parseVoiceCommandIntent(rawTranscript: string): {
   extractedBudgetUsd?: number;
   cleanedText: string;
 } {
-  const cleanedText = rawTranscript.trim();
+  const cleanedText = String(rawTranscript || "")
+    .replace(VOICE_INVISIBLE_CHARS_RE, "")
+    .trim()
+    .slice(0, 4000);
   const lower = cleanedText.toLowerCase();
 
-  // Extract optional "$15" or "15 dollars" / "budget 20"
+  // Extract optional "$15" or "15 dollars" / "budget 20" (strictly bounded $1-$500)
   const dollarMatch =
     cleanedText.match(/\$\s*(\d+(?:\.\d+)?)/) ||
     cleanedText.match(/\b(\d+(?:\.\d+)?)\s*(?:dollars?|bucks?|usd)\b/i) ||
     cleanedText.match(/\bbudget(?:\s+of|\s+cap)?\s+\$?(\d+(?:\.\d+)?)\b/i);
-  const extractedBudgetUsd = dollarMatch ? Number(dollarMatch[1]) : undefined;
+  const rawBudget = dollarMatch ? Number(dollarMatch[1]) : undefined;
+  const extractedBudgetUsd =
+    typeof rawBudget === "number" &&
+    Number.isFinite(rawBudget) &&
+    rawBudget >= 1 &&
+    rawBudget <= 500
+      ? Math.round(rawBudget * 100) / 100
+      : undefined;
 
   if (
     /\bapprove\s+(?:all\s+)?for\s+(?:this\s+)?task\b/i.test(lower) ||
@@ -162,7 +201,12 @@ export async function transcribeWithDeepgram(input: {
   const startedAt = Date.now();
   const key = getDeepgramKey();
 
-  if (key && (input.audioBuffer || input.audioUrl)) {
+  const safeAudioUrl =
+    input.audioUrl && isSafePublicAudioUrl(input.audioUrl)
+      ? input.audioUrl.trim()
+      : undefined;
+
+  if (key && (input.audioBuffer || safeAudioUrl)) {
     try {
       const res = await fetch(DEEPGRAM_LISTEN_URL, {
         method: "POST",
@@ -174,7 +218,8 @@ export async function transcribeWithDeepgram(input: {
         },
         body: input.audioBuffer
           ? new Uint8Array(input.audioBuffer)
-          : JSON.stringify({ url: input.audioUrl }),
+          : JSON.stringify({ url: safeAudioUrl }),
+        signal: AbortSignal.timeout(15_000),
       });
 
       if (res.ok) {

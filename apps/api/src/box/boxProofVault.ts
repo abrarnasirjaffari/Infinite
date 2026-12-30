@@ -38,7 +38,12 @@ function tsNow(): string {
 }
 
 function sanitizeSegment(raw: string): string {
-  return raw.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80);
+  const cleaned = raw
+    .replace(/[^a-zA-Z0-9._-]/g, "_")
+    .replace(/^\.+/, "_")
+    .replace(/\.\./g, "_")
+    .slice(0, 80);
+  return cleaned && cleaned !== "." && cleaned !== ".." ? cleaned : "bundle";
 }
 
 function sha256Hex(buf: Buffer): string {
@@ -92,6 +97,7 @@ async function resolveBoxAccessToken(): Promise<string | null> {
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
         body: params.toString(),
+        signal: AbortSignal.timeout(8000),
       });
       if (res.ok) {
         const json = (await res.json()) as {
@@ -149,6 +155,7 @@ export async function getBoxVaultStatus(): Promise<BoxVaultStatus> {
   try {
     const res = await fetch(`${BOX_API_BASE}/users/me`, {
       headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(8000),
     });
     if (!res.ok) {
       return {
@@ -188,6 +195,7 @@ async function createOrReuseBoxFolder(
       name: folderName,
       parent: { id: parentId },
     }),
+    signal: AbortSignal.timeout(10_000),
   });
 
   if (res.ok) {

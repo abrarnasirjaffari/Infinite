@@ -2444,24 +2444,39 @@ app.put("/api/channels/:channel/toggle", (req, res) => {
 });
 
 app.post("/api/channels/pair/create", (req, res) => {
-  const ch = (req.body?.channel === "slack" ? "slack" : "telegram") as ChannelPlatform;
-  const pairing = channelManager.createPairingCode(ch);
+  const rawCh = req.body?.channel === undefined ? "telegram" : req.body.channel;
+  if (rawCh !== "telegram" && rawCh !== "slack") {
+    res.status(400).json({ error: "channel must be 'telegram' or 'slack'." });
+    return;
+  }
+  const pairing = channelManager.createPairingCode(rawCh);
   const status = channelManager.getStatus();
   broadcast("channels:update", status);
   res.status(201).json({ pairing, channels: status });
 });
 
 app.post("/api/channels/pair/claim", (req, res) => {
-  const ch = (req.body?.channel === "slack" ? "slack" : "telegram") as ChannelPlatform;
-  const code = String(req.body?.code || "").trim();
-  const chatId = String(req.body?.chatId || "").trim();
-  const label = req.body?.label ? String(req.body.label).trim() : undefined;
-  if (!code || !chatId) {
-    res.status(400).json({ error: "code and chatId are required." });
+  const rawCh = req.body?.channel === undefined ? "telegram" : req.body.channel;
+  if (rawCh !== "telegram" && rawCh !== "slack") {
+    res.status(400).json({ error: "channel must be 'telegram' or 'slack'." });
+    return;
+  }
+  if (typeof req.body?.code !== "string" || typeof req.body?.chatId !== "string") {
+    res.status(400).json({ error: "code and chatId must be non-empty strings." });
+    return;
+  }
+  const code = req.body.code.trim();
+  const chatId = req.body.chatId.trim();
+  const label =
+    typeof req.body?.label === "string"
+      ? req.body.label.replace(STRUCTURED_INVISIBLE_CHARS_RE, "").trim().slice(0, 80)
+      : undefined;
+  if (!code || !chatId || chatId.length > 128) {
+    res.status(400).json({ error: "code and valid chatId are required." });
     return;
   }
   const claimed = channelManager.claimPairingCode({
-    channel: ch,
+    channel: rawCh,
     code,
     chatId,
     label,
@@ -2507,9 +2522,9 @@ async function processInboundChannelText(input: {
   senderName: string;
   text: string;
 }) {
-  const trimmed = input.text.trim();
+  const trimmed = sanitizeInstructionInput(input.text).slice(0, MAX_PROMPT_LENGTH);
 
-  // 1. OpenClaw pairing command: `/pair INF-XXXX` or `INF-XXXX`
+  // 1. OpenClaw pairing command: `/pair INF-XXXX` or `INF-XXXX` (allowed from unpaired chats)
   const pairMatch = trimmed.match(/^(?:\/pair\s+)?(INF-[A-Z0-9]{4})$/i);
   if (pairMatch) {
     const res = channelManager.claimPairingCode({
@@ -2525,6 +2540,16 @@ async function processInboundChannelText(input: {
       reply: res.ok
         ? `Paired ${res.target.label}! You will now receive 1 live-edited progress message & 1-tap Approval Firewall cards here.`
         : res.error,
+    };
+  }
+
+  // 1b. Security guard: reject any command or goal from an UNPAIRED Telegram/Slack chat!
+  if (!channelManager.isTargetPaired(input.channel, input.chatId)) {
+    return {
+      handled: "blocked_unpaired",
+      ok: false,
+      code: "UNPAIRED_CHAT",
+      reply: `Unpaired ${input.channel} chat cannot run commands or start goals. Generate a pairing code in Infinite Settings and send /pair INF-XXXX first.`,
     };
   }
 
@@ -2554,13 +2579,14 @@ async function processInboundChannelText(input: {
     return { handled: "command", ok: cmdRes.ok, reply: cmdRes.summary };
   }
 
-  // 3. New goal prompt (strip optional `/goal ` prefix & extract optional `$XX` budget cap)
+  // 3. New goal prompt (strip optional `/goal ` prefix & clamp `$XX` budget cap strictly to $1-$500)
   const instruction = trimmed.replace(/^\/(goal|start|task)\s+/i, "").trim();
   if (!instruction) {
     return { handled: "ignored", ok: true, reply: "Send a goal or /pair INF-XXXX." };
   }
   const budgetMatch = instruction.match(/\$(\d+(?:\.\d+)?)/);
-  const budgetCapUsd = budgetMatch ? Number(budgetMatch[1]) : 15;
+  const parsedBudget = budgetMatch ? parseStrictBudgetCapUsd(budgetMatch[1]) : null;
+  const budgetCapUsd = parsedBudget ?? 15;
   const created = createNewTask(instruction, budgetCapUsd);
   created.spriteName = spriteRuntime.spriteName;
   broadcast("task:created", created);
@@ -2579,6 +2605,17 @@ async function processInboundChannelText(input: {
 
 // Live Telegram Bot API Webhook (1-tap callback_query, /pair, voice notes via Deepgram, & goals)
 app.post("/api/channels/telegram/webhook", async (req, res) => {
+  const tgSecret = (process.env.TELEGRAM_WEBHOOK_SECRET || "").trim();
+  if (tgSecret) {
+    const provided = req.header("x-telegram-bot-api-secret-token") || "";
+    const bufA = Buffer.from(tgSecret, "utf8");
+    const bufB = Buffer.from(provided, "utf8");
+    if (bufA.length !== bufB.length || !crypto.timingSafeEqual(bufA, bufB)) {
+      res.status(401).json({ error: "Invalid Telegram webhook secret token." });
+      return;
+    }
+  }
+
   const update = req.body || {};
 
   // A. 1-Tap Inline Keyboard Approval Callback
@@ -2685,8 +2722,8 @@ app.post("/api/channels/slack/events", async (req, res) => {
     return;
   }
 
-  if (req.body?.type === "url_verification" && req.body?.challenge) {
-    res.json({ challenge: req.body.challenge });
+  if (req.body?.type === "url_verification" && typeof req.body?.challenge === "string") {
+    res.json({ challenge: req.body.challenge.slice(0, 256) });
     return;
   }
 
@@ -3717,12 +3754,16 @@ app.get("/api/voice/status", (_req, res) => {
 });
 
 app.post("/api/voice/partial", async (req, res) => {
-  const partialText = String(req.body?.partialText || "").trim();
-  if (!partialText) {
-    res.status(400).json({ error: "partialText is required." });
+  const partialCheck = validateStructuredStringField(req.body?.partialText, {
+    fieldName: "partialText",
+    maxLength: 1000,
+    required: true,
+  });
+  if (!partialCheck.ok) {
+    res.status(partialCheck.status).json({ error: partialCheck.error });
     return;
   }
-  const result = await handleLivePartialTranscript(partialText);
+  const result = await handleLivePartialTranscript(partialCheck.value!);
   res.json(result);
 });
 
@@ -3762,6 +3803,23 @@ app.post("/api/voice/transcribe", async (req, res) => {
     return;
   }
 
+  // Enforce Owner RBAC before voice-initiated Approval Firewall decisions
+  const previewIntent = await handleLivePartialTranscript(tr.transcript).catch(
+    () => null
+  );
+  if (
+    previewIntent &&
+    (previewIntent.detectedIntent === "approve_once" ||
+      previewIntent.detectedIntent === "approve_for_task" ||
+      previewIntent.detectedIntent === "reject_undo")
+  ) {
+    const auth = requireOwnerRole(req, "approve or reject Firewall actions via voice");
+    if (!auth.ok) {
+      res.status(auth.status).json({ error: auth.error });
+      return;
+    }
+  }
+
   const executed = await executeVoiceAction({
     transcript: tr.transcript,
     provider: tr.provider,
@@ -3778,9 +3836,11 @@ app.post("/api/voice/transcribe", async (req, res) => {
 
   let createdTask: AgentTask | undefined;
   if (executed.intent === "new_goal" && req.body?.startGoal !== false) {
-    const budgetCap =
-      executed.extractedBudgetUsd || Number(req.body?.budgetCapUsd ?? 15);
-    createdTask = createNewTask(executed.transcript, budgetCap);
+    const parsedCap =
+      executed.extractedBudgetUsd ??
+      parseStrictBudgetCapUsd(req.body?.budgetCapUsd, 15) ??
+      15;
+    createdTask = createNewTask(executed.transcript, parsedCap);
     createdTask.spriteName = spriteRuntime.spriteName;
     broadcast("task:created", createdTask);
     void runGeminiPmBrainLoop(createdTask);

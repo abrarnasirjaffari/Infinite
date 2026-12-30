@@ -71,6 +71,18 @@ export async function detectDesktopRuntime(): Promise<DesktopRuntimeInfo> {
   };
 }
 
+function cleanBridgeText(raw: string, maxLen: number): string {
+  return String(raw || "")
+    .replace(/[\u0000-\u001F\u007F-\u009F]/g, " ")
+    .trim()
+    .slice(0, maxLen);
+}
+
+function cleanBridgeNum(raw: number, min: number, max: number): number {
+  if (!Number.isFinite(raw)) return min;
+  return Math.max(min, Math.min(max, raw));
+}
+
 export async function syncDesktopTray(input: {
   statusLabel: string;
   pendingApprovals: number;
@@ -80,9 +92,9 @@ export async function syncDesktopTray(input: {
   if (!tauri?.core) return;
   try {
     await tauri.core.invoke("update_tray_status", {
-      statusLabel: input.statusLabel,
-      pendingApprovals: input.pendingApprovals,
-      budgetPct: input.budgetPct,
+      statusLabel: cleanBridgeText(input.statusLabel, 96) || "Ready",
+      pendingApprovals: Math.round(cleanBridgeNum(input.pendingApprovals, 0, 999)),
+      budgetPct: Math.round(cleanBridgeNum(input.budgetPct, 0, 100)),
     });
   } catch {
     // ignore tray update errors outside desktop shell
@@ -117,14 +129,22 @@ export async function notifyApprovalFirewall(input: {
   taskId?: string;
   estimatedCostUsd?: number;
 }): Promise<"tauri" | "web" | "none"> {
+  const safeTitle = cleanBridgeText(input.title, 120) || "Action requires approval";
+  const safeBody = cleanBridgeText(input.body, 320);
+  const safeTaskId = input.taskId ? cleanBridgeText(input.taskId, 64) : null;
+  const safeCost =
+    typeof input.estimatedCostUsd === "number" && Number.isFinite(input.estimatedCostUsd)
+      ? cleanBridgeNum(input.estimatedCostUsd, 0, 100_000)
+      : null;
+
   const tauri = getTauri();
   if (tauri?.core) {
     try {
       await tauri.core.invoke("send_approval_alert", {
-        title: input.title,
-        body: input.body,
-        taskId: input.taskId ?? null,
-        estimatedCostUsd: input.estimatedCostUsd ?? null,
+        title: safeTitle,
+        body: safeBody,
+        taskId: safeTaskId,
+        estimatedCostUsd: safeCost,
       });
       return "tauri";
     } catch {
@@ -133,8 +153,8 @@ export async function notifyApprovalFirewall(input: {
   }
 
   const ok = await fireWebNotification(
-    `Approval Firewall — ${input.title}`,
-    input.body
+    `Approval Firewall — ${safeTitle}`,
+    safeBody
   );
   return ok ? "web" : "none";
 }
@@ -144,13 +164,17 @@ export async function notifyBudgetWarning(input: {
   budgetCapUsd: number;
   pct: number;
 }): Promise<"tauri" | "web" | "none"> {
+  const safeSpent = cleanBridgeNum(input.spentUsd, 0, 100_000);
+  const safeCap = cleanBridgeNum(input.budgetCapUsd, 1, 100_000);
+  const safePct = Math.round(cleanBridgeNum(input.pct, 0, 100));
+
   const tauri = getTauri();
   if (tauri?.core) {
     try {
       await tauri.core.invoke("send_budget_warning_alert", {
-        spentUsd: input.spentUsd,
-        budgetCapUsd: input.budgetCapUsd,
-        pct: Math.round(input.pct),
+        spentUsd: safeSpent,
+        budgetCapUsd: safeCap,
+        pct: safePct,
       });
       return "tauri";
     } catch {
@@ -159,12 +183,12 @@ export async function notifyBudgetWarning(input: {
   }
 
   const label =
-    input.pct >= 100
-      ? `100% Budget Hard Stop ($${input.spentUsd.toFixed(2)} / $${input.budgetCapUsd.toFixed(2)})`
-      : `${Math.round(input.pct)}% Budget Warning ($${input.spentUsd.toFixed(2)} / $${input.budgetCapUsd.toFixed(2)})`;
+    safePct >= 100
+      ? `100% Budget Hard Stop ($${safeSpent.toFixed(2)} / $${safeCap.toFixed(2)})`
+      : `${safePct}% Budget Warning ($${safeSpent.toFixed(2)} / $${safeCap.toFixed(2)})`;
   const ok = await fireWebNotification(
     `Infinite — ${label}`,
-    input.pct >= 100
+    safePct >= 100
       ? "Spending frozen with 0 active workers."
       : "Approaching hard budget cap. Review in Proof & Budget."
   );

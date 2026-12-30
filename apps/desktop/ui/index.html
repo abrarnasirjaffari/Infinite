@@ -166,14 +166,44 @@
     </main>
 
     <script>
+      function isAllowedDesktopWebAppUrl(raw) {
+        try {
+          const parsed = new URL(raw);
+          if (parsed.username || parsed.password) return false;
+          const host = parsed.hostname.toLowerCase();
+          if (
+            parsed.protocol === "http:" &&
+            (host === "localhost" || host === "127.0.0.1") &&
+            (parsed.port === "3001" || parsed.port === "3000")
+          ) {
+            return true;
+          }
+          if (parsed.protocol === "https:" && host.endsWith(".fly.dev")) {
+            return true;
+          }
+          return false;
+        } catch {
+          return false;
+        }
+      }
+
       const input = document.getElementById("webapp-url");
       const statusEl = document.getElementById("status");
       const saved = localStorage.getItem("infinite_desktop_webapp_url");
-      if (saved) input.value = saved;
+      if (saved && isAllowedDesktopWebAppUrl(saved)) {
+        input.value = saved;
+      } else if (saved) {
+        localStorage.removeItem("infinite_desktop_webapp_url");
+      }
 
       async function tryConnect(auto) {
         const target = input.value.trim().replace(/\/$/, "");
         if (!target) return;
+        if (!isAllowedDesktopWebAppUrl(target)) {
+          statusEl.textContent =
+            "Blocked untrusted WebApp URL. Allowed: http://localhost:3001 or https://*.fly.dev.";
+          return;
+        }
         localStorage.setItem("infinite_desktop_webapp_url", target);
         statusEl.textContent = "Connecting to " + target + " ...";
         try {
@@ -190,9 +220,9 @@
       document.getElementById("test-alert-btn").addEventListener("click", async () => {
         if (window.__TAURI__ && window.__TAURI__.core) {
           await window.__TAURI__.core.invoke("send_approval_alert", {
-            title: "Publish to acme-cloud.fly.dev?",
-            body: "Snapshot #14 saved · 0 raw keys inside Fly.io Sprite",
-            taskId: "task_042",
+            title: "Native OS Approval Firewall Test",
+            body: "Fly.io Sprite snapshots armed · 0 raw keys inside VM",
+            taskId: null,
             estimatedCostUsd: 0.18,
           });
           statusEl.textContent = "Sent native OS Approval Firewall alert via Tauri v2.";

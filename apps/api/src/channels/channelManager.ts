@@ -362,6 +362,7 @@ class ChannelManager {
   }
 
   private persistToDisk() {
+    let tmp = "";
     try {
       fs.mkdirSync(path.dirname(CHANNELS_STATE_PATH), { recursive: true });
       const payload: PersistedChannelState = {
@@ -371,11 +372,15 @@ class ChannelManager {
         progressMessages: this.progressMessages.slice(0, 60),
         recentEvents: this.recentEvents.slice(0, 60),
       };
-      const tmp = `${CHANNELS_STATE_PATH}.tmp`;
+      tmp = `${CHANNELS_STATE_PATH}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}`;
       fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), "utf8");
       fs.renameSync(tmp, CHANNELS_STATE_PATH);
     } catch {
-      // non-fatal
+      try {
+        if (tmp && fs.existsSync(tmp)) fs.unlinkSync(tmp);
+      } catch {
+        // ignore cleanup
+      }
     }
   }
 
@@ -582,6 +587,14 @@ class ChannelManager {
     return { ok: true, target };
   }
 
+  isTargetPaired(channel: ChannelPlatform, chatId?: string): boolean {
+    if (!chatId || !chatId.trim()) return false;
+    const clean = chatId.trim();
+    return this.pairedTargets.some(
+      (t) => t.channel === channel && t.active && t.chatId === clean
+    );
+  }
+
   unpairTarget(targetId: string): boolean {
     const before = this.pairedTargets.length;
     this.pairedTargets = this.pairedTargets.filter((t) => t.id !== targetId);
@@ -604,6 +617,7 @@ class ChannelManager {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(body),
+          signal: AbortSignal.timeout(8000),
         }
       );
       const json = (await res.json()) as {
@@ -637,6 +651,7 @@ class ChannelManager {
           "Content-Type": "application/json; charset=utf-8",
         },
         body: JSON.stringify(body),
+        signal: AbortSignal.timeout(8000),
       });
       const json = (await res.json()) as T & { ok?: boolean; error?: string };
       return { ok: Boolean(json.ok), data: json, error: json.error };
@@ -850,6 +865,22 @@ class ChannelManager {
     tasks: AgentTask[];
     onTaskUpdated?: (task: AgentTask) => void;
   }): Promise<InboundCallbackResult> {
+    if (input.chatId && !this.isTargetPaired(input.channel, input.chatId)) {
+      this.recordEvent({
+        channel: input.channel,
+        direction: "inbound",
+        kind: "approval_callback",
+        summary: `Blocked approval callback from unpaired ${input.channel} chat (${input.chatId}).`,
+        liveDelivered: false,
+      });
+      return {
+        ok: false,
+        channel: input.channel,
+        code: "UNPAIRED_CHAT",
+        message: `Unpaired ${input.channel} chat cannot approve Firewall actions. Pair with /pair INF-XXXX first.`,
+      };
+    }
+
     let decision: "approve" | "reject" = "reject";
     let scope: ApprovalScope = "once";
     let confirmToken = "";

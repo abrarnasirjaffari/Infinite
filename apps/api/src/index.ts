@@ -582,7 +582,7 @@ async function runTaskMilestonesFromIndex(
       });
     }
 
-    // Execute Step 1 (or first resumed build step) LIVE inside Fly.io Sprite with One-Owner Step Lock & infinite[bot] commit
+    // Execute EVERY build milestone LIVE inside Fly.io Sprite with One-Owner Step Lock & infinite[bot] commit
     const preferredEngine =
       step.engine ||
       (task.agentPreferences?.mode === "custom" &&
@@ -592,6 +592,8 @@ async function runTaskMilestonesFromIndex(
     const activeEngineId =
       preferredEngine || normalizeWorkerEngine(step.worker);
     const activeEngineLabel = engineToDisplayName(activeEngineId);
+    step.status = "in_progress";
+    step.updatedAt = tsNow();
     task.activeEngine = {
       engine: activeEngineId,
       label: activeEngineLabel,
@@ -602,10 +604,42 @@ async function runTaskMilestonesFromIndex(
       updatedAt: tsNow(),
     };
 
-    if (i === Math.max(0, startStepIndex)) {
-      const ownerWorker =
-        task.workers.find((w) => w.executiveRole === step.executiveRole) ||
-        task.workers[0];
+    const ownerWorker =
+      task.workers.find((w) => w.executiveRole === step.executiveRole) ||
+      task.workers[0];
+    if (ownerWorker) {
+      ownerWorker.status = "working";
+      ownerWorker.currentAction = step.title;
+    }
+
+    const isQualityStep =
+      i === stopBeforeIdx - 1 ||
+      /(quality|test|verify|playwright|check)/i.test(step.title);
+    const isPureQualityVerificationStep =
+      isQualityStep &&
+      (task.workerRuns?.length || 0) > 0 &&
+      /(quality\s*gate|proof\s*check|blood\s*browser|verify|qa\s*check|run\s*tests|audit)/i.test(
+        step.title
+      ) &&
+      !/(build|implement|create|design|scaffold|write|add|develop|refactor)/i.test(
+        step.title
+      );
+
+    if (!isPureQualityVerificationStep) {
+      const completedPriorSteps = task.checklist
+        .slice(0, i)
+        .filter((s) => s.status === "done")
+        .map((s) => {
+          const matchingRun = (task.workerRuns || []).find(
+            (r) => r.stepId === s.id
+          );
+          const filesNote = matchingRun?.filesTouched?.length
+            ? ` [files: ${matchingRun.filesTouched.join(", ")}]`
+            : "";
+          return `- ${s.title}${filesNote}`;
+        })
+        .join("\n");
+
       task.status = "working";
       task.statusHeadline = `[${step.executiveRole || "CTO"}] Using ${activeEngineLabel} — "${step.title}"...`;
       broadcast("task:update", task);
@@ -623,6 +657,7 @@ async function runTaskMilestonesFromIndex(
           workerId: ownerWorker?.id || "w_cto_1",
           projectContext: task.projectContext,
           preferredEngine,
+          priorStepsSummary: completedPriorSteps || undefined,
           onEngineMode: (modeInfo) => {
             if (isTaskStopped(task)) return;
             step.executionMode =
@@ -652,6 +687,7 @@ async function runTaskMilestonesFromIndex(
             broadcast("task:update", task);
           },
         });
+        if (isTaskStopped(task)) return;
         step.executionMode = runRecord.executionMode;
         step.fallbackFromNative = runRecord.fallbackFromNative || undefined;
         if (ownerWorker) {
@@ -684,7 +720,7 @@ async function runTaskMilestonesFromIndex(
                 : "Zero-Key Connector"
               : runRecord.executionMode;
         task.logs.push({
-          id: `l_${Date.now()}_wrun`,
+          id: `l_${Date.now()}_wrun_${i}`,
           timestamp: tsNow(),
           actor: `${runRecord.executiveRole} · ${engineToDisplayName(runRecord.engine)}`,
           level: "success",
@@ -693,28 +729,21 @@ async function runTaskMilestonesFromIndex(
         broadcast("worker:run", runRecord);
       } catch (err) {
         task.logs.push({
-          id: `l_${Date.now()}_werr`,
+          id: `l_${Date.now()}_werr_${i}`,
           timestamp: tsNow(),
           actor: "Sprite Worker",
           level: "warn",
           message:
             err instanceof Error
-              ? `Worker step fallback: ${err.message}`
-              : "Worker step fallback",
+              ? `Worker step warning (${step.title}): ${err.message}`
+              : `Worker step warning (${step.title})`,
         });
+        broadcast("task:update", task);
       }
-      if (!(await waitWhilePaused(task))) return;
-    } else {
-      task.statusHeadline = `Using ${activeEngineLabel} — "${step.title}"`;
-      broadcast("task:update", task);
-      await sleep(1200);
       if (!(await waitWhilePaused(task))) return;
     }
 
     // Highlight Quality Gate pass on the step right before approval — runs REAL NOCA 3-role loop!
-    const isQualityStep =
-      i === stopBeforeIdx - 1 ||
-      /(quality|test|verify|playwright|check)/i.test(step.title);
 
     if (isQualityStep) {
       task.status = "quality_fixing";
@@ -864,8 +893,8 @@ async function runTaskMilestonesFromIndex(
       message: `Completed "${step.title}" ($${stepCost.toFixed(2)}) · saved 48h state checkpoint`,
     });
 
-    // Durable 48h checkpoint persistence after EVERY milestone!
-    await persistTaskState(task, { mirrorToSprite: i === 0 || isQualityStep });
+    // Durable 48h checkpoint persistence after EVERY live milestone!
+    await persistTaskState(task, { mirrorToSprite: true });
     if (isTaskStopped(task)) return;
     void channelManager
       .syncTaskProgressMessage(task)

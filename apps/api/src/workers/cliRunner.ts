@@ -331,6 +331,7 @@ export interface RunWorkerStepInput {
   projectContext?: ProjectContext;
   preferredEngine?: WorkerCliEngine;
   playbookSlug?: string;
+  priorStepsSummary?: string;
   onEngineMode?: (info: {
     engine: WorkerCliEngine;
     label: AgentPlatformDisplayName;
@@ -418,13 +419,63 @@ export async function executeWorkerStepOnSprite(
       await syncPlaybookToSprite(matchedPlaybook).catch(() => undefined);
     }
 
+    const isNonHtmlArtifactStep =
+      /\b(spec|plan|architecture|research|audit|report|docs|documentation|readme|copy|marketing|strategy|checklist|brief)\b/i.test(
+        input.stepTitle
+      ) &&
+      !/\b(html|page|ui|frontend|landing|layout|component|style|css|build|implement|website|site|app)\b/i.test(
+        input.stepTitle
+      );
     const isWebDeliverable =
+      !isNonHtmlArtifactStep &&
       /(website|landing|pricing|page|html|stripe|homepage|docs|contact)/i.test(
         `${input.taskTitle} ${input.stepTitle} ${input.instruction}`
       );
     const artifactRelPath = isWebDeliverable
       ? "index.html"
       : buildArtifactFilename(input.stepId, input.stepTitle);
+
+    // Inspect existing files inside the Sprite workspace so multi-step milestones build incrementally
+    let existingWorkspaceContext = "";
+    let hasExistingTargetHtml = false;
+    if (spriteRuntime.isLive) {
+      const inspectCmd = [
+        `cd '${ws.workspaceDir}'`,
+        `printf '__FILES__\\n'`,
+        `find . -maxdepth 3 -not -path './.git*' -not -name '.infinite-*' -type f | sort | head -n 40`,
+        isWebDeliverable
+          ? `if [ -s index.html ]; then printf '\\n__EXISTING_HTML__\\n'; head -c 4500 index.html; fi`
+          : `true`,
+      ].join(" && ");
+      const inspectRes = await spriteRuntime
+        .execCommand(inspectCmd)
+        .catch(() => ({ stdout: "", stderr: "", exitCode: 1 }));
+      if (inspectRes.exitCode === 0 && inspectRes.stdout.trim()) {
+        const [filesBlock = "", existingHtmlBlock = ""] =
+          inspectRes.stdout.split("__EXISTING_HTML__");
+        const existingFiles = filesBlock
+          .replace("__FILES__", "")
+          .trim()
+          .split(/\r?\n/)
+          .map((f) => f.trim())
+          .filter(Boolean);
+        const existingHtml = existingHtmlBlock.trim();
+        hasExistingTargetHtml = existingHtml.length > 0;
+        const contextParts: string[] = [];
+        if (existingFiles.length > 0) {
+          contextParts.push(
+            `Existing Sprite Workspace Files:\n${existingFiles.join("\n")}`
+          );
+        }
+        if (hasExistingTargetHtml) {
+          contextParts.push(
+            `Existing index.html (preserve all working sections from earlier milestones and expand/upgrade it for this milestone):\n${existingHtml}`
+          );
+        }
+        existingWorkspaceContext = contextParts.join("\n\n");
+      }
+    }
+
     const workerPrompt = [
       `You are Infinite's ${input.executiveRole} specialist running on platform "${spec.label}" (${engine}) inside Fly.io Sprite "${spriteRuntime.spriteName}".`,
       spec.personaGuidance,
@@ -432,11 +483,17 @@ export async function executeWorkerStepOnSprite(
       `User Goal: ${input.instruction}`,
       `Current Milestone (${input.stepId}): ${input.stepTitle}`,
       `Milestone Detail: ${input.stepDetail}`,
+      input.priorStepsSummary
+        ? `Completed Prior Milestones:\n${input.priorStepsSummary}`
+        : "",
+      existingWorkspaceContext,
       matchedPlaybook
         ? `Active Teach Mode Playbook (${matchedPlaybook.slug}):\n${matchedPlaybook.markdown}`
         : "",
       isWebDeliverable
-        ? "Return ONLY a complete, standalone, production-ready HTML5 document starting with <!DOCTYPE html> (embedded responsive CSS with @media queries for 390px mobile and 1440px desktop, zero horizontal overflow, clean Stripe-inspired design, and working vanilla JS for any requested toggles/forms). Do NOT wrap in markdown explanations and include ZERO incomplete markers or placeholders."
+        ? hasExistingTargetHtml
+          ? "Return ONLY the complete, upgraded, standalone production-ready HTML5 document starting with <!DOCTYPE html> that preserves prior milestone sections and implements this milestone's additions (embedded responsive CSS with @media queries for 390px mobile and 1440px desktop, zero horizontal overflow, clean Stripe-inspired design, and working vanilla JS). Do NOT wrap in markdown explanations and include ZERO incomplete markers or placeholders."
+          : "Return ONLY a complete, standalone, production-ready HTML5 document starting with <!DOCTYPE html> (embedded responsive CSS with @media queries for 390px mobile and 1440px desktop, zero horizontal overflow, clean Stripe-inspired design, and working vanilla JS for any requested toggles/forms). Do NOT wrap in markdown explanations and include ZERO incomplete markers or placeholders."
         : "Produce a complete, concrete, production-ready deliverable for this milestone with concrete implementation details and zero incomplete placeholders.",
     ]
       .filter(Boolean)

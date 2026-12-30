@@ -60,6 +60,7 @@ import {
   fetchAgentIdentity,
   fetchAuthSession,
   fetchBoxVaultStatus,
+  refreshBoxToken,
   fetchBrainStatus,
   fetchBugFixLessons,
   fetchChannelStatus,
@@ -743,6 +744,10 @@ export function InfiniteWorkspace() {
                 }
                 return cur;
               });
+            } else if (msg.event === "proof:status") {
+              if (isPlainRecord(msg.payload)) {
+                setBoxStatus(msg.payload as unknown as BoxVaultStatus);
+              }
             } else if (msg.event === "auth:permissions") {
               const incomingList: ScopedPermissionRule[] | null = Array.isArray(
                 msg.payload
@@ -1845,6 +1850,25 @@ export function InfiniteWorkspace() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
+  async function handleRefreshBoxToken(payload: {
+    token?: string;
+    mode?: "developer_token" | "ccg_refresh";
+    persistEnv?: boolean;
+  }): Promise<{ ok: boolean; error?: string }> {
+    try {
+      const res = await refreshBoxToken(payload);
+      if (res.status) setBoxStatus(res.status);
+      if (res.ok) {
+        showToast("Box Proof Vault token verified & refreshed.");
+      }
+      return { ok: res.ok, error: res.error };
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : "Failed to refresh Box token.";
+      return { ok: false, error: msg };
+    }
+  }
+
   async function handleHardStop() {
     if (!selectedTask) return;
     if (!apiConnected) {
@@ -2279,6 +2303,8 @@ export function InfiniteWorkspace() {
             task={selectedTask}
             history={mergedHistory}
             firewallStatus={firewallStatus}
+            authSession={authSession}
+            onWorkOSLogin={handleWorkOSLogin}
             onDecideApproval={handleDecideApproval}
             onTogglePolicy={handleToggleFirewallPolicy}
             onRevokeGrant={handleRevokeFirewallGrant}
@@ -2295,6 +2321,7 @@ export function InfiniteWorkspace() {
             memories={memories}
             memoryStatus={memoryStatus}
             boxStatus={boxStatus}
+            onRefreshBoxToken={handleRefreshBoxToken}
             onHardStop={handleHardStop}
             onArchiveProofBundle={handleArchiveProofBundle}
             onUpdateBudgetCap={handleUpdateBudgetCap}
@@ -2309,6 +2336,8 @@ export function InfiniteWorkspace() {
           <SettingsView
             profile={profile}
             spriteStatus={spriteStatus}
+            boxStatus={boxStatus}
+            onRefreshBoxToken={handleRefreshBoxToken}
             workerStatus={workerStatus}
             authSession={authSession}
             agentIdentity={agentIdentity}

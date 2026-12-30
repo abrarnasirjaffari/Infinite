@@ -635,7 +635,34 @@ export interface ChannelStatusSummary {
   checkedAt: string;
 }
 
+export interface WatchdogEventRecord {
+  id: string;
+  taskId: string;
+  eventType:
+    | "tick"
+    | "stalled_detected"
+    | "task_woken"
+    | "risky_held"
+    | "budget_stopped"
+    | "locks_reaped";
+  detail: string;
+  createdAt: string;
+}
+
+export interface WatchdogStatusSummary {
+  running: boolean;
+  intervalSec: number;
+  stallThresholdSec: number;
+  tickCount: number;
+  stalledWakesCount: number;
+  locksReapedCount: number;
+  lastTickAt?: string;
+  recentEvents: WatchdogEventRecord[];
+}
+
 export interface ResilienceStatusSummary {
+  storageBackend?: "sqlite" | "json";
+  dbPath?: string;
   storageDir: string;
   spriteStateDir: string;
   heartbeatIntervalSec: number;
@@ -650,6 +677,7 @@ export interface ResilienceStatusSummary {
     budgetCapUsd: number;
     note: string;
   }>;
+  watchdog?: WatchdogStatusSummary;
   checkedAt: string;
 }
 
@@ -924,6 +952,12 @@ export interface ProofArtifactItem {
 export interface BoxVaultStatus {
   configured: boolean;
   mode: "box_live" | "local_signed_vault";
+  authMode?: "ccg_auto_refresh" | "developer_token" | "unconfigured";
+  tokenHealth?: "healthy" | "expiring_soon" | "expired" | "unconfigured";
+  ccgConfigured?: boolean;
+  tokenUpdatedAt?: string;
+  estimatedExpiresAt?: string;
+  expiresInMinutes?: number;
   accountName?: string;
   accountLogin?: string;
   rootFolderId: string;

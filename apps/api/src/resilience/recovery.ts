@@ -3,11 +3,13 @@ import type {
   ChecklistItem,
   RecoveryDecision,
   ResilienceStatusSummary,
+  WatchdogStatusSummary,
 } from "@infinite/shared";
 import { spriteRuntime } from "../sprites/service.js";
 import { releaseAllTaskLocksInstant } from "../workers/stepLock.js";
 import {
   ensureTaskResilience,
+  getStateStorageInfo,
   LOCAL_STATE_DIR,
   MAX_HORIZON_HOURS,
   persistTaskState,
@@ -265,8 +267,10 @@ export async function recoverTaskAfterCrash(
 }
 
 export function buildResilienceStatusSummary(
-  tasks: AgentTask[]
+  tasks: AgentTask[],
+  watchdog?: WatchdogStatusSummary
 ): ResilienceStatusSummary {
+  const storageInfo = getStateStorageInfo();
   const recoverableTasks = tasks.map((t) => {
     const res = ensureTaskResilience(t);
     const analysis = analyzeCrashRecovery(t);
@@ -282,13 +286,16 @@ export function buildResilienceStatusSummary(
   });
 
   return {
+    storageBackend: storageInfo.backend,
+    dbPath: storageInfo.dbPath,
     storageDir: LOCAL_STATE_DIR,
     spriteStateDir: SPRITE_STATE_DIR,
-    heartbeatIntervalSec: 60,
+    heartbeatIntervalSec: watchdog?.intervalSec ?? 60,
     maxHorizonHours: MAX_HORIZON_HOURS,
     persistedTaskCount: tasks.filter((t) => t.resilience?.persistedToLocalDisk)
       .length,
     recoverableTasks,
+    watchdog,
     checkedAt: new Date().toISOString(),
   };
 }

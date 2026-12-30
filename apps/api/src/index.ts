@@ -9,33 +9,34 @@ import { WebSocketServer, WebSocket } from "ws";
 import { createNewTask, profile, tasks } from "./store.js";
 import { spriteRuntime } from "./sprites/service.js";
 import {
-  FlyAuthValidationError,
-  pollFlyAgentAuth,
-  startFlyAgentAuth,
-  verifyAndConnectSpritesToken,
-} from "./sprites/flyAuth.js";
-import {
-  AgentInstallValidationError,
   ALL_WORKER_ENGINES,
   getInstalledAgentsManifest,
-  installSelectedAgentsOnSprite,
   isValidWorkerCliEngine,
-  updateEnabledWorkerEngines,
 } from "./sprites/agentInstaller.js";
 import {
-  clearWorkOSSessionCookie,
-  completeWorkOSCallback,
-  createWorkOSLoginUrl,
   getAllowedRedirectOrigins,
   getAuthSessionFromRequest,
-  getPermissions,
-  getPermissionsVersion,
   requireOwnerRole,
   roleAllows,
-  updatePermissionMode,
-  verifyWorkOSCredentials,
-  WorkOSAuthError,
 } from "./auth/workos.js";
+import {
+  createRateLimiter,
+  MAX_BUDGET_CAP_USD,
+  MIN_BUDGET_CAP_USD,
+  parseStrictBudgetCapUsd,
+  SAFE_ID_SEGMENT_RE,
+  SAFE_PLAYBOOK_SLUG_DELETE_RE,
+  stripPrototypePollutionKeys,
+  STRUCTURED_INVISIBLE_CHARS_RE,
+  tsNow,
+  validateStringTags,
+  validateStructuredStringField,
+} from "./lib/validation.js";
+import { HeartbeatWatchdog } from "./resilience/watchdog.js";
+import { createSpriteFlyRouter } from "./routes/spriteFlyRoutes.js";
+import { createAuthIdentityRouter } from "./routes/authIdentityRoutes.js";
+import { createProofBudgetResilienceRouter } from "./routes/proofBudgetResilienceRoutes.js";
+import { createVoiceTelemetryRouter } from "./routes/voiceTelemetryRoutes.js";
 import {
   geminiClient,
   parseJsonFromModelText,
@@ -101,14 +102,10 @@ import {
   updateBugFixLesson,
 } from "./quality/lessonStore.js";
 import { runQualityGateLoop } from "./quality/qualityGate.js";
-import {
-  buildResilienceStatusSummary,
-  recoverTaskAfterCrash,
-} from "./resilience/recovery.js";
+import { recoverTaskAfterCrash } from "./resilience/recovery.js";
 import {
   deletePersistedTaskState,
   ensureTaskResilience,
-  extendTaskHorizon,
   loadAllPersistedTasks,
   persistTaskState,
   resolveTimeBudgetForTask,
@@ -143,22 +140,12 @@ import {
 } from "./channels/channelManager.js";
 import {
   archiveTaskProofReceipt,
-  getBoxVaultStatus,
-  readArchivedProofArtifact,
   triggerVerifiedBudgetEmergencyStop,
-  updateTaskBudgetCap,
 } from "./box/boxProofVault.js";
-import { agentIdentityRuntime } from "./identity/agentIdentityRuntime.js";
-import {
-  executeVoiceAction,
-  getDeepgramVoiceStatus,
-  handleLivePartialTranscript,
-  transcribeWithDeepgram,
-} from "./voice/deepgramVoice.js";
+import { getDeepgramVoiceStatus } from "./voice/deepgramVoice.js";
 import { attachLiveCallSession } from "./voice/liveCallAgent.js";
 import { posthogTelemetry } from "./telemetry/posthog.js";
 import type {
-  AgentIdentityId,
   AgentTask,
   ApprovalScope,
   ChannelPlatform,
@@ -166,7 +153,6 @@ import type {
   ExecutiveRole,
   InstantCommandAction,
   MemoryCategory,
-  PermissionMode,
   ProjectMode,
   RiskyActionType,
   TaskAgentPreferences,
@@ -175,93 +161,6 @@ import type {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.resolve(__dirname, "../../../.env") });
-
-const DANGEROUS_PROTO_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-
-function stripPrototypePollutionKeys(value: unknown, depth = 0): unknown {
-  if (depth > 16 || value === null || typeof value !== "object") return value;
-  if (Array.isArray(value)) {
-    for (let i = 0; i < value.length; i++) {
-      value[i] = stripPrototypePollutionKeys(value[i], depth + 1);
-    }
-    return value;
-  }
-  const obj = value as Record<string, unknown>;
-  for (const key of Object.keys(obj)) {
-    if (DANGEROUS_PROTO_KEYS.has(key)) {
-      delete obj[key];
-      continue;
-    }
-    obj[key] = stripPrototypePollutionKeys(obj[key], depth + 1);
-  }
-  return obj;
-}
-
-const STRUCTURED_INVISIBLE_CHARS_RE =
-  /[\u200B-\u200F\u061C\u202A-\u202E\u2060-\u206F\uFEFF\u00AD\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g;
-
-function validateStructuredStringField(
-  raw: unknown,
-  options: { fieldName: string; maxLength: number; required: boolean }
-): { ok: true; value: string | undefined } | { ok: false; status: number; error: string } {
-  if (raw === undefined || raw === null) {
-    if (options.required) {
-      return {
-        ok: false,
-        status: 400,
-        error: `${options.fieldName} is required and must be a non-empty string.`,
-      };
-    }
-    return { ok: true, value: undefined };
-  }
-  if (typeof raw !== "string") {
-    return {
-      ok: false,
-      status: 400,
-      error: `${options.fieldName} must be a string.`,
-    };
-  }
-  if (raw.length > options.maxLength * 2) {
-    return {
-      ok: false,
-      status: 413,
-      error: `${options.fieldName} is too long (max ${options.maxLength.toLocaleString()} characters).`,
-    };
-  }
-  const cleaned = raw.replace(STRUCTURED_INVISIBLE_CHARS_RE, "").trim();
-  if (!cleaned) {
-    return {
-      ok: false,
-      status: 400,
-      error: `${options.fieldName} cannot be empty or invisible characters only.`,
-    };
-  }
-  if (cleaned.length > options.maxLength) {
-    return {
-      ok: false,
-      status: 400,
-      error: `${options.fieldName} cannot exceed ${options.maxLength.toLocaleString()} characters.`,
-    };
-  }
-  return { ok: true, value: cleaned };
-}
-
-function validateStringTags(raw: unknown): string[] | undefined {
-  if (raw === undefined || raw === null) return undefined;
-  const list = Array.isArray(raw)
-    ? raw
-    : typeof raw === "string"
-      ? raw.split(",")
-      : null;
-  if (!list) return undefined;
-  const cleaned: string[] = [];
-  for (const item of list) {
-    if (typeof item !== "string") continue;
-    const tag = item.replace(STRUCTURED_INVISIBLE_CHARS_RE, "").trim().slice(0, 48);
-    if (tag && cleaned.length < 12) cleaned.push(tag);
-  }
-  return cleaned;
-}
 
 const TAURI_ORIGINS = new Set([
   "tauri://localhost",
@@ -321,64 +220,6 @@ app.use(
     },
   })
 );
-const SAFE_ID_SEGMENT_RE = /^[A-Za-z0-9._-]{1,64}$/;
-const SAFE_SPRITE_FORK_NAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
-const SAFE_REPO_SLUG_RE = /^[A-Za-z0-9._-]{1,64}\/[A-Za-z0-9._-]{1,100}$/;
-const SAFE_EMAIL_RE = /^[^\s@<>'"\\]{1,64}@[^\s@<>'"\\]{1,189}$/;
-const SAFE_PLAYBOOK_SLUG_DELETE_RE = /^[a-z0-9][a-z0-9-]{0,47}$/;
-const SAFE_TELEMETRY_EVENT_RE = /^[a-zA-Z0-9._:-]{1,80}$/;
-
-function createRateLimiter(options: {
-  windowMs: number;
-  max: number;
-  label: string;
-}): express.RequestHandler {
-  const buckets = new Map<string, { count: number; resetAt: number }>();
-  return (req, res, next) => {
-    const now = Date.now();
-    // Prune expired buckets periodically to keep memory bounded
-    if (buckets.size > 1000) {
-      for (const [k, v] of buckets) {
-        if (v.resetAt <= now) buckets.delete(k);
-      }
-    }
-    const clientIp =
-      (typeof req.ip === "string" && req.ip) ||
-      req.socket?.remoteAddress ||
-      "local";
-    const key = `${options.label}:${clientIp}`;
-    const existing = buckets.get(key);
-    if (!existing || existing.resetAt <= now) {
-      buckets.set(key, { count: 1, resetAt: now + options.windowMs });
-      res.setHeader("X-RateLimit-Limit", String(options.max));
-      res.setHeader("X-RateLimit-Remaining", String(options.max - 1));
-      next();
-      return;
-    }
-    if (existing.count >= options.max) {
-      const retryAfterSec = Math.max(
-        1,
-        Math.ceil((existing.resetAt - now) / 1000)
-      );
-      res.setHeader("Retry-After", String(retryAfterSec));
-      res.setHeader("X-RateLimit-Limit", String(options.max));
-      res.setHeader("X-RateLimit-Remaining", "0");
-      res.status(429).json({
-        error: `Rate limit exceeded for ${options.label}. Retry in ${retryAfterSec}s.`,
-        retryAfterSec,
-      });
-      return;
-    }
-    existing.count += 1;
-    res.setHeader("X-RateLimit-Limit", String(options.max));
-    res.setHeader(
-      "X-RateLimit-Remaining",
-      String(Math.max(0, options.max - existing.count))
-    );
-    next();
-  };
-}
-
 const sensitiveAuthRateLimit = createRateLimiter({
   windowMs: 60_000,
   max: 30,
@@ -458,14 +299,6 @@ function broadcast(event: string, payload: unknown) {
     }
   }
 }
-
-const tsNow = () =>
-  new Date().toLocaleTimeString("en-US", {
-    hour12: false,
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
 
 function appendChatMessage(
   task: AgentTask,
@@ -1637,535 +1470,9 @@ app.get("/api/profile", async (_req, res) => {
   }
 });
 
-// === Fly.io Sprites 2.0 & Connectors Endpoints ===
-
-app.get("/api/sprite/status", async (_req, res) => {
-  const status = await spriteRuntime.getStatus();
-  res.json(status);
-});
-
-app.post("/api/sprite/provision", async (_req, res) => {
-  if (!spriteRuntime.isLive) {
-    res.status(400).json({
-      error:
-        "SPRITES_TOKEN is not set in .env. Add your Fly.io Sprites token first.",
-    });
-    return;
-  }
-  try {
-    const result = await spriteRuntime.provisionAll();
-    broadcast("sprite:status", result.status);
-    res.json(result);
-  } catch (err) {
-    res.status(500).json({
-      error: err instanceof Error ? err.message : "Failed to provision Sprite",
-    });
-  }
-});
-
-app.get("/api/sprite/checkpoints", async (_req, res) => {
-  try {
-    const checkpoints = await spriteRuntime.listCheckpoints();
-    res.json({
-      spriteName: spriteRuntime.spriteName,
-      mode: spriteRuntime.isLive ? "live" : "local_fallback",
-      checkpoints,
-    });
-  } catch (err) {
-    res.status(500).json({
-      error: err instanceof Error ? err.message : "Failed to list checkpoints",
-    });
-  }
-});
-
-app.post("/api/sprite/checkpoints", async (req, res) => {
-  try {
-    const commentCheck = validateStructuredStringField(req.body?.comment, {
-      fieldName: "comment",
-      maxLength: 240,
-      required: false,
-    });
-    if (!commentCheck.ok) {
-      res.status(commentCheck.status).json({ error: commentCheck.error });
-      return;
-    }
-    const comment =
-      commentCheck.value || "Manual checkpoint from Infinite Control Plane";
-    let customId: string | undefined;
-    if (req.body?.id !== undefined) {
-      if (
-        typeof req.body.id !== "string" ||
-        !SAFE_ID_SEGMENT_RE.test(req.body.id.trim()) ||
-        req.body.id.includes("..")
-      ) {
-        res.status(400).json({ error: "Invalid checkpoint id format." });
-        return;
-      }
-      customId = req.body.id.trim();
-    }
-    const checkpoint = await spriteRuntime.createCheckpoint(comment, customId);
-    const taskId =
-      typeof req.body?.taskId === "string" ? req.body.taskId.trim() : undefined;
-    if (taskId) {
-      const task = tasks.find((t) => t.id === taskId);
-      if (task) {
-        task.checkpoints.unshift(checkpoint);
-        task.activeCheckpointId = checkpoint.id;
-        task.logs.push({
-          id: `l_${Date.now()}`,
-          timestamp: tsNow(),
-          actor: "Sprite",
-          level: "info",
-          message: `Saved ${checkpoint.source === "fly_sprite" ? "native Fly.io" : "local"} checkpoint ${checkpoint.id}`,
-        });
-        broadcast("task:update", task);
-      }
-    }
-    res.status(201).json({ checkpoint });
-  } catch (err) {
-    res.status(500).json({
-      error: err instanceof Error ? err.message : "Failed to create checkpoint",
-    });
-  }
-});
-
-app.post("/api/sprite/restore", async (req, res) => {
-  if (typeof req.body?.checkpointId !== "string") {
-    res.status(400).json({ error: "checkpointId must be a string." });
-    return;
-  }
-  const checkpointId = req.body.checkpointId.trim();
-  if (
-    !checkpointId ||
-    !SAFE_ID_SEGMENT_RE.test(checkpointId) ||
-    checkpointId.includes("..")
-  ) {
-    res.status(400).json({ error: "Invalid checkpointId format." });
-    return;
-  }
-  try {
-    const result = await spriteRuntime.restoreCheckpoint(checkpointId);
-    res.json({
-      ok: true,
-      mode: spriteRuntime.isLive ? "live" : "local_fallback",
-      ...result,
-    });
-  } catch (err) {
-    res.status(500).json({
-      error: err instanceof Error ? err.message : "Failed to restore checkpoint",
-    });
-  }
-});
-
-app.post("/api/sprite/fork", async (req, res) => {
-  if (
-    typeof req.body?.checkpointId !== "string" ||
-    typeof req.body?.newSpriteName !== "string"
-  ) {
-    res
-      .status(400)
-      .json({ error: "checkpointId and newSpriteName must be strings." });
-    return;
-  }
-  const checkpointId = req.body.checkpointId.trim();
-  const newSpriteName = req.body.newSpriteName.trim();
-  if (
-    !checkpointId ||
-    !SAFE_ID_SEGMENT_RE.test(checkpointId) ||
-    checkpointId.includes("..")
-  ) {
-    res.status(400).json({ error: "Invalid checkpointId format." });
-    return;
-  }
-  if (!SAFE_SPRITE_FORK_NAME_RE.test(newSpriteName)) {
-    res.status(400).json({
-      error: "Invalid newSpriteName (1–63 alphanumeric/hyphen characters).",
-    });
-    return;
-  }
-  try {
-    const result = await spriteRuntime.forkCheckpoint(
-      checkpointId,
-      newSpriteName
-    );
-    res.status(201).json({ ok: true, ...result });
-  } catch (err) {
-    res.status(500).json({
-      error: err instanceof Error ? err.message : "Failed to fork checkpoint",
-    });
-  }
-});
-
-app.post("/api/sprite/test-checkpoint", async (_req, res) => {
-  const result = await spriteRuntime.runCheckpointRestoreSelfTest();
-  res.status(result.passed ? 200 : 400).json(result);
-});
-
-app.get("/api/sprite/connectors", async (_req, res) => {
-  const status = await spriteRuntime.getStatus();
-  res.json({
-    mode: status.mode,
-    spriteName: status.spriteName,
-    gatewayBaseUrl: status.gatewayBaseUrl,
-    zeroRawKeysVerified: status.zeroRawKeysVerified,
-    connectors: status.connectors,
-  });
-});
-
-app.post("/api/sprite/connectors/sync", async (_req, res) => {
-  try {
-    const result = await spriteRuntime.syncConnectors();
-    res.json({
-      mode: spriteRuntime.isLive ? "live" : "local_fallback",
-      ...result,
-    });
-  } catch (err) {
-    res.status(500).json({
-      error: err instanceof Error ? err.message : "Failed to sync connectors",
-    });
-  }
-});
-
-// === WorkOS AuthKit, Scoped Permissions & Dedicated Agent Identity ===
-
-app.get("/api/auth/session", (req, res) => {
-  res.json(getAuthSessionFromRequest(req));
-});
-
-app.get("/api/auth/verify", async (_req, res) => {
-  const result = await verifyWorkOSCredentials();
-  res.status(result.ok ? 200 : 400).json(result);
-});
-
-app.get("/api/auth/login", async (req, res) => {
-  try {
-    const returnTo =
-      typeof req.query.returnTo === "string" ? req.query.returnTo : undefined;
-    const { url } = await createWorkOSLoginUrl(returnTo);
-    if (req.query.format === "json") {
-      res.json({ url });
-      return;
-    }
-    res.redirect(url);
-  } catch (err) {
-    const status = err instanceof WorkOSAuthError ? err.status : 400;
-    res.status(status).json({
-      error:
-        err instanceof Error
-          ? err.message
-          : "WorkOS AuthKit is not configured yet.",
-    });
-  }
-});
-
-app.get("/api/auth/callback", async (req, res) => {
-  try {
-    const { returnTo } = await completeWorkOSCallback(req, res);
-    const dest = new URL(returnTo);
-    dest.searchParams.set("auth", "workos_ok");
-    res.redirect(dest.toString());
-  } catch (err) {
-    const webappUrl =
-      process.env.NEXT_PUBLIC_WEBAPP_URL || "http://localhost:3001";
-    const msg = err instanceof Error ? err.message : "WorkOS callback failed";
-    if (req.query.format === "json") {
-      const status = err instanceof WorkOSAuthError ? err.status : 400;
-      res.status(status).json({ error: msg });
-      return;
-    }
-    res.redirect(`${webappUrl}/?auth_error=${encodeURIComponent(msg)}`);
-  }
-});
-
-app.post("/api/auth/logout", (_req, res) => {
-  clearWorkOSSessionCookie(res);
-  res.json({ ok: true });
-});
-
-app.get("/api/auth/permissions", (_req, res) => {
-  res.json({
-    permissions: getPermissions(),
-    version: getPermissionsVersion(),
-  });
-});
-
-app.put("/api/auth/permissions/:id", (req, res) => {
-  const auth = requireOwnerRole(req, "edit tool permissions");
-  if (!auth.ok) {
-    res.status(auth.status).json({ error: auth.error });
-    return;
-  }
-  if (typeof req.body?.mode !== "string") {
-    res
-      .status(400)
-      .json({ error: "mode must be a string ('allowed', 'ask_first', or 'off')." });
-    return;
-  }
-  const mode = req.body.mode.trim() as PermissionMode;
-  if (!["allowed", "ask_first", "off"].includes(mode)) {
-    res
-      .status(400)
-      .json({ error: "mode must be 'allowed', 'ask_first', or 'off'." });
-    return;
-  }
-  const updated = updatePermissionMode(req.params.id, mode);
-  if (!updated) {
-    res.status(404).json({ error: "Permission rule not found." });
-    return;
-  }
-  const latestPermissions = getPermissions();
-  broadcast("auth:permissions", {
-    permissions: latestPermissions,
-    version: updated.version,
-  });
-  res.json({
-    permission: updated.rule,
-    permissions: latestPermissions,
-    version: updated.version,
-  });
-});
-
-app.get("/api/agent-identity", (_req, res) => {
-  res.json(agentIdentityRuntime.getFullIdentity());
-});
-
-app.put("/api/agent-identity/:id", (req, res) => {
-  const auth = requireOwnerRole(req, "modify Dedicated Agent Identity");
-  if (!auth.ok) {
-    res.status(auth.status).json({ error: auth.error });
-    return;
-  }
-  const id = req.params.id;
-  if (!["agentmail", "github_bot", "x_handle"].includes(id)) {
-    res.status(404).json({ error: "Agent identity account not found." });
-    return;
-  }
-  if (
-    req.body?.handle !== undefined &&
-    (typeof req.body.handle !== "string" || req.body.handle.length > 120)
-  ) {
-    res.status(400).json({ error: "handle must be a string (max 120 chars)." });
-    return;
-  }
-  if (
-    req.body?.mode !== undefined &&
-    (typeof req.body.mode !== "string" ||
-      !["allowed", "ask_first", "off"].includes(req.body.mode))
-  ) {
-    res.status(400).json({ error: "mode must be allowed, ask_first, or off." });
-    return;
-  }
-  if (
-    req.body?.status !== undefined &&
-    (typeof req.body.status !== "string" ||
-      !["connected", "paused", "setup_required"].includes(req.body.status))
-  ) {
-    res.status(400).json({ error: "status must be connected, paused, or setup_required." });
-    return;
-  }
-  if (
-    req.body?.filterOtpEmails !== undefined &&
-    typeof req.body.filterOtpEmails !== "boolean"
-  ) {
-    res.status(400).json({ error: "filterOtpEmails must be a boolean." });
-    return;
-  }
-  const updated = agentIdentityRuntime.updateAccount(id as AgentIdentityId, {
-    handle: req.body?.handle,
-    mode: req.body?.mode,
-    status: req.body?.status,
-    filterOtpEmails: req.body?.filterOtpEmails,
-  });
-  if (!updated) {
-    res.status(404).json({ error: "Agent identity account not found." });
-    return;
-  }
-  const identity = agentIdentityRuntime.getFullIdentity();
-  broadcast("agent:identity", identity);
-  res.json({ account: updated, identity });
-});
-
-app.post("/api/agent-identity/:id/revoke", async (req, res) => {
-  const auth = requireOwnerRole(req, "revoke an agent identity");
-  if (!auth.ok) {
-    res.status(auth.status).json({ error: auth.error });
-    return;
-  }
-  const revoked = await agentIdentityRuntime.revokeAccount(
-    req.params.id as AgentIdentityId
-  );
-  if (!revoked.account) {
-    res.status(404).json({ error: "Agent identity account not found." });
-    return;
-  }
-  const identity = agentIdentityRuntime.getFullIdentity();
-  broadcast("agent:identity", identity);
-  res.json({
-    account: revoked.account,
-    revokedTokenCount: revoked.revokedTokenCount,
-    identity,
-  });
-});
-
-app.get("/api/agent-identity/inbox", async (_req, res) => {
-  const messages = await agentIdentityRuntime.fetchInbox();
-  res.json({ messages });
-});
-
-app.post("/api/agent-identity/mail/ingest", (req, res) => {
-  const from = String(req.body?.from || "security@example.com");
-  const subject = String(req.body?.subject || "Verification code 491820");
-  const body = String(
-    req.body?.body ||
-      "Your OTP code is 491820 or reset at https://example.com/password_reset?token=abc12345"
-  );
-  const message = agentIdentityRuntime.ingestInboundEmail({
-    from,
-    subject,
-    body,
-  });
-  const identity = agentIdentityRuntime.getFullIdentity();
-  broadcast("agent:identity", identity);
-  res.status(201).json({ message, identity });
-});
-
-app.post("/api/agent-identity/mail/send-request", async (req, res) => {
-  const taskId = typeof req.body?.taskId === "string" ? req.body.taskId.trim() : tasks[0]?.id || "";
-  const task = tasks.find((t) => t.id === taskId) || tasks[0];
-  if (!task) {
-    res.status(404).json({ error: "No task available." });
-    return;
-  }
-  if (typeof req.body?.to !== "string") {
-    res.status(400).json({ error: "Recipient email (`to`) must be a string." });
-    return;
-  }
-  const to = req.body.to.trim();
-  if (!to || to.length > 254 || !SAFE_EMAIL_RE.test(to) || /[\r\n\0]/.test(req.body.to)) {
-    res.status(400).json({ error: "A valid recipient email (`to`) without control characters is required." });
-    return;
-  }
-  const subjectCheck = validateStructuredStringField(req.body?.subject, {
-    fieldName: "subject",
-    maxLength: 200,
-    required: false,
-  });
-  if (!subjectCheck.ok) {
-    res.status(subjectCheck.status).json({ error: subjectCheck.error });
-    return;
-  }
-  const bodyCheck = validateStructuredStringField(req.body?.body, {
-    fieldName: "body",
-    maxLength: 4000,
-    required: false,
-  });
-  if (!bodyCheck.ok) {
-    res.status(bodyCheck.status).json({ error: bodyCheck.error });
-    return;
-  }
-  const result = await agentIdentityRuntime.queueOutboundEmail({
-    task,
-    to,
-    subject: subjectCheck.value || "Launch update from Infinite",
-    body: bodyCheck.value || "All checks passed and ready to publish.",
-  });
-  if (!result.ok) {
-    res.status(403).json(result);
-    return;
-  }
-  broadcast("firewall:update", firewallEngine.getStatus(tasks));
-  broadcast("task:update", task);
-  res.json({ ...result, task });
-});
-
-app.post("/api/agent-identity/github/mint-token", async (req, res) => {
-  const rawRepo =
-    req.body?.repository === undefined
-      ? "abrarnasirjaffari/Infinite"
-      : req.body.repository;
-  if (
-    typeof rawRepo !== "string" ||
-    !SAFE_REPO_SLUG_RE.test(rawRepo.trim()) ||
-    rawRepo.includes("..")
-  ) {
-    res.status(400).json({ error: "repository must be a valid owner/repo slug." });
-    return;
-  }
-  const result = await agentIdentityRuntime.mintGithubBotScopedToken(
-    rawRepo.trim()
-  );
-  if (!result.ok) {
-    res.status(403).json(result);
-    return;
-  }
-  const identity = agentIdentityRuntime.getFullIdentity();
-  broadcast("agent:identity", identity);
-  res.status(201).json({ lease: result.lease, identity });
-});
-
-app.post("/api/agent-identity/github/draft-pr", async (req, res) => {
-  const rawRepo =
-    req.body?.repository === undefined
-      ? "abrarnasirjaffari/Infinite"
-      : req.body.repository;
-  if (
-    typeof rawRepo !== "string" ||
-    !SAFE_REPO_SLUG_RE.test(rawRepo.trim()) ||
-    rawRepo.includes("..")
-  ) {
-    res.status(400).json({ error: "repository must be a valid owner/repo slug." });
-    return;
-  }
-  const result = await agentIdentityRuntime.openDraftPrAsBot({
-    repository: rawRepo.trim(),
-    branch: typeof req.body?.branch === "string" ? req.body.branch.trim().slice(0, 120) : "infinite/update",
-    base: typeof req.body?.base === "string" ? req.body.base.trim().slice(0, 80) : "main",
-    title: typeof req.body?.title === "string" ? req.body.title.trim().slice(0, 200) : "Automated Draft PR via infinite[bot]",
-    body: typeof req.body?.body === "string" ? req.body.body.trim().slice(0, 4000) : "Opened by Dedicated Agent Identity.",
-    attemptSelfMerge: Boolean(req.body?.attemptSelfMerge),
-  });
-  if (!result.ok) {
-    res.status(403).json(result);
-    return;
-  }
-  const identity = agentIdentityRuntime.getFullIdentity();
-  broadcast("agent:identity", identity);
-  res.status(201).json({ ...result, identity });
-});
-
-app.post("/api/agent-identity/x/draft-post", async (req, res) => {
-  const taskId = typeof req.body?.taskId === "string" ? req.body.taskId.trim() : tasks[0]?.id || "";
-  const task = tasks.find((t) => t.id === taskId) || tasks[0];
-  if (!task) {
-    res.status(404).json({ error: "No task available." });
-    return;
-  }
-  const textCheck = validateStructuredStringField(req.body?.text, {
-    fieldName: "text",
-    maxLength: 280,
-    required: false,
-  });
-  if (!textCheck.ok) {
-    res.status(textCheck.status).json({ error: textCheck.error });
-    return;
-  }
-  const text =
-    textCheck.value ||
-    "Just shipped a new build with Infinite on Fly.io Sprites — verified by Blood Browser QA and gated by Approval Firewall.";
-  const result = await agentIdentityRuntime.queueApprovalGatedXPost({
-    task,
-    text,
-  });
-  if (!result.ok) {
-    res.status(403).json(result);
-    return;
-  }
-  const identity = agentIdentityRuntime.getFullIdentity();
-  broadcast("agent:identity", identity);
-  broadcast("firewall:update", firewallEngine.getStatus(tasks));
-  broadcast("task:update", task);
-  res.status(201).json({ ...result, task, identity });
-});
+// === Modular Domain Routers (Sprite, Fly Auth, WorkOS Auth, Dedicated Agent Identity) ===
+app.use(createSpriteFlyRouter({ tasks, broadcast }));
+app.use(createAuthIdentityRouter({ tasks, broadcast }));
 
 // === Gemini PM Brain Planner & Fast Flash-Lite Decision Endpoints ===
 
@@ -3791,77 +3098,17 @@ app.post("/api/channels/slack/interactions", async (req, res) => {
   res.status(result.ok ? 200 : 409).json(result);
 });
 
-// === 48h Durable Checkpoints, NOCA Safe Crash Recovery & Auto-Resume ===
-
-app.get("/api/resilience/status", (_req, res) => {
-  res.json(buildResilienceStatusSummary(tasks));
-});
-
-app.post("/api/tasks/:id/checkpoint-state", async (req, res) => {
-  const task = tasks.find((t) => t.id === req.params.id);
-  if (!task) {
-    res.status(404).json({ error: "Task not found." });
-    return;
-  }
-  const comment = String(
-    req.body?.comment || `48h milestone checkpoint for "${task.title}"`
-  );
-  const ckpt = await captureCheckpointForTask(task, comment);
-  const resilience = await persistTaskState(task, {
-    checkpointId: ckpt.id,
-    mirrorToSprite: true,
-  });
-  broadcast("task:update", task);
-  res.status(201).json({ checkpoint: ckpt, resilience, task });
-});
-
-app.post("/api/tasks/:id/recover", async (req, res) => {
-  const task = tasks.find((t) => t.id === req.params.id);
-  if (!task) {
-    res.status(404).json({ error: "Task not found." });
-    return;
-  }
-  const result = await recoverTaskAfterCrash(task, {
-    restoreSpriteCheckpoint: Boolean(req.body?.restoreSpriteCheckpoint),
-    forceUnpause: req.body?.forceUnpause !== false,
-    resumeRunner: (t, startIdx) => runTaskMilestonesFromIndex(t, startIdx),
-  });
-  broadcast("task:update", task);
-  res.json({ ...result, task });
-});
-
-app.post("/api/tasks/:id/extend-horizon", async (req, res) => {
-  const task = tasks.find((t) => t.id === req.params.id);
-  if (!task) {
-    res.status(404).json({ error: "Task not found." });
-    return;
-  }
-  const rawHours = req.body?.hours;
-  const hours =
-    rawHours === undefined ? 24 : Number(rawHours);
-  if (!Number.isFinite(hours) || hours < 1 || hours > 168) {
-    res.status(400).json({ error: "Extension hours must be between 1 and 168." });
-    return;
-  }
-  const extended = await extendTaskHorizon(task, hours);
-  task.logs.push({
-    id: `l_${Date.now()}_ext`,
-    timestamp: tsNow(),
-    actor: "Resilience · Horizon",
-    level: "success",
-    message: `Extended time window by +${extended.addedHours}h (total ${extended.windowHours}h · 48h+ active)`,
-  });
-  broadcast("task:update", task);
-  res.json({
-    ok: true,
-    addedHours: extended.addedHours,
-    windowHours: extended.windowHours,
-    expiresAtIso: extended.expiresAtIso,
-    extensionsCount: extended.extensionsCount,
-    timeBudget: extended.timeBudget,
-    task,
-  });
-});
+// === 48h Durable Checkpoints, SQLite State, Watchdog, Box Proof Vault & Budget Endpoints ===
+let heartbeatWatchdog: HeartbeatWatchdog | null = null;
+app.use(
+  createProofBudgetResilienceRouter({
+    tasks,
+    broadcast,
+    captureCheckpointForTask,
+    runTaskMilestonesFromIndex,
+    getWatchdog: () => heartbeatWatchdog,
+  })
+);
 
 // === Task Control Plane Endpoints ===
 
@@ -3933,23 +3180,6 @@ function getIdempotencyKey(req: express.Request): string | null {
 
 function fingerprintSubmission(parts: string[]): string {
   return crypto.createHash("sha256").update(parts.join("\u001f")).digest("hex");
-}
-
-const MIN_BUDGET_CAP_USD = 1;
-const MAX_BUDGET_CAP_USD = 500;
-
-function parseStrictBudgetCapUsd(raw: unknown, defaultVal?: number): number | null {
-  if (raw === undefined || raw === null || raw === "") {
-    return defaultVal !== undefined ? defaultVal : null;
-  }
-  if (typeof raw === "boolean" || typeof raw === "object") {
-    return null;
-  }
-  const n = Number(raw);
-  if (!Number.isFinite(n) || n < MIN_BUDGET_CAP_USD || n > MAX_BUDGET_CAP_USD) {
-    return null;
-  }
-  return Math.round(n * 100) / 100;
 }
 
 function parseTaskAgentPreferences(
@@ -4864,300 +4094,16 @@ app.post("/api/tasks/:id/stop", async (req, res) => {
   res.json({ task, emergency });
 });
 
-// === Box Proof Receipts Vault & Pause-Proof Budget Cap Endpoints ===
+// === Modular Voice & PostHog Telemetry Router ===
+app.use(
+  createVoiceTelemetryRouter({
+    tasks,
+    broadcast,
+    runGeminiPmBrainLoop,
+  })
+);
 
-app.get("/api/proof/status", async (_req, res) => {
-  const status = await getBoxVaultStatus();
-  res.json(status);
-});
-
-app.post("/api/proof/archive/:taskId", async (req, res) => {
-  const task = tasks.find((t) => t.id === req.params.taskId);
-  if (!task) {
-    res.status(404).json({ error: "Task not found." });
-    return;
-  }
-  const receipt = await archiveTaskProofReceipt(task, {
-    sourceSpriteTaskId:
-      typeof req.body?.sourceSpriteTaskId === "string"
-        ? req.body.sourceSpriteTaskId
-        : undefined,
-  });
-  const boxStatus = await getBoxVaultStatus();
-  broadcast("task:update", task);
-  res.status(201).json({ receipt, task, boxStatus });
-});
-
-app.get("/api/proof/artifact/:taskId/:filename", (req, res) => {
-  const found = readArchivedProofArtifact(
-    req.params.taskId,
-    req.params.filename
-  );
-  if (!found) {
-    res.status(404).json({ error: "Archived proof artifact not found." });
-    return;
-  }
-  const safeFilename = path.basename(req.params.filename).replace(/[^A-Za-z0-9._-]/g, "_");
-  const isActiveMarkup =
-    /html|svg|xml|javascript|ecmascript/i.test(found.contentType) ||
-    /\.(html?|svg|xml|m?js)$/i.test(safeFilename);
-  res.setHeader("Content-Type", found.contentType);
-  res.setHeader("X-Content-Type-Options", "nosniff");
-  res.setHeader(
-    "Content-Security-Policy",
-    "sandbox; default-src 'none'; img-src 'self'"
-  );
-  if (isActiveMarkup) {
-    res.setHeader(
-      "Content-Disposition",
-      `attachment; filename="${safeFilename}"`
-    );
-  }
-  res.setHeader("Cache-Control", "no-store");
-  res.send(found.buffer);
-});
-
-app.put("/api/budget/:taskId/cap", async (req, res) => {
-  const task = tasks.find((t) => t.id === req.params.taskId);
-  if (!task) {
-    res.status(404).json({ error: "Task not found." });
-    return;
-  }
-  const nextCap = parseStrictBudgetCapUsd(req.body?.budgetCapUsd);
-  if (nextCap === null) {
-    res.status(400).json({
-      error: `Budget cap must be a finite number between $${MIN_BUDGET_CAP_USD} and $${MAX_BUDGET_CAP_USD}.`,
-      min: MIN_BUDGET_CAP_USD,
-      max: MAX_BUDGET_CAP_USD,
-    });
-    return;
-  }
-  const budget = await updateTaskBudgetCap(task, nextCap);
-  broadcast("task:update", task);
-  res.json({ budget, task });
-});
-
-app.post("/api/budget/:taskId/emergency-stop", async (req, res) => {
-  const task = tasks.find((t) => t.id === req.params.taskId);
-  if (!task) {
-    res.status(404).json({ error: "Task not found." });
-    return;
-  }
-  const emergency = await triggerVerifiedBudgetEmergencyStop(
-    task,
-    String(req.body?.reason || "100% emergency budget stop")
-  );
-  broadcast("task:update", task);
-  res.json({ emergency, task });
-});
-
-// === Deepgram Voice Input, Live Partial Pre-Warm & Voice Approval Endpoints ===
-
-app.get("/api/voice/status", (_req, res) => {
-  res.json(getDeepgramVoiceStatus());
-});
-
-app.post("/api/voice/partial", async (req, res) => {
-  const partialCheck = validateStructuredStringField(req.body?.partialText, {
-    fieldName: "partialText",
-    maxLength: 1000,
-    required: true,
-  });
-  if (!partialCheck.ok) {
-    res.status(partialCheck.status).json({ error: partialCheck.error });
-    return;
-  }
-  const result = await handleLivePartialTranscript(partialCheck.value!);
-  res.json(result);
-});
-
-app.post("/api/voice/transcribe", async (req, res) => {
-  const session = getAuthSessionFromRequest(req);
-  const decidedBy = session.user
-    ? `${session.user.firstName}${session.user.lastName ? " " + session.user.lastName : ""}`
-    : "Workspace Owner";
-  const taskId = typeof req.body?.taskId === "string" ? req.body.taskId : "";
-  const task = tasks.find((t) => t.id === taskId) || tasks[0];
-
-  const audioBase64 =
-    typeof req.body?.audioBase64 === "string" ? req.body.audioBase64.trim() : "";
-  const audioBuffer = audioBase64
-    ? Buffer.from(audioBase64, "base64")
-    : undefined;
-
-  const tr = await transcribeWithDeepgram({
-    audioBuffer,
-    mimeType:
-      typeof req.body?.mimeType === "string" ? req.body.mimeType : "audio/webm",
-    fallbackTranscript:
-      typeof req.body?.transcript === "string" ? req.body.transcript : undefined,
-  });
-
-  if (!tr.transcript) {
-    res.status(400).json({ error: "No voice transcript could be captured." });
-    return;
-  }
-
-  const autoExecute = req.body?.autoExecute !== false;
-  if (!autoExecute) {
-    res.json({
-      transcription: tr,
-      voiceStatus: getDeepgramVoiceStatus(),
-    });
-    return;
-  }
-
-  // Enforce Owner RBAC before voice-initiated Approval Firewall decisions
-  const previewIntent = await handleLivePartialTranscript(tr.transcript).catch(
-    () => null
-  );
-  if (
-    previewIntent &&
-    (previewIntent.detectedIntent === "approve_once" ||
-      previewIntent.detectedIntent === "approve_for_task" ||
-      previewIntent.detectedIntent === "reject_undo")
-  ) {
-    const auth = requireOwnerRole(req, "approve or reject Firewall actions via voice");
-    if (!auth.ok) {
-      res.status(auth.status).json({ error: auth.error });
-      return;
-    }
-  }
-
-  const executed = await executeVoiceAction({
-    transcript: tr.transcript,
-    provider: tr.provider,
-    confidence: tr.confidence,
-    latencyMs: tr.latencyMs,
-    source: "web_mic",
-    task,
-    decidedBy,
-    confirmToken:
-      typeof req.body?.confirmToken === "string"
-        ? req.body.confirmToken
-        : undefined,
-  });
-
-  let createdTask: AgentTask | undefined;
-  if (executed.intent === "new_goal" && req.body?.startGoal !== false) {
-    const parsedCap =
-      executed.extractedBudgetUsd ??
-      parseStrictBudgetCapUsd(req.body?.budgetCapUsd, 15) ??
-      15;
-    createdTask = createNewTask(executed.transcript, parsedCap);
-    createdTask.spriteName = spriteRuntime.spriteName;
-    broadcast("task:created", createdTask);
-    void runGeminiPmBrainLoop(createdTask);
-  } else if (task) {
-    await persistTaskState(task, { mirrorToSprite: true }).catch(() => undefined);
-    broadcast("firewall:update", firewallEngine.getStatus(tasks));
-    broadcast("task:update", task);
-  }
-
-  const voiceStatus = getDeepgramVoiceStatus();
-  broadcast("voice:update", voiceStatus);
-  res.json({
-    ...executed,
-    transcription: tr,
-    task: createdTask || task,
-    voiceStatus,
-  });
-});
-
-app.post("/api/voice/approval", async (req, res) => {
-  const session = getAuthSessionFromRequest(req);
-  if (session.workosConfigured && !session.authenticated) {
-    res.status(401).json({ error: "Sign in with WorkOS for voice approval." });
-    return;
-  }
-  const decidedBy = session.user
-    ? `${session.user.firstName}${session.user.lastName ? " " + session.user.lastName : ""}`
-    : "Workspace Owner";
-  const task = tasks.find((t) => t.id === String(req.body?.taskId || ""));
-  if (!task) {
-    res.status(404).json({ error: "Task not found." });
-    return;
-  }
-
-  const audioBase64 =
-    typeof req.body?.audioBase64 === "string" ? req.body.audioBase64.trim() : "";
-  const tr = await transcribeWithDeepgram({
-    audioBuffer: audioBase64 ? Buffer.from(audioBase64, "base64") : undefined,
-    mimeType:
-      typeof req.body?.mimeType === "string" ? req.body.mimeType : "audio/webm",
-    fallbackTranscript:
-      typeof req.body?.transcript === "string"
-        ? req.body.transcript
-        : "Approve once",
-  });
-
-  const executed = await executeVoiceAction({
-    transcript: tr.transcript,
-    provider: tr.provider,
-    confidence: tr.confidence,
-    latencyMs: tr.latencyMs,
-    source: "web_mic",
-    task,
-    decidedBy,
-    confirmToken:
-      typeof req.body?.confirmToken === "string"
-        ? req.body.confirmToken
-        : task.pendingApproval?.confirmToken,
-  });
-
-  if (!executed.ok) {
-    res.status(409).json(executed);
-    return;
-  }
-
-  await persistTaskState(task, { mirrorToSprite: true }).catch(() => undefined);
-  const voiceStatus = getDeepgramVoiceStatus();
-  broadcast("firewall:update", firewallEngine.getStatus(tasks));
-  broadcast("voice:update", voiceStatus);
-  broadcast("task:update", task);
-  res.json({ ...executed, task, voiceStatus });
-});
-
-// === PostHog Telemetry (Build Speed, Fix Loops & Approval Latency) ===
-
-app.get("/api/telemetry/status", (_req, res) => {
-  res.json(posthogTelemetry.getSummary());
-});
-
-app.post("/api/telemetry/track", async (req, res) => {
-  if (typeof req.body?.event !== "string") {
-    res.status(400).json({ error: "event must be a non-empty string." });
-    return;
-  }
-  const event = req.body.event.trim();
-  if (!event || !SAFE_TELEMETRY_EVENT_RE.test(event)) {
-    res.status(400).json({
-      error: "event must be 1–80 alphanumeric/._:- characters.",
-    });
-    return;
-  }
-  if (
-    req.body?.properties !== undefined &&
-    (req.body.properties === null ||
-      typeof req.body.properties !== "object" ||
-      Array.isArray(req.body.properties))
-  ) {
-    res.status(400).json({ error: "properties must be a JSON object." });
-    return;
-  }
-  const session = getAuthSessionFromRequest(req);
-  const distinctId = session.user?.email || "infinite-workspace-owner";
-  const record = await posthogTelemetry.track({
-    event,
-    distinctId,
-    properties: req.body?.properties || {},
-  });
-  const summary = posthogTelemetry.getSummary();
-  broadcast("telemetry:update", summary);
-  res.status(201).json({ record, telemetry: summary });
-});
-
-// Hydrate any persisted 48h tasks from disk on startup & run NOCA safe crash recovery
+// Hydrate any persisted 48h tasks from SQLite on startup & run NOCA safe crash recovery
 async function bootstrapPersisted48hTasks() {
   for (const t of tasks) {
     ensureTaskResilience(t);
@@ -5185,194 +4131,21 @@ async function bootstrapPersisted48hTasks() {
   }
 }
 
-// 48-hour heartbeat: persists active task checkpoints & budget ledgers every 60s
-setInterval(() => {
-  for (const t of tasks) {
-    if (t.status === "working" || t.status === "quality_fixing" || t.status === "awaiting_approval") {
-      void persistTaskState(t, { mirrorToSprite: false }).catch(() => undefined);
-    }
-  }
-}, 60_000).unref();
-
-// === Fly.io Official Agentic Auth (fly.io/auth.md) & BYO Free Cloud PC ===
-app.post("/api/fly/agent-auth/start", async (req, res) => {
-  try {
-    if (typeof req.body?.email !== "string") {
-      res.status(400).json({ error: "A valid email string is required." });
-      return;
-    }
-    const result = await startFlyAgentAuth(req.body.email);
-    res.json(result);
-  } catch (err) {
-    if (err instanceof FlyAuthValidationError) {
-      res.status(err.status).json({ error: err.message });
-      return;
-    }
-    res.status(500).json({
-      error:
-        err instanceof Error
-          ? err.message
-          : "Failed to initiate Fly.io verification.",
-    });
-  }
+// Paperclip-style 60s Heartbeat Watchdog: persists active SQLite state, detects stalled tasks,
+// reaps expired locks, and wakes safe steps via NOCA crash recovery.
+heartbeatWatchdog = new HeartbeatWatchdog({
+  intervalMs: 60_000,
+  stallThresholdMs: 3 * 60_000,
+  getTasks: () => tasks,
+  resumeTask: (t, startIdx) => runTaskMilestonesFromIndex(t, startIdx),
+  onEvent: (_evt, summary) => {
+    broadcast("resilience:watchdog", summary);
+  },
+  onTaskUpdated: (task) => {
+    broadcast("task:update", task);
+  },
 });
-
-app.post("/api/fly/agent-auth/poll", async (req, res) => {
-  try {
-    if (typeof req.body?.claimToken !== "string") {
-      res.status(400).json({ error: "claimToken must be a string." });
-      return;
-    }
-    if (
-      req.body?.tokenEndpoint !== undefined &&
-      typeof req.body.tokenEndpoint !== "string"
-    ) {
-      res.status(400).json({ error: "tokenEndpoint must be a string." });
-      return;
-    }
-    const result = await pollFlyAgentAuth({
-      claimToken: req.body.claimToken,
-      tokenEndpoint: req.body?.tokenEndpoint,
-    });
-    res.json(result);
-  } catch (err) {
-    if (err instanceof FlyAuthValidationError) {
-      res.status(err.status).json({ error: err.message });
-      return;
-    }
-    res.status(500).json({
-      error:
-        err instanceof Error
-          ? err.message
-          : "Failed to poll Fly.io claim status.",
-    });
-  }
-});
-
-app.post("/api/fly/connect-token", async (req, res) => {
-  try {
-    if (typeof req.body?.token !== "string") {
-      res.status(400).json({ status: "error", error: "token must be a string." });
-      return;
-    }
-    const result = await verifyAndConnectSpritesToken(req.body.token);
-    res.status(result.status === "connected" ? 200 : 400).json(result);
-  } catch (err) {
-    res.status(500).json({
-      error:
-        err instanceof Error
-          ? err.message
-          : "Failed to verify Sprites token.",
-    });
-  }
-});
-
-app.get("/api/fly/agents/installed", async (_req, res) => {
-  try {
-    const manifest = getInstalledAgentsManifest();
-    const workers = await getWorkerRuntimeStatus(false);
-    res.json({
-      manifest,
-      installedPlatforms: workers.installedPlatforms || [],
-      enabledEngines: manifest.enabledEngines,
-    });
-  } catch (err) {
-    res.status(500).json({
-      error:
-        err instanceof Error
-          ? err.message
-          : "Failed to load installed agent platforms.",
-    });
-  }
-});
-
-app.put("/api/fly/agents/enabled", async (req, res) => {
-  try {
-    if (!Array.isArray(req.body?.engines)) {
-      res.status(400).json({
-        error: `engines must be an array of valid platform IDs (${ALL_WORKER_ENGINES.join(", ")}).`,
-      });
-      return;
-    }
-    const invalid = req.body.engines.filter(
-      (e: unknown) => !isValidWorkerCliEngine(e)
-    );
-    if (invalid.length > 0) {
-      res.status(400).json({
-        error: `Unsupported agent platform(s): ${invalid.slice(0, 5).map(String).join(", ")}`,
-      });
-      return;
-    }
-    const manifest = await updateEnabledWorkerEngines(
-      req.body.engines as WorkerCliEngine[]
-    );
-    const workers = await getWorkerRuntimeStatus(false);
-    broadcast("workers:update", workers);
-    res.json({
-      manifest,
-      installedPlatforms: workers.installedPlatforms || [],
-      enabledEngines: manifest.enabledEngines,
-    });
-  } catch (err) {
-    if (err instanceof AgentInstallValidationError) {
-      res.status(err.status).json({ error: err.message });
-      return;
-    }
-    res.status(500).json({
-      error:
-        err instanceof Error
-          ? err.message
-          : "Failed to update enabled agent platforms.",
-    });
-  }
-});
-
-app.post("/api/fly/agents/install", async (req, res) => {
-  try {
-    if (req.body?.agents !== undefined && !Array.isArray(req.body.agents)) {
-      res.status(400).json({ error: "agents must be an array of supported agent IDs." });
-      return;
-    }
-    if (
-      req.body?.spriteName !== undefined &&
-      typeof req.body.spriteName !== "string"
-    ) {
-      res.status(400).json({ error: "spriteName must be a string." });
-      return;
-    }
-    const agents = Array.isArray(req.body?.agents)
-      ? req.body.agents
-      : [
-          "infinite",
-          "claude",
-          "opencode",
-          "openclaw",
-          "hermes",
-          "codex",
-          "antigravity",
-          "vscode",
-        ];
-    const result = await installSelectedAgentsOnSprite({
-      agents,
-      spriteName: req.body?.spriteName,
-    });
-    void getWorkerRuntimeStatus(false)
-      .then((workers) => broadcast("workers:update", workers))
-      .catch(() => undefined);
-    res.json(result);
-  } catch (err) {
-    if (err instanceof AgentInstallValidationError) {
-      res.status(err.status).json({ error: err.message });
-      return;
-    }
-    res.status(500).json({
-      error:
-        err instanceof Error
-          ? err.message
-          : "Failed to install selected agents on Fly.io Sprite.",
-    });
-  }
-});
+heartbeatWatchdog.start();
 
 liveCallWss.on("connection", (ws, req) => {
   const parsedUrl = new URL(req.url || "/ws/live-call", "http://localhost");

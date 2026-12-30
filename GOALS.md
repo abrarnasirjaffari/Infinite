@@ -87,9 +87,9 @@ Because Hack-mas is hosted by Fly.io, the Fly.io Sprite experience must feel eff
 ## 6. Standalone Chat Mode & WebApp UX Polish *(Spotted in Live Testing)*
 
 - [x] **Simple Standalone Chat Mode (No Project Required):** Add a **Chat** option alongside *New project*, *GitHub repo*, and *Local folder* so users can have normal, fast conversations with Infinite (questions, brainstorming, research) without creating or attaching any project workspace.
-- [ ] **Lock Indicators on Auth-Gated Toggles:** Show a subtle lock icon and *"Sign in with WorkOS"* tooltip on Firewall policy switches (`ApprovalsView`) and WorkOS RBAC toggles (`SettingsView`) when signed out, instead of letting them look clickable and fail with `HTTP 401`.
-- [ ] **Cleaner Settings Density:** Move **Agents & Models** to its own left-rail tab and organize the remaining Settings cards into clean sub-tabs/accordions (especially for narrow screens `< 768px`).
-- [ ] **Chat Composer & History Polish:** Add keyboard hints (*Enter to send, Shift+Enter for new line*) and a clearer switcher between past conversations and new chats.
+- [x] **Lock Indicators on Auth-Gated Toggles:** Show a subtle lock icon and *"Sign in with WorkOS"* tooltip on Firewall policy switches (`ApprovalsView`) and WorkOS RBAC toggles (`SettingsView`) when signed out, instead of letting them look clickable and fail with `HTTP 401`.
+- [x] **Cleaner Settings Density:** Move **Agents & Models** to its own left-rail tab and organize the remaining Settings cards into clean sub-tabs/accordions (especially for narrow screens `< 768px`).
+- [x] **Chat Composer & History Polish:** Add keyboard hints (*Enter to send, Shift+Enter for new line*) and a clearer switcher between past conversations and new chats.
 
 ---
 
@@ -113,13 +113,13 @@ Because Hack-mas is hosted by Fly.io, the Fly.io Sprite experience must feel eff
 - [x] Auto-detect project stack (`Cargo.toml` / Rust, `package.json` / Node & TS, `go.mod`, Python, Web HTML) and run real compiler/test/browser checks.
 - [x] Feed real compiler and test errors back to the worker until green (budget-gated, with stuck-loop detection).
 
-### Phase 4 — Durable Control Plane, UX Polish & Deployment Readiness
-- [ ] Upgrade the 60s heartbeat into a true Paperclip-style watchdog that detects and wakes stalled tasks.
-- [ ] Move task/ticket state from flat JSON to an embedded database (SQLite/PostgreSQL).
-- [ ] Add missing `Dockerfile`s (`api`, `webapp`, `website`) for `docker-compose` and Fly.io deployment.
-- [ ] **Box Token Health Badge & 1-Click Refresh (Next Session):** Add a live Box 60-min Developer Token health indicator + 1-click paste/refresh control in Settings & `LibraryView` (plus seamless Client Credentials Grant auto-refresh when configured) so Box Proof Receipt archiving never silently falls back during the live demo.
-- [ ] Apply live-tested UX polish (auth lock indicators on Firewall/RBAC toggles, tabbed/accordion Settings, Chat keyboard hints & conversation switcher).
-- [ ] Split monolithic `apps/api/src/index.ts` into clean modular services.
+### Phase 4 — Durable Control Plane, UX Polish & Deployment Readiness *(Complete)*
+- [x] Upgrade the 60s heartbeat into a true Paperclip-style watchdog that detects and wakes stalled tasks.
+- [x] Move task/ticket state from flat JSON to an embedded database (SQLite via `node:sqlite`).
+- [x] Add missing `Dockerfile`s (`api`, `webapp`, `website`) for `docker-compose` and Fly.io deployment.
+- [x] **Box Token Health Badge & 1-Click Refresh:** Add a live Box 60-min Developer Token health indicator + 1-click paste/refresh control in Settings & `LibraryView` (plus seamless Client Credentials Grant auto-refresh when configured) so Box Proof Receipt archiving never silently falls back during the live demo.
+- [x] Apply live-tested UX polish (auth lock indicators on Firewall/RBAC toggles, tabbed/accordion Settings, Chat keyboard hints & conversation switcher).
+- [x] Split monolithic `apps/api/src/index.ts` into clean modular services.
 
 ---
 

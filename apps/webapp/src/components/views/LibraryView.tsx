@@ -22,12 +22,18 @@ import {
   X,
 } from "lucide-react";
 import { API_URL } from "@/lib/api";
+import { BoxTokenHealthBar } from "../BoxTokenHealthBar";
 
 interface LibraryViewProps {
   task: AgentTask | null;
   memories: MemoryEntry[];
   memoryStatus: PineconeMemoryStatus | null;
   boxStatus: BoxVaultStatus | null;
+  onRefreshBoxToken: (payload: {
+    token?: string;
+    mode?: "developer_token" | "ccg_refresh";
+    persistEnv?: boolean;
+  }) => Promise<{ ok: boolean; error?: string }>;
   onHardStop: () => Promise<void>;
   onArchiveProofBundle: () => Promise<void>;
   onUpdateBudgetCap: (nextCapUsd: number) => Promise<void>;
@@ -86,6 +92,7 @@ export function LibraryView({
   memories,
   memoryStatus,
   boxStatus,
+  onRefreshBoxToken,
   onHardStop,
   onArchiveProofBundle,
   onUpdateBudgetCap,
@@ -321,6 +328,13 @@ export function LibraryView({
               )}
             </div>
           </div>
+
+          {/* Live Box Token Health Badge & 1-Click Refresh */}
+          <BoxTokenHealthBar
+            boxStatus={boxStatus}
+            onRefreshBoxToken={onRefreshBoxToken}
+            compact
+          />
 
           <div className="flex flex-col">
             {proofRows.length === 0 ? (

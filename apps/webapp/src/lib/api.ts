@@ -936,6 +936,27 @@ export async function fetchBoxVaultStatus(): Promise<BoxVaultStatus> {
   );
 }
 
+export async function refreshBoxToken(payload: {
+  token?: string;
+  mode?: "developer_token" | "ccg_refresh";
+  persistEnv?: boolean;
+}): Promise<{
+  ok: boolean;
+  persistedToEnv?: boolean;
+  status: BoxVaultStatus;
+  error?: string;
+}> {
+  return requestJson(
+    "/api/proof/box-token",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+    "Failed to refresh Box token"
+  );
+}
+
 export async function archiveProofBundle(
   taskId: string
 ): Promise<{

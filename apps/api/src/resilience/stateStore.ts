@@ -14,6 +14,14 @@ import {
   listActiveStepLocks,
   releaseAllTaskLocksInstant,
 } from "../workers/stepLock.js";
+import {
+  deleteTaskFromSqlite,
+  getAllTasksFromSqlite,
+  getTaskFromSqlite,
+  isSqliteEnabled,
+  SQLITE_DB_PATH,
+  upsertTaskInSqlite,
+} from "./sqliteStore.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const LOCAL_STATE_DIR = path.resolve(
@@ -349,7 +357,7 @@ export async function persistTaskState(
   ensureLocalStateDir();
   const safeId = sanitizeTaskId(task.id);
   const filePath = path.join(LOCAL_STATE_DIR, `${safeId}.json`);
-  const writeAtomic = (payload: string) => {
+  const writeAtomicJson = (payload: string) => {
     const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 7)}`;
     try {
       fs.writeFileSync(tmpPath, payload, "utf8");
@@ -365,7 +373,10 @@ export async function persistTaskState(
   };
   res.persistedToLocalDisk = true;
 
-  writeAtomic(JSON.stringify(task, null, 2));
+  const savedToSqlite = upsertTaskInSqlite(task);
+  if (!savedToSqlite) {
+    writeAtomicJson(JSON.stringify(task, null, 2));
+  }
 
   if (options?.mirrorToSprite && spriteRuntime.isLive) {
     const compactJson = JSON.stringify(task);
@@ -379,7 +390,9 @@ export async function persistTaskState(
     res.persistedToSpriteDisk =
       execRes.exitCode === 0 && execRes.stdout.includes("SAVED");
     // Re-write local flag cleanly
-    writeAtomic(JSON.stringify(task, null, 2));
+    if (!upsertTaskInSqlite(task)) {
+      writeAtomicJson(JSON.stringify(task, null, 2));
+    }
   }
 
   return res;
@@ -398,7 +411,24 @@ function isValidPersistedTask(value: unknown): value is AgentTask {
   );
 }
 
+export function getStateStorageInfo(): {
+  backend: "sqlite" | "json";
+  dbPath: string;
+} {
+  return {
+    backend: isSqliteEnabled() ? "sqlite" : "json",
+    dbPath: SQLITE_DB_PATH,
+  };
+}
+
 export function loadPersistedTaskById(taskId: string): AgentTask | null {
+  if (isSqliteEnabled()) {
+    const fromDb = getTaskFromSqlite(taskId);
+    if (fromDb && isValidPersistedTask(fromDb)) {
+      ensureTaskResilience(fromDb);
+      return fromDb;
+    }
+  }
   const safeId = sanitizeTaskId(taskId);
   const filePath = path.join(LOCAL_STATE_DIR, `${safeId}.json`);
   if (!fs.existsSync(filePath)) return null;
@@ -413,6 +443,20 @@ export function loadPersistedTaskById(taskId: string): AgentTask | null {
 }
 
 export function loadAllPersistedTasks(): AgentTask[] {
+  if (isSqliteEnabled()) {
+    const fromDb = getAllTasksFromSqlite();
+    if (fromDb) {
+      const valid: AgentTask[] = [];
+      for (const t of fromDb) {
+        if (isValidPersistedTask(t)) {
+          ensureTaskResilience(t);
+          valid.push(t);
+        }
+      }
+      return valid;
+    }
+  }
+
   ensureLocalStateDir();
   const files = fs
     .readdirSync(LOCAL_STATE_DIR)
@@ -438,6 +482,7 @@ export function loadAllPersistedTasks(): AgentTask[] {
 }
 
 export function deletePersistedTaskState(taskId: string): void {
+  deleteTaskFromSqlite(taskId);
   const safeId = sanitizeTaskId(taskId);
   const filePath = path.join(LOCAL_STATE_DIR, `${safeId}.json`);
   const tmpPath = `${filePath}.tmp`;

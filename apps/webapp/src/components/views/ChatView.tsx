@@ -1110,11 +1110,12 @@ export function ChatView({
               const input = document.getElementById("infinite-composer-input");
               input?.focus();
             }}
-            title="New goal"
-            aria-label="New goal"
-            className="flex size-[34px] cursor-pointer items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)]"
+            title="Start a new chat or goal"
+            aria-label="New chat"
+            className="inline-flex h-[32px] cursor-pointer items-center gap-[5px] rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-[11px] text-[12px] font-semibold text-[var(--ink-primary)] transition-colors hover:border-[var(--accent-blue)]/50 hover:bg-[var(--bg-active-row)]"
           >
-            <Plus className="size-[16px]" />
+            <Plus className="size-[14px]" />
+            New
           </button>
         </div>
 
@@ -2106,9 +2107,9 @@ export function ChatView({
               >
                 <Plus className="size-[16px]" />
               </button>
-              <input
+              <textarea
                 id="infinite-composer-input"
-                type="text"
+                rows={1}
                 dir="auto"
                 maxLength={MAX_PROMPT_LENGTH}
                 value={prompt}
@@ -2133,11 +2134,16 @@ export function ChatView({
                   }
                 }}
                 onKeyDown={(e) => {
-                  if (
-                    e.key === "Enter" &&
-                    (e.repeat || submitLockRef.current || submitting)
-                  ) {
+                  if (e.key === "Enter" && !e.shiftKey) {
                     e.preventDefault();
+                    if (
+                      !e.repeat &&
+                      !submitLockRef.current &&
+                      !submitting &&
+                      cleanPromptText(prompt)
+                    ) {
+                      e.currentTarget.form?.requestSubmit();
+                    }
                   }
                 }}
                 placeholder={
@@ -2147,7 +2153,7 @@ export function ChatView({
                       ? "Ask Infinite anything — questions, ideas, research..."
                       : "Message Infinite..."
                 }
-                className="min-w-0 flex-1 bg-transparent text-[15px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)] focus:outline-none"
+                className="max-h-[120px] min-w-0 flex-1 resize-none bg-transparent py-[6px] text-[15px] leading-[1.4] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)] focus:outline-none"
               />
             </div>
 
@@ -2452,6 +2458,27 @@ export function ChatView({
                 <ArrowUp className="size-[17px]" />
               </button>
             </div>
+          </div>
+          <div className="mt-1.5 flex items-center justify-between px-3 text-[11px] text-[var(--ink-secondary)]/85">
+            <span>Enter to send · Shift+Enter for new line</span>
+            {selectedTask ? (
+              <button
+                type="button"
+                onClick={() => {
+                  onSelectTask(null);
+                  setShowDetails(false);
+                  document.getElementById("infinite-composer-input")?.focus();
+                }}
+                className="cursor-pointer font-medium text-[var(--accent-blue)] hover:underline"
+              >
+                + Switch to New Chat
+              </button>
+            ) : activeSideChats.length > 0 ? (
+              <span>
+                {activeSideChats.length} past conversation
+                {activeSideChats.length === 1 ? "" : "s"}
+              </span>
+            ) : null}
           </div>
         </form>
       </section>

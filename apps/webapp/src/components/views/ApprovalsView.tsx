@@ -8,6 +8,7 @@ import type {
   FirewallPolicyToggle,
   FirewallStatusSummary,
   RiskyActionType,
+  WorkOSAuthSession,
 } from "@infinite/shared";
 import {
   AlertTriangle,
@@ -24,6 +25,8 @@ interface ApprovalsViewProps {
   task: AgentTask | null;
   history: ApprovalRequest[];
   firewallStatus: FirewallStatusSummary | null;
+  authSession?: WorkOSAuthSession | null;
+  onWorkOSLogin?: () => Promise<void>;
   onDecideApproval: (
     decision: "approve" | "reject",
     via?: "web" | "voice",
@@ -69,6 +72,8 @@ export function ApprovalsView({
   task,
   history,
   firewallStatus,
+  authSession,
+  onWorkOSLogin,
   onDecideApproval,
   onTogglePolicy,
   onRevokeGrant,
@@ -92,7 +97,17 @@ export function ApprovalsView({
     ? firewallStatus.policies
     : localPolicies;
 
+  const isPolicyLocked = Boolean(
+    authSession?.workosConfigured && !authSession.authenticated
+  );
+
   async function handleToggle(pol: FirewallPolicyToggle) {
+    if (isPolicyLocked) {
+      if (onWorkOSLogin) {
+        await onWorkOSLogin();
+      }
+      return;
+    }
     const next = !pol.enabled;
     setLocalPolicies((prev) =>
       prev.map((p) => (p.type === pol.type ? { ...p, enabled: next } : p))
@@ -421,9 +436,22 @@ export function ApprovalsView({
         {/* Always ask me before (Live Firewall Policy Switches) */}
         <div className="flex flex-col gap-[14px]">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-[16px] font-semibold text-[var(--ink-primary)]">
-              Always ask me before
-            </h3>
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-[16px] font-semibold text-[var(--ink-primary)]">
+                Always ask me before
+              </h3>
+              {isPolicyLocked && (
+                <button
+                  type="button"
+                  onClick={() => void onWorkOSLogin?.()}
+                  title="Sign in with WorkOS to modify Firewall policy switches"
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11.5px] font-semibold text-amber-600 transition-colors hover:bg-amber-500/25 dark:text-amber-400"
+                >
+                  <Lock className="size-3" />
+                  Sign in with WorkOS to edit
+                </button>
+              )}
+            </div>
             <span className="text-[12px] text-[var(--ink-secondary)]">
               &gt;{firewallStatus?.costSpikeThresholdPct ?? 20}% cost spikes
               always hold automatically
@@ -433,11 +461,24 @@ export function ApprovalsView({
             {policies.map((pol) => (
               <div
                 key={pol.type}
-                className="flex items-center justify-between gap-3 rounded-[16px] border border-[var(--border-card)] bg-[var(--bg-card)] p-[16px]"
+                title={
+                  isPolicyLocked
+                    ? "Sign in with WorkOS to change Firewall policies"
+                    : undefined
+                }
+                className={`flex items-center justify-between gap-3 rounded-[16px] border border-[var(--border-card)] bg-[var(--bg-card)] p-[16px] ${
+                  isPolicyLocked ? "opacity-80" : ""
+                }`}
               >
                 <div>
-                  <div className="text-[13.5px] font-medium text-[var(--ink-primary)]">
+                  <div className="flex items-center gap-1.5 text-[13.5px] font-medium text-[var(--ink-primary)]">
                     {pol.title}
+                    {isPolicyLocked && (
+                      <Lock
+                        className="size-3 text-[var(--ink-secondary)]"
+                        aria-label="Sign in with WorkOS"
+                      />
+                    )}
                   </div>
                   <div className="text-[12px] text-[var(--ink-secondary)]">
                     {pol.subtitle}
@@ -447,13 +488,20 @@ export function ApprovalsView({
                   type="button"
                   role="switch"
                   aria-checked={pol.enabled}
-                  aria-label={`Always ask before ${pol.title}`}
+                  aria-label={
+                    isPolicyLocked
+                      ? `Sign in with WorkOS to edit ${pol.title}`
+                      : `Always ask before ${pol.title}`
+                  }
+                  title={
+                    isPolicyLocked ? "Sign in with WorkOS" : `Toggle ${pol.title}`
+                  }
                   onClick={() => void handleToggle(pol)}
                   className={`relative h-[24px] w-[40px] shrink-0 cursor-pointer rounded-full transition-colors ${
                     pol.enabled
                       ? "bg-[var(--accent-blue)]"
                       : "bg-[var(--bg-active-row)]"
-                  }`}
+                  } ${isPolicyLocked ? "opacity-60" : ""}`}
                 >
                   <span
                     className={`absolute top-[2px] size-[20px] rounded-full bg-white shadow-xs transition-transform ${

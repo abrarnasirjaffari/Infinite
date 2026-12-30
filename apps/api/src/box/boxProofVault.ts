@@ -51,6 +51,12 @@ function sha256Hex(buf: Buffer): string {
 }
 
 let cachedCcgToken: { token: string; expiresAt: number } | null = null;
+const BOX_DEV_TOKEN_TTL_MS = 60 * 60 * 1000;
+let developerTokenSetAtMs: number | null = (process.env.BOX_ACCESS_TOKEN || "").trim()
+  ? Date.now()
+  : null;
+let lastResolvedAuthMode: "ccg_auto_refresh" | "developer_token" | "unconfigured" =
+  "unconfigured";
 
 function getBoxConfig() {
   const token = (process.env.BOX_ACCESS_TOKEN || "").trim();
@@ -81,6 +87,7 @@ async function resolveBoxAccessToken(): Promise<string | null> {
   const cfg = getBoxConfig();
 
   if (cachedCcgToken && cachedCcgToken.expiresAt > Date.now() + 60_000) {
+    lastResolvedAuthMode = "ccg_auto_refresh";
     return cachedCcgToken.token;
   }
 
@@ -109,6 +116,7 @@ async function resolveBoxAccessToken(): Promise<string | null> {
             token: json.access_token,
             expiresAt: Date.now() + (json.expires_in || 3600) * 1000,
           };
+          lastResolvedAuthMode = "ccg_auto_refresh";
           return json.access_token;
         }
       }
@@ -117,7 +125,121 @@ async function resolveBoxAccessToken(): Promise<string | null> {
     }
   }
 
-  return cfg.token || null;
+  if (cfg.token) {
+    if (!developerTokenSetAtMs) developerTokenSetAtMs = Date.now();
+    lastResolvedAuthMode = "developer_token";
+    return cfg.token;
+  }
+
+  lastResolvedAuthMode = "unconfigured";
+  return null;
+}
+
+function persistBoxTokenToEnvFile(token: string): boolean {
+  try {
+    const envPath = path.join(WORKSPACE_ROOT, ".env");
+    if (!fs.existsSync(envPath)) return false;
+    const raw = fs.readFileSync(envPath, "utf8");
+    const lineRegex = /^BOX_ACCESS_TOKEN=.*$/m;
+    const next = lineRegex.test(raw)
+      ? raw.replace(lineRegex, `BOX_ACCESS_TOKEN=${token}`)
+      : `${raw.trimEnd()}\nBOX_ACCESS_TOKEN=${token}\n`;
+    fs.writeFileSync(envPath, next, "utf8");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function updateBoxDeveloperToken(
+  rawToken: string,
+  options?: { persistEnv?: boolean }
+): Promise<{
+  ok: boolean;
+  persistedToEnv: boolean;
+  status: BoxVaultStatus;
+  error?: string;
+}> {
+  const cleanToken = rawToken.trim();
+  if (!cleanToken || cleanToken.length < 16 || cleanToken.length > 512) {
+    return {
+      ok: false,
+      persistedToEnv: false,
+      status: await getBoxVaultStatus(),
+      error: "Box Developer Token must be 16–512 characters.",
+    };
+  }
+  if (/[\r\n\0\s]/.test(cleanToken)) {
+    return {
+      ok: false,
+      persistedToEnv: false,
+      status: await getBoxVaultStatus(),
+      error: "Box Developer Token cannot contain whitespace or control characters.",
+    };
+  }
+
+  try {
+    const verifyRes = await fetch(`${BOX_API_BASE}/users/me`, {
+      headers: { Authorization: `Bearer ${cleanToken}` },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!verifyRes.ok) {
+      return {
+        ok: false,
+        persistedToEnv: false,
+        status: await getBoxVaultStatus(),
+        error: `Box rejected token (HTTP ${verifyRes.status}). Generate a fresh 60-min Developer Token in the Box Developer Console.`,
+      };
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      persistedToEnv: false,
+      status: await getBoxVaultStatus(),
+      error: `Failed to verify Box token: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
+  process.env.BOX_ACCESS_TOKEN = cleanToken;
+  developerTokenSetAtMs = Date.now();
+  lastResolvedAuthMode = "developer_token";
+  const persistedToEnv =
+    options?.persistEnv !== false ? persistBoxTokenToEnvFile(cleanToken) : false;
+
+  return {
+    ok: true,
+    persistedToEnv,
+    status: await getBoxVaultStatus(),
+  };
+}
+
+export async function refreshBoxCcgToken(): Promise<{
+  ok: boolean;
+  status: BoxVaultStatus;
+  error?: string;
+}> {
+  const cfg = getBoxConfig();
+  if (!cfg.hasCcg) {
+    return {
+      ok: false,
+      status: await getBoxVaultStatus(),
+      error:
+        "Box Client Credentials Grant is not configured (requires BOX_CLIENT_ID, BOX_CLIENT_SECRET, and BOX_ENTERPRISE_ID or BOX_USER_ID).",
+    };
+  }
+  cachedCcgToken = null;
+  const token = await resolveBoxAccessToken();
+  const status = await getBoxVaultStatus();
+  if (!token || status.mode !== "box_live") {
+    return {
+      ok: false,
+      status,
+      error:
+        status.error ||
+        "Box CCG token refresh failed. Verify enterprise/user authorization in Box Admin Console.",
+    };
+  }
+  return { ok: true, status };
 }
 
 /**
@@ -142,6 +264,13 @@ export async function getBoxVaultStatus(): Promise<BoxVaultStatus> {
   const base: BoxVaultStatus = {
     configured: cfg.configured,
     mode: cfg.configured ? "box_live" : "local_signed_vault",
+    authMode: cfg.hasCcg
+      ? "ccg_auto_refresh"
+      : cfg.token
+        ? "developer_token"
+        : "unconfigured",
+    tokenHealth: cfg.configured ? "healthy" : "unconfigured",
+    ccgConfigured: cfg.hasCcg,
     rootFolderId: cfg.rootFolderId,
     localVaultDir: LOCAL_PROOF_VAULT_DIR,
     archivedBundleCount,
@@ -150,7 +279,33 @@ export async function getBoxVaultStatus(): Promise<BoxVaultStatus> {
   };
 
   const token = await resolveBoxAccessToken();
-  if (!token) return base;
+  if (!token) {
+    return {
+      ...base,
+      mode: "local_signed_vault",
+      authMode: "unconfigured",
+      tokenHealth: "unconfigured",
+    };
+  }
+
+  const authMode = lastResolvedAuthMode;
+  const nowMs = Date.now();
+  let tokenUpdatedAt: string | undefined;
+  let estimatedExpiresAt: string | undefined;
+  let expiresInMinutes: number | undefined;
+
+  if (authMode === "ccg_auto_refresh" && cachedCcgToken) {
+    estimatedExpiresAt = new Date(cachedCcgToken.expiresAt).toISOString();
+    expiresInMinutes = Math.max(
+      0,
+      Math.round((cachedCcgToken.expiresAt - nowMs) / 60_000)
+    );
+  } else if (authMode === "developer_token" && developerTokenSetAtMs) {
+    tokenUpdatedAt = new Date(developerTokenSetAtMs).toISOString();
+    const estExp = developerTokenSetAtMs + BOX_DEV_TOKEN_TTL_MS;
+    estimatedExpiresAt = new Date(estExp).toISOString();
+    expiresInMinutes = Math.max(0, Math.round((estExp - nowMs) / 60_000));
+  }
 
   try {
     const res = await fetch(`${BOX_API_BASE}/users/me`, {
@@ -161,13 +316,30 @@ export async function getBoxVaultStatus(): Promise<BoxVaultStatus> {
       return {
         ...base,
         mode: "local_signed_vault",
+        authMode,
+        tokenHealth: "expired",
+        tokenUpdatedAt,
+        estimatedExpiresAt,
+        expiresInMinutes: 0,
         error: `Box API /users/me returned HTTP ${res.status}`,
       };
     }
     const user = (await res.json()) as { name?: string; login?: string };
+    const tokenHealth: BoxVaultStatus["tokenHealth"] =
+      authMode === "developer_token" &&
+      typeof expiresInMinutes === "number" &&
+      expiresInMinutes <= 10
+        ? "expiring_soon"
+        : "healthy";
+
     return {
       ...base,
       mode: "box_live",
+      authMode,
+      tokenHealth,
+      tokenUpdatedAt,
+      estimatedExpiresAt,
+      expiresInMinutes,
       accountName: user.name,
       accountLogin: user.login,
     };
@@ -175,6 +347,11 @@ export async function getBoxVaultStatus(): Promise<BoxVaultStatus> {
     return {
       ...base,
       mode: "local_signed_vault",
+      authMode,
+      tokenHealth: "expired",
+      tokenUpdatedAt,
+      estimatedExpiresAt,
+      expiresInMinutes,
       error: err instanceof Error ? err.message : String(err),
     };
   }

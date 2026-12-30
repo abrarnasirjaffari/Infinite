@@ -1,9 +1,11 @@
 "use client";
 
 import { useState } from "react";
+import { Lock } from "lucide-react";
 import type {
   AgentIdentityId,
   AgentProfile,
+  BoxVaultStatus,
   ChannelPlatform,
   ChannelStatusSummary,
   DedicatedAgentIdentity,
@@ -17,10 +19,17 @@ import type {
 } from "@infinite/shared";
 import type { DesktopRuntimeInfo } from "@/lib/desktopBridge";
 import { AppLogoOrb } from "../AppLogoOrb";
+import { BoxTokenHealthBar } from "../BoxTokenHealthBar";
 
 interface SettingsViewProps {
   profile: AgentProfile;
   spriteStatus: SpriteStatusInfo | null;
+  boxStatus?: BoxVaultStatus | null;
+  onRefreshBoxToken?: (payload: {
+    token?: string;
+    mode?: "developer_token" | "ccg_refresh";
+    persistEnv?: boolean;
+  }) => Promise<{ ok: boolean; error?: string }>;
   workerStatus?: WorkerRuntimeStatus | null;
   authSession: WorkOSAuthSession | null;
   agentIdentity: DedicatedAgentIdentity | null;
@@ -142,6 +151,8 @@ const MODE_LABELS: Array<{ value: PermissionMode; label: string }> = [
 export function SettingsView({
   profile,
   spriteStatus,
+  boxStatus = null,
+  onRefreshBoxToken,
   workerStatus = null,
   authSession,
   agentIdentity,
@@ -179,6 +190,9 @@ export function SettingsView({
   const [editingIdentityId, setEditingIdentityId] =
     useState<AgentIdentityId | null>(null);
   const [identityDraftHandle, setIdentityDraftHandle] = useState("");
+  const [settingsTab, setSettingsTab] = useState<
+    "all" | "identity" | "platforms" | "channels_sprite"
+  >("all");
 
   const [channels, setChannels] = useState([
     {
@@ -249,13 +263,18 @@ export function SettingsView({
 
   const signedInUser = authSession?.user;
   const workosLive = authSession?.mode === "workos_live";
+  const isRbacLocked = Boolean(
+    authSession?.workosConfigured && !authSession.authenticated
+  );
 
   return (
     <div className="flex h-full min-w-0 flex-1 flex-col gap-[24px] overflow-y-auto bg-[var(--bg-app)] px-4 py-5 sm:gap-[28px] sm:px-6 sm:py-8 lg:px-[120px] lg:py-[44px]">
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <h1 className="text-[28px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)]">
-          Settings
-        </h1>
+        <div className="flex flex-col gap-1">
+          <h1 className="text-[28px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)]">
+            Settings
+          </h1>
+        </div>
 
         <button
           type="button"
@@ -266,7 +285,42 @@ export function SettingsView({
         </button>
       </div>
 
+      {/* Responsive Sub-Tabs for Cleaner Settings Density */}
+      <div
+        role="tablist"
+        aria-label="Settings sections"
+        className="flex flex-wrap items-center gap-1.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-1.5"
+      >
+        {(
+          [
+            { id: "all", label: "All Settings" },
+            { id: "identity", label: "Identity & Security" },
+            { id: "platforms", label: "Default Platforms" },
+            { id: "channels_sprite", label: "Box, Sprite & Channels" },
+          ] as const
+        ).map((tab) => {
+          const active = settingsTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setSettingsTab(tab.id)}
+              className={`cursor-pointer rounded-xl px-3.5 py-1.5 text-[12.5px] font-medium transition-colors ${
+                active
+                  ? "bg-[var(--accent-blue)] text-white"
+                  : "text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
+              }`}
+            >
+              {tab.label}
+            </button>
+          );
+        })}
+      </div>
+
       {/* WorkOS Identity & Profile Card */}
+      {(settingsTab === "all" || settingsTab === "identity") && (
       <div className="flex flex-col gap-4 rounded-[22px] border border-[var(--border-card)] bg-[var(--bg-card)] p-[22px]">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-[16px]">
@@ -364,8 +418,10 @@ export function SettingsView({
           </form>
         )}
       </div>
+      )}
 
       {/* Default Agent Platforms (One-Time Workspace Setup) */}
+      {(settingsTab === "all" || settingsTab === "platforms") && (
       <div className="flex flex-col gap-[16px] rounded-[22px] border border-[var(--border-card)] bg-[var(--bg-card)] p-[24px]">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -435,8 +491,10 @@ export function SettingsView({
           })}
         </div>
       </div>
+      )}
 
       {/* Dedicated Agent Identity Card (Own Email, GitHub Bot & X) */}
+      {(settingsTab === "all" || settingsTab === "identity") && (
       <div className="flex flex-col gap-[16px] rounded-[22px] border border-[var(--border-card)] bg-[var(--bg-card)] p-[24px]">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -669,14 +727,29 @@ export function SettingsView({
           </div>
         ) : null}
       </div>
+      )}
 
       {/* Scoped Tool Permissions (3-way switches backed by WorkOS role) */}
+      {(settingsTab === "all" || settingsTab === "identity") && (
       <div className="flex flex-col gap-[14px] rounded-[22px] border border-[var(--border-card)] bg-[var(--bg-card)] p-[24px]">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-[16px] font-semibold text-[var(--ink-primary)]">
-              Scoped Permissions (WorkOS RBAC)
-            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-[16px] font-semibold text-[var(--ink-primary)]">
+                Scoped Permissions (WorkOS RBAC)
+              </h2>
+              {isRbacLocked && (
+                <button
+                  type="button"
+                  onClick={() => void onWorkOSLogin()}
+                  title="Sign in with WorkOS to edit RBAC tool permissions"
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-amber-600 transition-colors hover:bg-amber-500/25 dark:text-amber-400"
+                >
+                  <Lock className="size-3" />
+                  Sign in with WorkOS
+                </button>
+              )}
+            </div>
             <p className="mt-0.5 text-[13px] text-[var(--ink-secondary)]">
               Control exactly what Infinite can run automatically, what pauses
               at the Approval Firewall, and what is completely off.
@@ -695,11 +768,24 @@ export function SettingsView({
             <div
               key={perm.id}
               data-settings-permission-row={perm.id}
-              className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] py-[12px] last:border-b-0"
+              title={
+                isRbacLocked
+                  ? "Sign in with WorkOS to change RBAC permissions"
+                  : undefined
+              }
+              className={`flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] py-[12px] last:border-b-0 ${
+                isRbacLocked ? "opacity-80" : ""
+              }`}
             >
               <div className="min-w-0 flex-1">
-                <div className="text-[14px] font-medium text-[var(--ink-primary)]">
+                <div className="flex items-center gap-1.5 text-[14px] font-medium text-[var(--ink-primary)]">
                   {perm.label}
+                  {isRbacLocked && (
+                    <Lock
+                      className="size-3 text-[var(--ink-secondary)]"
+                      aria-label="Sign in with WorkOS"
+                    />
+                  )}
                 </div>
                 <div className="text-[12.5px] text-[var(--ink-secondary)]">
                   {perm.description}
@@ -715,7 +801,18 @@ export function SettingsView({
                       aria-pressed={active}
                       data-permission-id={perm.id}
                       data-permission-mode={opt.value}
-                      onClick={() => onChangePermission(perm.id, opt.value)}
+                      title={
+                        isRbacLocked
+                          ? "Sign in with WorkOS"
+                          : `Set ${perm.label} to ${opt.label}`
+                      }
+                      onClick={() => {
+                        if (isRbacLocked) {
+                          void onWorkOSLogin();
+                          return;
+                        }
+                        void onChangePermission(perm.id, opt.value);
+                      }}
                       className={`cursor-pointer rounded-full px-[11px] py-[5px] text-[12px] font-medium transition-colors ${
                         active
                           ? opt.value === "off"
@@ -724,7 +821,7 @@ export function SettingsView({
                               ? "bg-[var(--accent-blue)] text-white"
                               : "bg-[var(--accent-green)] text-white"
                           : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                      }`}
+                      } ${isRbacLocked ? "opacity-65" : ""}`}
                     >
                       {opt.label}
                     </button>
@@ -735,8 +832,32 @@ export function SettingsView({
           ))}
         </div>
       </div>
+      )}
+
+      {/* Box Proof Vault Token Health & 1-Click Refresh */}
+      {(settingsTab === "all" || settingsTab === "channels_sprite") &&
+        onRefreshBoxToken && (
+          <div className="flex flex-col gap-[12px] rounded-[22px] border border-[var(--border-card)] bg-[var(--bg-card)] p-[24px]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-[16px] font-semibold text-[var(--ink-primary)]">
+                  Box Proof Vault &amp; Token Health
+                </h2>
+                <p className="mt-0.5 text-[12.5px] text-[var(--ink-secondary)]">
+                  Live status of your Box 60-min Developer Token or CCG auto-refresh
+                  so Proof Receipts never fall back silently.
+                </p>
+              </div>
+            </div>
+            <BoxTokenHealthBar
+              boxStatus={boxStatus}
+              onRefreshBoxToken={onRefreshBoxToken}
+            />
+          </div>
+        )}
 
       {/* 2-Column Channels & Connectors */}
+      {(settingsTab === "all" || settingsTab === "channels_sprite") && (
       <div className="grid grid-cols-1 gap-[28px] lg:grid-cols-2">
         {/* Connected channels (OpenClaw Pairing + Hermes 1-Tap Cards + Paperclip Live-Edit Progress) */}
         <div className="flex flex-col gap-[14px] rounded-[22px] border border-[var(--border-card)] bg-[var(--bg-card)] p-[24px]">
@@ -1077,6 +1198,7 @@ export function SettingsView({
           )}
         </div>
       </div>
+      )}
     </div>
   );
 }

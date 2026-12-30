@@ -130,7 +130,7 @@ Because Hack-mas is hosted by Fly.io, the Fly.io Sprite experience must feel eff
 ### P0 — Core Product & Launch
 - [x] **Run ALL Build Steps Live on Fly.io Sprite (No Simulated Sleep Steps)** *(covered in Phase 1)*
 - [x] **Smart Time Budget, Live Timer & 48h+ Horizon Extend** — PM Brain estimates realistic per-step/total duration; add Time Window selector (`Auto / 1h / 12h / 48h / 48h+`) next to Budget; live Elapsed vs. Time Window bar in Right Inspector & `GoalsView`; 1-click `+24h Extend` (`POST /api/tasks/:id/extend-horizon`).
-- [ ] **Live Sandboxed Sprite HTML Preview & Blood Browser Screenshots** — Upgrade `LivePreviewCanvas.tsx` to render real Sprite HTML via safe sandboxed `srcDoc` AND display live Blood Browser desktop (`1440×900`) & mobile (`390×844`) PNG screenshots from NOCA Quality Gate.
+- [x] **Live Sandboxed Sprite HTML Preview & Blood Browser Screenshots** — Upgrade `LivePreviewCanvas.tsx` to render real Sprite HTML via safe sandboxed `srcDoc` AND display live Blood Browser desktop (`1440×900`) & mobile (`390×844`) PNG screenshots from NOCA Quality Gate.
 - [ ] **Deploy Website, WebApp & Control Plane API Live on Fly.io** — Publicly deploy `apps/website`, `apps/webapp`, and `apps/api` to Fly.io (with missing `Dockerfile`s), wire HTTPS URLs, WorkOS redirect URI, WSS `/ws` & `/ws/live-call`, and Telegram/Slack webhooks.
 - [ ] **Record 3-min Demo Video & Submit** *(In Progress — 45s motion-graphic intro done; 2m 15s remaining for live Infinite interface & working demo tomorrow)* — Deadline: **Jan 2, 2027 12:59 PM PKT** (only submit after explicit user approval).
 

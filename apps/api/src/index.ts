@@ -2622,6 +2622,139 @@ app.get("/api/browser/screenshot/:taskId/:filename", async (req, res) => {
   res.send(buf);
 });
 
+app.get("/api/tasks/:id/preview", async (req, res) => {
+  const taskId = req.params.id;
+  const safeId = taskId
+    .replace(/[^a-zA-Z0-9._-]/g, "_")
+    .replace(/^\.+/, "_")
+    .replace(/\.\./g, "_")
+    .slice(0, 64);
+  if (!safeId || safeId === "." || safeId === "..") {
+    res.status(400).json({ error: "Invalid task ID." });
+    return;
+  }
+
+  const workspaceDir = `/home/sprite/workspace/tasks/${safeId}`;
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Cache-Control", "no-store");
+
+  if (!spriteRuntime.isLive) {
+    res.json({
+      ok: true,
+      mode: "local_fallback",
+      spriteName: spriteRuntime.spriteName,
+      html: null,
+      htmlFile: null,
+      desktopScreenshotUrl: null,
+      mobileScreenshotUrl: null,
+      screenshots: [],
+      files: [],
+    });
+    return;
+  }
+
+  try {
+    const probeCmd = [
+      `if [ ! -d '${workspaceDir}' ]; then printf '__MISSING__\\n'; exit 0; fi`,
+      `cd '${workspaceDir}'`,
+      `printf '__FILES__\\n'`,
+      `find . -maxdepth 3 -not -path './.git*' -not -path './screenshots*' -not -name '.infinite-*' -type f | sed 's|^\\./||' | sort | head -n 50`,
+      `printf '__SHOTS__\\n'`,
+      `if [ -d screenshots ]; then ls -1t screenshots/*.png 2>/dev/null | sed 's|^screenshots/||' | head -n 20 || true; fi`,
+      `HTML_FILE=""`,
+      `if [ -f index.html ]; then HTML_FILE="index.html"; else HTML_FILE=$(find . -maxdepth 2 -not -path './.git*' -not -path './screenshots*' -type f \\( -iname '*.html' -o -iname '*.htm' \\) | sed 's|^\\./||' | head -n 1); fi`,
+      `printf '__HTML_FILE__\\n%s\\n' "$HTML_FILE"`,
+      `if [ -n "$HTML_FILE" ] && [ -f "$HTML_FILE" ]; then printf '__HTML_B64__\\n'; head -c 524288 "$HTML_FILE" | base64 | tr -d '\\n'; printf '\\n'; fi`,
+    ].join("\n");
+
+    const execRes = await spriteRuntime.execCommand(probeCmd);
+    const out = execRes.stdout || "";
+
+    if (out.includes("__MISSING__")) {
+      res.json({
+        ok: true,
+        mode: "live",
+        spriteName: spriteRuntime.spriteName,
+        html: null,
+        htmlFile: null,
+        desktopScreenshotUrl: null,
+        mobileScreenshotUrl: null,
+        screenshots: [],
+        files: [],
+      });
+      return;
+    }
+
+    const extract = (tag: string, nextTags: string[]): string => {
+      const marker = `__${tag}__\n`;
+      const start = out.indexOf(marker);
+      if (start === -1) return "";
+      const bodyStart = start + marker.length;
+      let end = out.length;
+      for (const nxt of nextTags) {
+        const idx = out.indexOf(`\n__${nxt}__\n`, bodyStart);
+        if (idx !== -1 && idx < end) end = idx;
+      }
+      return out.slice(bodyStart, end).trim();
+    };
+
+    const files = extract("FILES", ["SHOTS", "HTML_FILE", "HTML_B64"])
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    const shotNames = extract("SHOTS", ["HTML_FILE", "HTML_B64"])
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter((s) => /^[A-Za-z0-9._-]+\.png$/i.test(s));
+
+    const htmlFile =
+      extract("HTML_FILE", ["HTML_B64"]).split(/\r?\n/)[0]?.trim() || null;
+    const htmlB64 = extract("HTML_B64", []);
+    const html = htmlB64
+      ? Buffer.from(htmlB64, "base64").toString("utf8")
+      : null;
+
+    const screenshots = shotNames.map((filename) => {
+      const lower = filename.toLowerCase();
+      const viewport: "desktop" | "mobile" | "other" = lower.includes("desktop")
+        ? "desktop"
+        : lower.includes("mobile")
+          ? "mobile"
+          : "other";
+      return {
+        filename,
+        viewport,
+        url: `/api/browser/screenshot/${encodeURIComponent(safeId)}/${encodeURIComponent(filename)}`,
+      };
+    });
+
+    const desktopScreenshotUrl =
+      screenshots.find((s) => s.viewport === "desktop")?.url ?? null;
+    const mobileScreenshotUrl =
+      screenshots.find((s) => s.viewport === "mobile")?.url ?? null;
+
+    res.json({
+      ok: true,
+      mode: "live",
+      spriteName: spriteRuntime.spriteName,
+      html,
+      htmlFile,
+      desktopScreenshotUrl,
+      mobileScreenshotUrl,
+      screenshots,
+      files,
+    });
+  } catch (err) {
+    res.status(500).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : "Failed to load live Sprite preview.",
+    });
+  }
+});
+
 // === Telegram & Slack Channel Adapters (OpenClaw Pairing + Hermes 1-Tap Cards + Paperclip Live-Edit Progress) ===
 
 app.get("/api/channels/status", (_req, res) => {

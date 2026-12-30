@@ -406,6 +406,32 @@ export async function createTask(
   return data.task;
 }
 
+export interface TaskSpritePreviewData {
+  ok: boolean;
+  mode: "live" | "local_fallback";
+  spriteName: string;
+  html: string | null;
+  htmlFile: string | null;
+  desktopScreenshotUrl: string | null;
+  mobileScreenshotUrl: string | null;
+  screenshots: Array<{
+    filename: string;
+    viewport: "desktop" | "mobile" | "other";
+    url: string;
+  }>;
+  files: string[];
+}
+
+export async function fetchTaskSpritePreview(
+  taskId: string
+): Promise<TaskSpritePreviewData> {
+  return requestJson<TaskSpritePreviewData>(
+    `/api/tasks/${encodeURIComponent(taskId)}/preview`,
+    { cache: "no-store" },
+    "Failed to load live Sprite preview"
+  );
+}
+
 export async function extendTaskHorizon(
   taskId: string,
   hours = 24

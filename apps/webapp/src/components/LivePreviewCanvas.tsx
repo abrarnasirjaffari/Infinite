@@ -1,19 +1,27 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { AgentTask } from "@infinite/shared";
 import {
+  Camera,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Code2,
   ExternalLink,
   FileCode2,
   Monitor,
+  RefreshCw,
   RotateCcw,
   ShieldCheck,
   Smartphone,
   Terminal,
 } from "lucide-react";
+import {
+  API_URL,
+  fetchTaskSpritePreview,
+  type TaskSpritePreviewData,
+} from "@/lib/api";
 
 interface Props {
   task: AgentTask;
@@ -99,15 +107,70 @@ function validateSafePreviewUrl(
   }
 }
 
+function resolveApiAssetUrl(relPath: string | null | undefined): string | null {
+  if (!relPath) return null;
+  if (relPath.startsWith("http://") || relPath.startsWith("https://")) {
+    return relPath;
+  }
+  return `${API_URL}${relPath.startsWith("/") ? relPath : `/${relPath}`}`;
+}
+
 export function LivePreviewCanvas({ task, onRestore }: Props) {
   const [viewport, setViewport] = useState<"desktop" | "mobile">("desktop");
+  const [surfaceMode, setSurfaceMode] = useState<"live_html" | "blood_png">(
+    "live_html"
+  );
   const [showTechDetails, setShowTechDetails] = useState(false);
+  const [spritePreview, setSpritePreview] =
+    useState<TaskSpritePreviewData | null>(null);
+  const [loadingPreview, setLoadingPreview] = useState(false);
+  const [cacheBust, setCacheBust] = useState<number>(() => Date.now());
 
   const previewCheck = validateSafePreviewUrl(task.previewUrl);
   const safePreviewUrl = previewCheck.url;
   const blockedPreviewReason = previewCheck.blockedReason;
   const latestQuality = task.qualityReports?.[0] ?? null;
   const latestRun = task.workerRuns?.[0] ?? null;
+
+  const workerRunsCount = task.workerRuns?.length ?? 0;
+  const qualityCount = task.qualityReports?.length ?? 0;
+
+  const loadSpritePreview = useCallback(async () => {
+    setLoadingPreview(true);
+    try {
+      const data = await fetchTaskSpritePreview(task.id);
+      setSpritePreview(data);
+      setCacheBust(Date.now());
+    } catch {
+      // Keep existing state if Control Plane is offline
+    } finally {
+      setLoadingPreview(false);
+    }
+  }, [task.id]);
+
+  useEffect(() => {
+    void loadSpritePreview();
+  }, [loadSpritePreview, workerRunsCount, qualityCount, task.activeCheckpointId]);
+
+  const spriteHtml = spritePreview?.html || null;
+  const desktopPng = resolveApiAssetUrl(spritePreview?.desktopScreenshotUrl);
+  const mobilePng = resolveApiAssetUrl(spritePreview?.mobileScreenshotUrl);
+  const hasBloodPngs = Boolean(desktopPng || mobilePng);
+  const hasLiveHtml = Boolean(safePreviewUrl || spriteHtml);
+
+  const activePngUrl =
+    viewport === "mobile"
+      ? mobilePng || desktopPng
+      : desktopPng || mobilePng;
+  const activePngLabel =
+    viewport === "mobile" && mobilePng
+      ? "Mobile 390×844 PNG"
+      : desktopPng
+        ? "Desktop 1440×900 PNG"
+        : "Blood Browser PNG";
+
+  const showBloodView =
+    surfaceMode === "blood_png" || (!hasLiveHtml && hasBloodPngs);
 
   return (
     <div className="flex h-full flex-col">
@@ -116,7 +179,7 @@ export function LivePreviewCanvas({ task, onRestore }: Props) {
         <div className="flex min-w-0 items-center gap-2 text-xs text-[var(--ink-secondary)]">
           <span
             className={`inline-block h-2 w-2 shrink-0 rounded-full ${
-              safePreviewUrl ? "bg-emerald-600" : "bg-amber-500"
+              hasLiveHtml || hasBloodPngs ? "bg-emerald-600" : "bg-amber-500"
             }`}
             aria-hidden="true"
           />
@@ -127,7 +190,9 @@ export function LivePreviewCanvas({ task, onRestore }: Props) {
           <span className="truncate font-mono text-[11px]">
             {safePreviewUrl
               ? safePreviewUrl.replace(/^https?:\/\//, "")
-              : `${task.spriteName} · ${task.id}`}
+              : spritePreview?.htmlFile
+                ? `${spritePreview.htmlFile} (Sandboxed Sprite)`
+                : `${task.spriteName} · ${task.id}`}
           </span>
           {safePreviewUrl && (
             <a
@@ -142,6 +207,47 @@ export function LivePreviewCanvas({ task, onRestore }: Props) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {/* Live HTML vs Blood Browser PNG Switcher */}
+          {(hasLiveHtml || hasBloodPngs) && (
+            <div
+              className="inline-flex rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-0.5"
+              role="group"
+              aria-label="Preview render mode"
+            >
+              <button
+                type="button"
+                onClick={() => setSurfaceMode("live_html")}
+                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition-colors ${
+                  !showBloodView
+                    ? "bg-[var(--bg-card)] text-[var(--ink-primary)] shadow-xs"
+                    : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                }`}
+              >
+                <Code2 className="h-3.5 w-3.5" aria-hidden="true" />
+                Live HTML
+              </button>
+              <button
+                type="button"
+                onClick={() => setSurfaceMode("blood_png")}
+                disabled={!hasBloodPngs}
+                title={
+                  hasBloodPngs
+                    ? "View Blood Browser 1440×900 & 390×844 PNG captures"
+                    : "Blood Browser PNGs appear after NOCA Quality Gate runs"
+                }
+                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+                  showBloodView
+                    ? "bg-[var(--bg-card)] text-[var(--ink-primary)] shadow-xs"
+                    : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                }`}
+              >
+                <Camera className="h-3.5 w-3.5" aria-hidden="true" />
+                Blood PNG
+              </button>
+            </div>
+          )}
+
+          {/* Desktop vs Mobile Viewport */}
           <div
             className="inline-flex rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-0.5"
             role="group"
@@ -175,6 +281,19 @@ export function LivePreviewCanvas({ task, onRestore }: Props) {
 
           <button
             type="button"
+            onClick={() => void loadSpritePreview()}
+            disabled={loadingPreview}
+            title="Refresh live Sprite HTML & Blood Browser screenshots"
+            className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)] disabled:opacity-50"
+          >
+            <RefreshCw
+              className={`h-3.5 w-3.5 ${loadingPreview ? "animate-spin" : ""}`}
+              aria-hidden="true"
+            />
+          </button>
+
+          <button
+            type="button"
             onClick={() => setShowTechDetails((v) => !v)}
             className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-1.5 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
           >
@@ -196,7 +315,40 @@ export function LivePreviewCanvas({ task, onRestore }: Props) {
             viewport === "mobile" ? "max-w-[390px]" : "max-w-[820px]"
           }`}
         >
-          {safePreviewUrl ? (
+          {showBloodView && activePngUrl ? (
+            <div className="flex flex-col bg-[#0f172a]">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-4 py-2 text-[11px] text-slate-300">
+                <span className="inline-flex items-center gap-1.5 font-medium text-white">
+                  <Camera className="h-3.5 w-3.5 text-emerald-400" />
+                  Blood Browser · {activePngLabel}
+                </span>
+                <div className="flex items-center gap-2">
+                  {latestQuality && (
+                    <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 font-semibold text-emerald-300">
+                      NOCA {latestQuality.finalScore}/100
+                    </span>
+                  )}
+                  <a
+                    href={`${activePngUrl}?t=${cacheBust}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-sky-400 hover:underline"
+                  >
+                    Open PNG
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                </div>
+              </div>
+              <div className="flex max-h-[500px] items-start justify-center overflow-auto bg-[#0b1120] p-3">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={`${activePngUrl}?t=${cacheBust}`}
+                  alt={`Blood Browser ${activePngLabel} capture for ${task.title}`}
+                  className="h-auto max-w-full rounded-lg border border-white/10 shadow-lg"
+                />
+              </div>
+            </div>
+          ) : safePreviewUrl ? (
             <iframe
               title={`Sandboxed preview for ${task.title}`}
               src={safePreviewUrl}
@@ -206,6 +358,32 @@ export function LivePreviewCanvas({ task, onRestore }: Props) {
               referrerPolicy="no-referrer"
               className="h-[460px] w-full border-0 bg-white"
             />
+          ) : spriteHtml ? (
+            <div className="flex flex-col">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3.5 py-1.5 text-[11px] text-[var(--ink-secondary)]">
+                <span className="inline-flex items-center gap-1.5 font-medium text-[var(--ink-primary)]">
+                  <ShieldCheck className="h-3.5 w-3.5 text-[var(--accent-green)]" />
+                  Live Sandboxed Sprite HTML ({spritePreview?.htmlFile || "index.html"})
+                </span>
+                {hasBloodPngs && (
+                  <button
+                    type="button"
+                    onClick={() => setSurfaceMode("blood_png")}
+                    className="cursor-pointer font-semibold text-[var(--accent-blue)] hover:underline"
+                  >
+                    View Blood Browser PNGs →
+                  </button>
+                )}
+              </div>
+              <iframe
+                title={`Sandboxed Sprite HTML preview for ${task.title}`}
+                srcDoc={spriteHtml}
+                sandbox="allow-scripts allow-forms"
+                allow=""
+                referrerPolicy="no-referrer"
+                className="h-[460px] w-full border-0 bg-white"
+              />
+            </div>
           ) : (
             <div className="flex flex-col gap-5 p-4 sm:p-8">
               {blockedPreviewReason && (
@@ -252,9 +430,12 @@ export function LivePreviewCanvas({ task, onRestore }: Props) {
                   <p className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-[var(--ink-secondary)]">
                     {latestRun.stdoutPreview || "No stdout captured yet."}
                   </p>
-                  {latestRun.filesTouched.length > 0 && (
+                  {(spritePreview?.files?.length || latestRun.filesTouched.length) > 0 && (
                     <div className="mt-3 flex flex-wrap gap-1.5">
-                      {latestRun.filesTouched.map((file) => (
+                      {(spritePreview?.files?.length
+                        ? spritePreview.files
+                        : latestRun.filesTouched
+                      ).map((file) => (
                         <span
                           key={file}
                           className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2 py-0.5 font-mono text-[11px] text-[var(--ink-primary)]"
@@ -267,9 +448,10 @@ export function LivePreviewCanvas({ task, onRestore }: Props) {
                 </div>
               ) : (
                 <div className="rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-5 text-sm text-[var(--ink-secondary)]">
-                  No live preview URL has been published for this task yet. Once
-                  the Sprite worker writes files or exposes a preview URL, it
-                  will appear here inside a sandboxed viewport.
+                  No live HTML deliverable or Blood Browser screenshot has been
+                  captured on the Fly.io Sprite yet. As soon as a worker writes
+                  HTML or NOCA Quality Gate runs, it will render right here
+                  inside a sandboxed viewport.
                 </div>
               )}
             </div>

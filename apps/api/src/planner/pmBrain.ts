@@ -108,17 +108,6 @@ interface RawGeminiPlan {
 }
 
 const VALID_EXEC_ROLES: ExecutiveRole[] = ["CEO", "CTO", "CFO", "CMO"];
-const VALID_ENGINES: AgentPlatformDisplayName[] = [
-  "Gemini",
-  "Claude Code",
-  "OpenCode",
-  "Codex",
-  "Antigravity",
-  "Cursor",
-  "OpenClaw",
-  "Hermes Agent",
-  "Playwright",
-];
 const VALID_RISKS: RiskyActionType[] = [
   "deploy",
   "send",
@@ -180,161 +169,370 @@ function resolveAllowedEngines(
   };
 }
 
+export type RoutingDomain =
+  | "qa"
+  | "research"
+  | "ui"
+  | "agentic_ide"
+  | "coding"
+  | "channels"
+  | "planning"
+  | "governance";
+
+const DOMAIN_RANKING: Record<
+  RoutingDomain,
+  { engines: WorkerCliEngine[]; plainStrength: string }
+> = {
+  qa: {
+    engines: [
+      "antigravity",
+      "codex",
+      "claude-code",
+      "opencode",
+      "cursor",
+      "hermes",
+      "openclaw",
+      "gemini",
+    ],
+    plainStrength: "visual QA, browser checks & catching regressions",
+  },
+  research: {
+    engines: [
+      "hermes",
+      "gemini",
+      "openclaw",
+      "claude-code",
+      "antigravity",
+      "opencode",
+      "codex",
+      "cursor",
+    ],
+    plainStrength: "research briefs, notes & long-horizon memory",
+  },
+  ui: {
+    engines: [
+      "opencode",
+      "antigravity",
+      "cursor",
+      "claude-code",
+      "codex",
+      "openclaw",
+      "hermes",
+      "gemini",
+    ],
+    plainStrength: "fast UI layouts, styling & polish",
+  },
+  agentic_ide: {
+    engines: [
+      "antigravity",
+      "cursor",
+      "claude-code",
+      "codex",
+      "opencode",
+      "hermes",
+      "openclaw",
+      "gemini",
+    ],
+    plainStrength: "agentic workspace edits & multi-step runs",
+  },
+  coding: {
+    engines: [
+      "claude-code",
+      "codex",
+      "opencode",
+      "antigravity",
+      "cursor",
+      "hermes",
+      "openclaw",
+      "gemini",
+    ],
+    plainStrength: "multi-file coding, APIs & bugfixes",
+  },
+  channels: {
+    engines: [
+      "openclaw",
+      "hermes",
+      "gemini",
+      "claude-code",
+      "antigravity",
+      "opencode",
+      "codex",
+      "cursor",
+    ],
+    plainStrength: "messaging, Slack/Telegram & assistant updates",
+  },
+  planning: {
+    engines: [
+      "gemini",
+      "hermes",
+      "antigravity",
+      "claude-code",
+      "openclaw",
+      "opencode",
+      "codex",
+      "cursor",
+    ],
+    plainStrength: "goal planning, scoping & team orchestration",
+  },
+  governance: {
+    engines: [
+      "gemini",
+      "hermes",
+      "claude-code",
+      "antigravity",
+      "codex",
+      "opencode",
+      "openclaw",
+      "cursor",
+    ],
+    plainStrength: "budget checks & approval safety gates",
+  },
+};
+
+export function detectRoutingDomain(
+  hintText: string,
+  role: ExecutiveRole
+): RoutingDomain | null {
+  const low = hintText.toLowerCase();
+  if (
+    /(telegram|slack|discord|whatsapp|channel|notify|notification|alert|message|assistant)/i.test(
+      low
+    )
+  ) {
+    return "channels";
+  }
+  if (
+    /(quality gate|playwright|blood browser|screenshot|visual qa|e2e|unit test|regression|verify layout|audit ui|qa\b)/i.test(
+      low
+    )
+  ) {
+    return "qa";
+  }
+  if (
+    /(research|competitor|pricing brief|market|compare|summary|brief|memory|skill|lesson|investigate|analyze|audit)/i.test(
+      low
+    )
+  ) {
+    return "research";
+  }
+  if (
+    /(\bui\b|ux|design|layout|landing page|homepage|hero|css|tailwind|style|theme|dark mode|responsive|typography|copy|polish|component|modal|card|navbar)/i.test(
+      low
+    )
+  ) {
+    return "ui";
+  }
+  if (
+    /(existing repo|existing project|github repo|local folder|workspace|multi-step|agentic|ide\b|inspect.*repo|scoped edit|refactor)/i.test(
+      low
+    )
+  ) {
+    return "agentic_ide";
+  }
+  if (
+    /(api\b|backend|database|schema|endpoint|server|auth|route|bugfix|fix bug|patch|build core|feature|implement|code|typescript|rust|python|node|webhook|pipeline)/i.test(
+      low
+    )
+  ) {
+    return "coding";
+  }
+  if (role === "CEO") return "planning";
+  if (role === "CFO") return "governance";
+  if (role === "CMO") return "ui";
+  if (role === "CTO") return "coding";
+  return null;
+}
+
+export function smartRouteStepPlatform(input: {
+  rawWorker?: string;
+  role: ExecutiveRole;
+  allowedEngines: WorkerCliEngine[];
+  mode: "auto" | "custom";
+  hintText: string;
+  allowPlaywright?: boolean;
+}): {
+  display: AgentPlatformDisplayName;
+  engine?: WorkerCliEngine;
+  domain: RoutingDomain;
+  reason: string;
+} {
+  const pool =
+    input.allowedEngines.length > 0 ? input.allowedEngines : ["gemini"];
+  const raw = String(input.rawWorker || "").trim();
+  const domain =
+    detectRoutingDomain(input.hintText, input.role) ||
+    (input.role === "CMO" ? "ui" : input.role === "CEO" ? "planning" : input.role === "CFO" ? "governance" : "coding");
+  const rule = DOMAIN_RANKING[domain];
+
+  // Explicit single-platform user lock takes precedence (except infra workers)
+  if (input.mode === "custom" && pool.length === 1) {
+    const only = pool[0] as WorkerCliEngine;
+    const spec = getCliSpec(only);
+    return {
+      display: spec.label,
+      engine: only,
+      domain,
+      reason: `Locked by you for this chat (${spec.shortTag})`,
+    };
+  }
+
+  // Keep Playwright when QA browser verification is explicitly requested
+  if (
+    input.allowPlaywright &&
+    (raw.toLowerCase() === "playwright" || raw.toLowerCase() === "blood browser")
+  ) {
+    // If Antigravity is enabled alongside others, prefer Antigravity for unified agentic QA transparency
+    if (pool.includes("antigravity")) {
+      return {
+        display: "Antigravity",
+        engine: "antigravity",
+        domain: "qa",
+        reason: `Best enabled pick for ${DOMAIN_RANKING.qa.plainStrength}`,
+      };
+    }
+    return {
+      display: "Playwright",
+      engine: undefined,
+      domain: "qa",
+      reason: "Browser checks for layout, mobile width & zero console errors",
+    };
+  }
+
+  const pickBest = (): WorkerCliEngine => {
+    for (const candidate of rule.engines) {
+      if (pool.includes(candidate)) return candidate;
+    }
+    return (pool[0] as WorkerCliEngine) || "gemini";
+  };
+
+  // Check if the model already proposed a valid enabled engine that matches this domain's top tier
+  const hasExplicitModelEngine =
+    raw.length > 0 &&
+    /(antigravity|claude|opencode|codex|cursor|openclaw|hermes|gemini)/i.test(raw);
+  const modelEngine = hasExplicitModelEngine
+    ? normalizeWorkerEngine(raw)
+    : undefined;
+  const bestEngine = pickBest();
+
+  // If the user has multiple enabled platforms, override a weak model pick when a clearly stronger domain specialist is enabled
+  const topTier = rule.engines.slice(0, 2);
+  const chosenEngine =
+    modelEngine &&
+    pool.includes(modelEngine) &&
+    (topTier.includes(modelEngine) || !topTier.includes(bestEngine))
+      ? modelEngine
+      : bestEngine;
+
+  const spec = getCliSpec(chosenEngine);
+  const poolNote =
+    pool.length > 1
+      ? input.mode === "custom"
+        ? " from your selected platforms"
+        : " from your enabled platforms"
+      : "";
+  const isTopMatch = chosenEngine === rule.engines[0];
+  const reason = isTopMatch
+    ? `Best pick for ${rule.plainStrength}${poolNote}`
+    : `Strong enabled fit for ${rule.plainStrength}${poolNote}`;
+
+  return {
+    display: spec.label,
+    engine: chosenEngine,
+    domain,
+    reason,
+  };
+}
+
 function pickBestAllowedEngineForRole(
   role: ExecutiveRole,
   allowedEngines: WorkerCliEngine[],
   mode: "auto" | "custom",
   hintText = ""
 ): { engine: WorkerCliEngine; display: AgentPlatformDisplayName; reason: string } {
-  const low = hintText.toLowerCase();
-
-  // If user explicitly locked a single platform for this task, honor it for build/design/ops roles
-  if (mode === "custom" && allowedEngines.length === 1) {
-    const only = allowedEngines[0];
-    const spec = getCliSpec(only);
-    return {
-      engine: only,
-      display: spec.label,
-      reason: `Selected by user for this task (${spec.shortTag})`,
-    };
-  }
-
-  const pickFirst = (candidates: WorkerCliEngine[]): WorkerCliEngine => {
-    for (const c of candidates) {
-      if (allowedEngines.includes(c)) return c;
-    }
-    return allowedEngines[0] || "gemini";
-  };
-
-  // Explicit intent keywords in step/goal
-  if (/(browser|visual|qa|multi-step|antigravity|screenshot|responsive)/i.test(low) && allowedEngines.includes("antigravity")) {
-    return {
-      engine: "antigravity",
-      display: "Antigravity",
-      reason: "Best fit for agent-first workspace builds & visual QA",
-    };
-  }
-  if (/(research|brief|memory|skill|lesson|competitor|audit)/i.test(low) && allowedEngines.includes("hermes")) {
-    return {
-      engine: "hermes",
-      display: "Hermes Agent",
-      reason: "Best fit for research briefs & self-improving memory",
-    };
-  }
-  if (/(telegram|slack|channel|message|notify|assistant)/i.test(low) && allowedEngines.includes("openclaw")) {
-    return {
-      engine: "openclaw",
-      display: "OpenClaw",
-      reason: "Best fit for multi-channel ops & assistant workflows",
-    };
-  }
-
-  if (role === "CTO") {
-    const chosen = pickFirst([
-      "claude-code",
-      "codex",
-      "antigravity",
-      "cursor",
-      "opencode",
-      "hermes",
-      "openclaw",
-      "gemini",
-    ]);
-    const spec = getCliSpec(chosen);
-    return {
-      engine: chosen,
-      display: spec.label,
-      reason: `Chosen for CTO engineering (${spec.strengths.slice(0, 2).join(" & ")})`,
-    };
-  }
-
-  if (role === "CMO") {
-    const chosen = pickFirst([
-      "opencode",
-      "antigravity",
-      "cursor",
-      "claude-code",
-      "openclaw",
-      "hermes",
-      "codex",
-      "gemini",
-    ]);
-    const spec = getCliSpec(chosen);
-    return {
-      engine: chosen,
-      display: spec.label,
-      reason: `Chosen for UI & design polish (${spec.strengths.slice(0, 2).join(" & ")})`,
-    };
-  }
-
-  if (role === "CEO") {
-    const chosen =
-      mode === "custom"
-        ? pickFirst(["gemini", "hermes", "antigravity", "claude-code", "openclaw", "opencode", "codex", "cursor"])
-        : pickFirst(["gemini", "hermes", "antigravity", "claude-code"]);
-    const spec = getCliSpec(chosen);
-    return {
-      engine: chosen,
-      display: spec.label,
-      reason: `Chosen for goal planning & orchestration (${spec.shortTag})`,
-    };
-  }
-
-  // CFO
-  const chosen =
-    mode === "custom"
-      ? pickFirst(["gemini", ...allowedEngines])
-      : pickFirst(["gemini", "hermes", "claude-code"]);
-  const spec = getCliSpec(chosen);
+  const routed = smartRouteStepPlatform({
+    role,
+    allowedEngines,
+    mode,
+    hintText,
+    allowPlaywright: false,
+  });
   return {
-    engine: chosen,
-    display: spec.label,
-    reason: `Chosen for budget & Firewall governance (${spec.shortTag})`,
+    engine: routed.engine || allowedEngines[0] || "gemini",
+    display: routed.display,
+    reason: routed.reason,
   };
 }
 
-function normalizeEngine(
-  raw?: string,
-  role?: ExecutiveRole,
-  allowedEngines?: WorkerCliEngine[],
-  mode: "auto" | "custom" = "auto",
-  hintText = "",
-  allowPlaywright = false
-): AgentPlatformDisplayName {
-  const str = String(raw || "").trim();
-  const isSpecial =
-    str.toLowerCase() === "playwright" ||
-    str.toLowerCase() === "blood browser";
-  if (isSpecial && allowPlaywright) return "Playwright";
+export function rerouteStepsForPreferences(
+  checklist: ChecklistItem[],
+  workers: SpecialistWorker[],
+  prefs?: TaskAgentPreferences
+): {
+  effectivePrefs: TaskAgentPreferences;
+  reroutedCount: number;
+  checklist: ChecklistItem[];
+  workers: SpecialistWorker[];
+} {
+  const { mode, allowedEngines, effectivePrefs } = resolveAllowedEngines(prefs);
+  let reroutedCount = 0;
 
-  if (allowedEngines && allowedEngines.length > 0) {
-    if (str) {
-      const normalizedCli = normalizeWorkerEngine(str);
-      // Only trust model's pick if it matches an allowed engine (or matches explicit string)
-      const matchedName = VALID_ENGINES.find(
-        (e) => e.toLowerCase() === str.toLowerCase()
-      );
-      if (
-        (matchedName || str.toLowerCase().includes("antigravity") || str.toLowerCase().includes("claude") || str.toLowerCase().includes("opencode") || str.toLowerCase().includes("codex") || str.toLowerCase().includes("cursor") || str.toLowerCase().includes("openclaw") || str.toLowerCase().includes("hermes") || str.toLowerCase().includes("gemini")) &&
-        allowedEngines.includes(normalizedCli)
-      ) {
-        return engineToDisplayName(normalizedCli);
-      }
+  const updatedChecklist = checklist.map((step) => {
+    // Only re-route unstarted / remaining steps; never rewrite completed or active steps
+    if (
+      step.status !== "remaining" ||
+      step.requiresApproval ||
+      /^(approval firewall|box vault)$/i.test(step.worker || "")
+    ) {
+      return step;
     }
-    return pickBestAllowedEngineForRole(
-      role || "CTO",
+    const execRole = step.executiveRole || "CTO";
+    const routed = smartRouteStepPlatform({
+      rawWorker: step.worker,
+      role: execRole,
       allowedEngines,
       mode,
-      hintText
-    ).display;
-  }
+      hintText: `${step.title} ${step.detail}`,
+      allowPlaywright: true,
+    });
+    const changed =
+      step.engine !== routed.engine ||
+      step.worker !== routed.display ||
+      step.selectionReason !== routed.reason;
+    if (changed) reroutedCount++;
+    return {
+      ...step,
+      worker: routed.display,
+      engine: routed.engine,
+      selectionReason: routed.reason,
+    };
+  });
 
-  for (const engine of VALID_ENGINES) {
-    if (str.toLowerCase() === engine.toLowerCase()) return engine;
-  }
-  if (role === "CEO" || role === "CFO") return "Gemini";
-  if (role === "CMO") return "OpenCode";
-  return "Claude Code";
+  const updatedWorkers = workers.map((w) => {
+    if (w.status === "done" || w.status === "working" || w.status === "fixing") {
+      return w;
+    }
+    const role = w.executiveRole || "CTO";
+    const routed = smartRouteStepPlatform({
+      rawWorker: w.engine,
+      role,
+      allowedEngines,
+      mode,
+      hintText: w.responsibility || w.role,
+      allowPlaywright: false,
+    });
+    return {
+      ...w,
+      engine: routed.display,
+      selectionReason: routed.reason,
+    };
+  });
+
+  return {
+    effectivePrefs,
+    reroutedCount,
+    checklist: updatedChecklist,
+    workers: updatedWorkers,
+  };
 }
 
 function normalizeRisk(raw?: string): RiskyActionType {
@@ -777,16 +975,19 @@ export async function generatePmBrainPlan(
             if (idx === 0) firstStepDispatchedMs = dispatchedAtMs;
             const rawWorker = item.worker?.trim() || "";
             const isInfraWorker = /^(approval firewall|box vault)$/i.test(rawWorker);
+            const routed = isInfraWorker
+              ? null
+              : smartRouteStepPlatform({
+                  rawWorker,
+                  role: execRole,
+                  allowedEngines,
+                  mode: agentSelectionMode,
+                  hintText: `${item.title || ""} ${item.detail || ""}`,
+                  allowPlaywright: true,
+                });
             const resolvedWorker = isInfraWorker
               ? rawWorker
-              : normalizeEngine(
-                  rawWorker,
-                  execRole,
-                  allowedEngines,
-                  agentSelectionMode,
-                  `${item.title || ""} ${item.detail || ""}`,
-                  true
-                );
+              : routed!.display;
             const liveStep: ChecklistItem = {
               id: `c_${idx + 1}`,
               title: item.title?.trim() || `Milestone ${idx + 1}`,
@@ -795,11 +996,8 @@ export async function generatePmBrainPlan(
                 "Execute cleanly inside persistent Fly.io Sprite.",
               status: idx === 0 ? "in_progress" : "remaining",
               worker: resolvedWorker,
-              engine: isInfraWorker
-                ? undefined
-                : resolvedWorker === "Playwright"
-                  ? undefined
-                  : normalizeWorkerEngine(resolvedWorker),
+              engine: isInfraWorker ? undefined : routed!.engine,
+              selectionReason: isInfraWorker ? undefined : routed!.reason,
               executiveRole: execRole,
               estimatedCostUsd: Number(
                 Math.max(0.02, Number(item.estimatedCostUsd) || 0.25).toFixed(2)
@@ -867,34 +1065,20 @@ export async function generatePmBrainPlan(
     const resp =
       r.responsibility?.trim() ||
       "Deliver assigned milestone cleanly inside Fly.io Sprite.";
-    const engine = normalizeEngine(
-      r.engine,
+    const routedRole = smartRouteStepPlatform({
+      rawWorker: r.engine,
       role,
       allowedEngines,
-      agentSelectionMode,
-      `${req.instruction} ${resp}`
-    );
-    const fallbackPick = pickBestAllowedEngineForRole(
-      role,
-      allowedEngines,
-      agentSelectionMode,
-      `${req.instruction} ${resp}`
-    );
-    const spec =
-      engine === "Playwright"
-        ? null
-        : getCliSpec(normalizeWorkerEngine(engine));
+      mode: agentSelectionMode,
+      hintText: `${req.instruction} ${resp}`,
+      allowPlaywright: false,
+    });
     normalizedRoleList.push({
       role,
       title: r.title?.trim() || defaultRoleTitle(role),
       responsibility: resp,
-      engine,
-      selectionReason:
-        agentSelectionMode === "custom" && allowedEngines.length === 1
-          ? fallbackPick.reason
-          : spec
-            ? `${spec.label}: ${spec.strengths.slice(0, 2).join(" & ")}`
-            : "Visual & functional browser verification",
+      engine: routedRole.display,
+      selectionReason: routedRole.reason,
       sharePct: Math.max(5, Math.min(70, Number(r.budgetSharePct) || 25)),
     });
   }
@@ -1002,25 +1186,19 @@ export async function generatePmBrainPlan(
 
     const rawWorker = item.worker?.trim() || "";
     const isInfraWorker = /^(approval firewall|box vault)$/i.test(rawWorker);
-    const resolvedWorker = isInfraWorker
-      ? rawWorker
-      : normalizeEngine(
+    const routedStep = isInfraWorker
+      ? null
+      : smartRouteStepPlatform({
           rawWorker,
-          execRole,
+          role: execRole,
           allowedEngines,
-          agentSelectionMode,
-          `${item.title || ""} ${item.detail || ""}`,
-          true
-        );
-    const stepEngine =
-      isInfraWorker || resolvedWorker === "Playwright"
-        ? undefined
-        : normalizeWorkerEngine(resolvedWorker);
-    const stepPickReason = stepEngine
-      ? agentSelectionMode === "custom" && allowedEngines.length === 1
-        ? `User-selected platform (${getCliSpec(stepEngine).shortTag})`
-        : `${getCliSpec(stepEngine).label}: ${getCliSpec(stepEngine).strengths.slice(0, 2).join(" & ")}`
-      : undefined;
+          mode: agentSelectionMode,
+          hintText: `${item.title || ""} ${item.detail || ""}`,
+          allowPlaywright: true,
+        });
+    const resolvedWorker = isInfraWorker ? rawWorker : routedStep!.display;
+    const stepEngine = isInfraWorker ? undefined : routedStep!.engine;
+    const stepPickReason = isInfraWorker ? undefined : routedStep!.reason;
 
     const step: ChecklistItem = {
       id: `c_${i + 1}`,

@@ -97,6 +97,23 @@ export interface BrainStatusInfo {
   checkedAt: string;
 }
 
+export type WorkerExecutionMode =
+  | "live_cli"
+  | "sprite_gemini_connector"
+  | "sprite_shell"
+  | "local_fallback";
+
+export interface ActiveEngineInfo {
+  engine: WorkerCliEngine;
+  label: AgentPlatformDisplayName | string;
+  executionMode: WorkerExecutionMode | "routing";
+  selectionReason?: string;
+  fallbackFromNative?: boolean;
+  stepId?: string;
+  stepTitle?: string;
+  updatedAt: string;
+}
+
 export interface ChecklistItem {
   id: string;
   title: string;
@@ -105,6 +122,8 @@ export interface ChecklistItem {
   worker: string;
   engine?: WorkerCliEngine;
   selectionReason?: string;
+  executionMode?: WorkerExecutionMode;
+  fallbackFromNative?: boolean;
   executiveRole?: ExecutiveRole;
   estimatedCostUsd?: number;
   requiresApproval?: boolean;
@@ -197,11 +216,8 @@ export interface WorkerRunRecord {
   stepTitle: string;
   executiveRole: ExecutiveRole;
   engine: WorkerCliEngine;
-  executionMode:
-    | "live_cli"
-    | "sprite_gemini_connector"
-    | "sprite_shell"
-    | "local_fallback";
+  executionMode: WorkerExecutionMode;
+  fallbackFromNative?: boolean;
   workspaceDir: string;
   playbookUsed?: string;
   gitAuthor: string;
@@ -562,6 +578,7 @@ export interface SpecialistWorker {
   responsibility?: string;
   engine: AgentPlatformDisplayName;
   selectionReason?: string;
+  executionMode?: WorkerExecutionMode;
   status: "idle" | "working" | "done" | "fixing";
   currentAction: string;
   costUsd: number;
@@ -858,6 +875,7 @@ export interface AgentTask {
   previewUrl: string;
   projectContext?: ProjectContext;
   agentPreferences?: TaskAgentPreferences;
+  activeEngine?: ActiveEngineInfo | null;
   plan?: PmBrainPlan | null;
   paused?: boolean;
   pinned?: boolean;

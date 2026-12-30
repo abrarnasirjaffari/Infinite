@@ -5,6 +5,7 @@ import type {
   ProjectContext,
   WorkerCliAvailability,
   WorkerCliEngine,
+  WorkerExecutionMode,
   WorkerRunRecord,
   WorkerRuntimeStatus,
 } from "@infinite/shared";
@@ -330,6 +331,12 @@ export interface RunWorkerStepInput {
   projectContext?: ProjectContext;
   preferredEngine?: WorkerCliEngine;
   playbookSlug?: string;
+  onEngineMode?: (info: {
+    engine: WorkerCliEngine;
+    label: AgentPlatformDisplayName;
+    executionMode: WorkerExecutionMode | "routing";
+    fallbackFromNative?: boolean;
+  }) => void;
 }
 
 function buildNativeCliCommand(
@@ -436,12 +443,20 @@ export async function executeWorkerStepOnSprite(
       .join("\n\n");
 
     let executionMode: WorkerRunRecord["executionMode"] = "local_fallback";
+    let fallbackFromNative = false;
+    let triedNativeCli = false;
     let stdoutPreview = "";
     let exitCode = 0;
     let filesTouched: string[] = [artifactRelPath];
 
     if (!spriteRuntime.isLive) {
       stdoutPreview = `[local_fallback] Simulated ${spec.label} (${engine}) worker for "${input.stepTitle}"`;
+      input.onEngineMode?.({
+        engine,
+        label: spec.label,
+        executionMode: "local_fallback",
+        fallbackFromNative: false,
+      });
     } else {
       const clis = await detectSpriteWorkerClis();
       const targetCli = clis.find((c) => c.engine === engine);
@@ -449,6 +464,13 @@ export async function executeWorkerStepOnSprite(
       // Prefer native CLI if installed AND authenticated inside Sprite;
       // catch non-zero exits (e.g. zero raw keys in VM) and seamlessly fall back to Zero-Key Sprites Connector!
       if (targetCli?.installed && engine !== "gemini") {
+        triedNativeCli = true;
+        input.onEngineMode?.({
+          engine,
+          label: spec.label,
+          executionMode: "live_cli",
+          fallbackFromNative: false,
+        });
         const promptFile = `${ws.workspaceDir}/.infinite-prompt-${input.stepId}.txt`;
         const promptB64 = Buffer.from(workerPrompt, "utf8").toString("base64");
         const cliCmd = buildNativeCliCommand(engine, promptFile);
@@ -465,9 +487,12 @@ export async function executeWorkerStepOnSprite(
             executionMode = "live_cli";
             stdoutPreview = execRes.stdout.trim().slice(0, 320);
             exitCode = 0;
+          } else {
+            fallbackFromNative = true;
           }
         } catch {
           // Native CLI requires local auth not present in zero-key Sprite -> fall through to Zero-Key Sprites Connector
+          fallbackFromNative = true;
         }
       }
 
@@ -478,6 +503,12 @@ export async function executeWorkerStepOnSprite(
           .catch(() => null);
 
         if (connector) {
+          input.onEngineMode?.({
+            engine,
+            label: spec.label,
+            executionMode: "sprite_gemini_connector",
+            fallbackFromNative: triedNativeCli,
+          });
           const payload = JSON.stringify({
             contents: [{ role: "user", parts: [{ text: workerPrompt }] }],
             generationConfig: {
@@ -521,6 +552,12 @@ export async function executeWorkerStepOnSprite(
             `Executed ${spec.label} inside ${spriteRuntime.spriteName} via zero-key ${connector.name}`;
         } else {
           // Pure Sprite shell workspace commit fallback
+          input.onEngineMode?.({
+            engine,
+            label: spec.label,
+            executionMode: "sprite_shell",
+            fallbackFromNative: triedNativeCli,
+          });
           const noteB64 = Buffer.from(
             `# ${input.stepTitle}\n\n- Role: ${input.executiveRole}\n- Platform: ${spec.label} (${engine})\n- Detail: ${input.stepDetail}\n`,
             "utf8"
@@ -546,6 +583,7 @@ export async function executeWorkerStepOnSprite(
       executiveRole: input.executiveRole,
       engine,
       executionMode,
+      fallbackFromNative: fallbackFromNative || undefined,
       workspaceDir: ws.workspaceDir,
       playbookUsed: matchedPlaybook?.slug,
       gitAuthor,

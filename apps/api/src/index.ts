@@ -44,7 +44,10 @@ import {
   runFastIntakeCheck,
   runFastStepRiskCheck,
 } from "./planner/fastDecision.js";
-import { generatePmBrainPlan } from "./planner/pmBrain.js";
+import {
+  generatePmBrainPlan,
+  rerouteStepsForPreferences,
+} from "./planner/pmBrain.js";
 import {
   ProjectValidationError,
   resolveProjectContext,
@@ -52,6 +55,7 @@ import {
   type ProjectContextInput,
 } from "./planner/projectInspector.js";
 import {
+  engineToDisplayName,
   executeWorkerStepOnSprite,
   getWorkerRuntimeStatus,
   normalizeWorkerEngine,
@@ -579,21 +583,34 @@ async function runTaskMilestonesFromIndex(
     }
 
     // Execute Step 1 (or first resumed build step) LIVE inside Fly.io Sprite with One-Owner Step Lock & infinite[bot] commit
+    const preferredEngine =
+      step.engine ||
+      (task.agentPreferences?.mode === "custom" &&
+      task.agentPreferences.selectedEngines.length === 1
+        ? task.agentPreferences.selectedEngines[0]
+        : undefined);
+    const activeEngineId =
+      preferredEngine || normalizeWorkerEngine(step.worker);
+    const activeEngineLabel = engineToDisplayName(activeEngineId);
+    task.activeEngine = {
+      engine: activeEngineId,
+      label: activeEngineLabel,
+      executionMode: "routing",
+      selectionReason: step.selectionReason,
+      stepId: step.id,
+      stepTitle: step.title,
+      updatedAt: tsNow(),
+    };
+
     if (i === Math.max(0, startStepIndex)) {
       const ownerWorker =
         task.workers.find((w) => w.executiveRole === step.executiveRole) ||
         task.workers[0];
       task.status = "working";
-      task.statusHeadline = `[${step.executiveRole || "CTO"}] Running "${step.title}" inside ${spriteRuntime.spriteName}...`;
+      task.statusHeadline = `[${step.executiveRole || "CTO"}] Using ${activeEngineLabel} — "${step.title}"...`;
       broadcast("task:update", task);
 
       try {
-        const preferredEngine =
-          step.engine ||
-          (task.agentPreferences?.mode === "custom" &&
-          task.agentPreferences.selectedEngines.length === 1
-            ? task.agentPreferences.selectedEngines[0]
-            : undefined);
         const runRecord = await executeWorkerStepOnSprite({
           taskId: task.id,
           taskTitle: task.title,
@@ -606,7 +623,50 @@ async function runTaskMilestonesFromIndex(
           workerId: ownerWorker?.id || "w_cto_1",
           projectContext: task.projectContext,
           preferredEngine,
+          onEngineMode: (modeInfo) => {
+            if (isTaskStopped(task)) return;
+            step.executionMode =
+              modeInfo.executionMode === "routing"
+                ? undefined
+                : modeInfo.executionMode;
+            step.fallbackFromNative = modeInfo.fallbackFromNative || undefined;
+            task.activeEngine = {
+              engine: modeInfo.engine,
+              label: modeInfo.label,
+              executionMode: modeInfo.executionMode,
+              selectionReason: step.selectionReason,
+              fallbackFromNative: modeInfo.fallbackFromNative || undefined,
+              stepId: step.id,
+              stepTitle: step.title,
+              updatedAt: tsNow(),
+            };
+            const modeTag =
+              modeInfo.executionMode === "live_cli"
+                ? "Native CLI"
+                : modeInfo.executionMode === "sprite_gemini_connector"
+                  ? modeInfo.fallbackFromNative
+                    ? "Zero-Key Sprite Connector fallback"
+                    : "Zero-Key Sprite Connector"
+                  : modeInfo.executionMode;
+            task.statusHeadline = `Using ${modeInfo.label} (${modeTag}) — "${step.title}"`;
+            broadcast("task:update", task);
+          },
         });
+        step.executionMode = runRecord.executionMode;
+        step.fallbackFromNative = runRecord.fallbackFromNative || undefined;
+        if (ownerWorker) {
+          ownerWorker.executionMode = runRecord.executionMode;
+        }
+        task.activeEngine = {
+          engine: runRecord.engine,
+          label: engineToDisplayName(runRecord.engine),
+          executionMode: runRecord.executionMode,
+          selectionReason: step.selectionReason,
+          fallbackFromNative: runRecord.fallbackFromNative || undefined,
+          stepId: step.id,
+          stepTitle: step.title,
+          updatedAt: tsNow(),
+        };
         task.workerRuns = [runRecord, ...(task.workerRuns || [])];
         task.activeLocks = listActiveStepLocks(task.id);
         recordSpeedClock({
@@ -615,12 +675,20 @@ async function runTaskMilestonesFromIndex(
           latencyMs: runRecord.durationMs,
           aiCostUsd: stepCost,
         });
+        const modeLabel =
+          runRecord.executionMode === "live_cli"
+            ? "Native CLI"
+            : runRecord.executionMode === "sprite_gemini_connector"
+              ? runRecord.fallbackFromNative
+                ? "Zero-Key Connector fallback"
+                : "Zero-Key Connector"
+              : runRecord.executionMode;
         task.logs.push({
           id: `l_${Date.now()}_wrun`,
           timestamp: tsNow(),
-          actor: `${runRecord.executiveRole} · ${runRecord.engine}`,
+          actor: `${runRecord.executiveRole} · ${engineToDisplayName(runRecord.engine)}`,
           level: "success",
-          message: `Sprite worker (${runRecord.executionMode}, ${runRecord.durationMs}ms) committed ${runRecord.filesTouched.join(", ")} as ${runRecord.gitAuthor}${runRecord.playbookUsed ? ` [SKILL: ${runRecord.playbookUsed}]` : ""}`,
+          message: `Sprite worker (${modeLabel}, ${runRecord.durationMs}ms) committed ${runRecord.filesTouched.join(", ")} as ${runRecord.gitAuthor}${runRecord.playbookUsed ? ` [SKILL: ${runRecord.playbookUsed}]` : ""}`,
         });
         broadcast("worker:run", runRecord);
       } catch (err) {
@@ -637,6 +705,8 @@ async function runTaskMilestonesFromIndex(
       }
       if (!(await waitWhilePaused(task))) return;
     } else {
+      task.statusHeadline = `Using ${activeEngineLabel} — "${step.title}"`;
+      broadcast("task:update", task);
       await sleep(1200);
       if (!(await waitWhilePaused(task))) return;
     }
@@ -756,6 +826,18 @@ async function runTaskMilestonesFromIndex(
     if (nextStep && i + 1 < stopBeforeIdx) {
       nextStep.status = "in_progress";
       nextStep.updatedAt = tsNow();
+      const nextEngineId =
+        nextStep.engine || normalizeWorkerEngine(nextStep.worker);
+      task.activeEngine = {
+        engine: nextEngineId,
+        label: engineToDisplayName(nextEngineId),
+        executionMode: nextStep.executionMode || "routing",
+        selectionReason: nextStep.selectionReason,
+        fallbackFromNative: nextStep.fallbackFromNative,
+        stepId: nextStep.id,
+        stepTitle: nextStep.title,
+        updatedAt: tsNow(),
+      };
     }
 
     for (const w of task.workers) {
@@ -1013,14 +1095,25 @@ async function runGeminiPmBrainLoop(
               latencyMs: firstStepDispatchedMs,
               aiCostUsd: 0.01,
             });
+            const stepEngineId =
+              step.engine || normalizeWorkerEngine(step.worker);
+            task.activeEngine = {
+              engine: stepEngineId,
+              label: engineToDisplayName(stepEngineId),
+              executionMode: "routing",
+              selectionReason: step.selectionReason,
+              stepId: step.id,
+              stepTitle: step.title,
+              updatedAt: tsNow(),
+            };
             task.status = "working";
-            task.statusHeadline = `Step 1 dispatched in ${firstStepDispatchedMs}ms — streaming remaining steps...`;
+            task.statusHeadline = `Using ${engineToDisplayName(stepEngineId)} — Step 1 dispatched in ${firstStepDispatchedMs}ms`;
             task.logs.push({
               id: `l_${Date.now()}_step0`,
               timestamp: tsNow(),
               actor: `PM Brain (${step.executiveRole || "CEO"})`,
               level: "success",
-              message: `Act-while-streaming: dispatched Step 1 "${step.title}" in ${firstStepDispatchedMs}ms`,
+              message: `Smart routed Step 1 to ${step.worker}${step.selectionReason ? ` — ${step.selectionReason}` : ""} (${firstStepDispatchedMs}ms)`,
             });
           }
           broadcast("brain:step_dispatched", {
@@ -1045,6 +1138,20 @@ async function runGeminiPmBrainLoop(
     task.plan = planned.plan;
     task.workers = planned.workers;
     task.checklist = planned.checklist;
+    const firstStep = planned.checklist[0];
+    if (firstStep) {
+      const firstEngineId =
+        firstStep.engine || normalizeWorkerEngine(firstStep.worker);
+      task.activeEngine = {
+        engine: firstEngineId,
+        label: engineToDisplayName(firstEngineId),
+        executionMode: "routing",
+        selectionReason: firstStep.selectionReason,
+        stepId: firstStep.id,
+        stepTitle: firstStep.title,
+        updatedAt: tsNow(),
+      };
+    }
     task.status = "working";
     task.statusHeadline = `${planned.plan.activeRoles.map((r) => r.role).join("/")} team active on ${spriteRuntime.spriteName}...`;
     task.logs.push({
@@ -1880,10 +1987,39 @@ app.post("/api/workers/run-step", async (req, res) => {
         typeof req.body?.engine === "string"
           ? normalizeWorkerEngine(req.body.engine)
           : undefined,
+      onEngineMode: task
+        ? (modeInfo) => {
+            task.activeEngine = {
+              engine: modeInfo.engine,
+              label: modeInfo.label,
+              executionMode: modeInfo.executionMode,
+              fallbackFromNative: modeInfo.fallbackFromNative || undefined,
+              stepId:
+                typeof req.body?.stepId === "string" ? req.body.stepId.trim() : undefined,
+              stepTitle,
+              updatedAt: tsNow(),
+            };
+            broadcast("task:update", task);
+          }
+        : undefined,
     });
     if (task) {
       task.workerRuns = [run, ...(task.workerRuns || [])];
       task.activeLocks = listActiveStepLocks(task.id);
+      task.activeEngine = {
+        engine: run.engine,
+        label: engineToDisplayName(run.engine),
+        executionMode: run.executionMode,
+        fallbackFromNative: run.fallbackFromNative || undefined,
+        stepId: run.stepId,
+        stepTitle: run.stepTitle,
+        updatedAt: tsNow(),
+      };
+      const matchedStep = task.checklist.find((s) => s.id === run.stepId);
+      if (matchedStep) {
+        matchedStep.executionMode = run.executionMode;
+        matchedStep.fallbackFromNative = run.fallbackFromNative || undefined;
+      }
       broadcast("task:update", task);
     }
     broadcast("worker:run", run);
@@ -3186,20 +3322,45 @@ app.patch("/api/tasks/:id", async (req, res) => {
       res.status(400).json({ error: parsedPrefs.error });
       return;
     }
-    task.agentPreferences = parsedPrefs.value;
-    if (task.plan && parsedPrefs.value) {
-      task.plan.agentPreferences = parsedPrefs.value;
+    const rerouted = rerouteStepsForPreferences(
+      task.checklist,
+      task.workers,
+      parsedPrefs.value
+    );
+    task.agentPreferences = rerouted.effectivePrefs;
+    task.checklist = rerouted.checklist;
+    task.workers = rerouted.workers;
+    if (task.plan) {
+      task.plan.agentPreferences = rerouted.effectivePrefs;
+    }
+    const nextPendingStep =
+      task.checklist.find(
+        (s) => s.status === "in_progress" || s.status === "fixing"
+      ) || task.checklist.find((s) => s.status === "remaining");
+    if (nextPendingStep && !/^(approval firewall|box vault)$/i.test(nextPendingStep.worker || "")) {
+      const nextEngineId =
+        nextPendingStep.engine || normalizeWorkerEngine(nextPendingStep.worker);
+      task.activeEngine = {
+        engine: nextEngineId,
+        label: engineToDisplayName(nextEngineId),
+        executionMode: nextPendingStep.executionMode || "routing",
+        selectionReason: nextPendingStep.selectionReason,
+        fallbackFromNative: nextPendingStep.fallbackFromNative,
+        stepId: nextPendingStep.id,
+        stepTitle: nextPendingStep.title,
+        updatedAt: tsNow(),
+      };
     }
     const modeDesc =
-      parsedPrefs.value?.mode === "custom"
-        ? parsedPrefs.value.selectedEngines.join(", ")
+      rerouted.effectivePrefs.mode === "custom"
+        ? rerouted.effectivePrefs.selectedEngines.join(", ")
         : "Auto (PM Brain defaults)";
     task.logs.push({
       id: `l_${Date.now()}_plat`,
       timestamp: tsNow(),
       actor: "Platform Router",
       level: "info",
-      message: `Updated conversation platforms -> ${modeDesc}`,
+      message: `Updated conversation platforms -> ${modeDesc}${rerouted.reroutedCount > 0 ? ` (smart re-routed ${rerouted.reroutedCount} remaining step${rerouted.reroutedCount > 1 ? "s" : ""})` : ""}`,
     });
     changed = true;
   }

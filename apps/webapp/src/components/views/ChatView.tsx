@@ -50,6 +50,11 @@ import {
 } from "lucide-react";
 import { AppLogoOrb } from "../AppLogoOrb";
 import { RoleBadge } from "../RoleBadge";
+import {
+  getActiveEngineSnapshot,
+  getExecutionModeMeta,
+  isInfraWorkerLabel,
+} from "@/lib/engineDisplay";
 import type { TaskProjectInput } from "@/lib/api";
 import type { SideChatSummary } from "@/lib/fallbackData";
 
@@ -986,8 +991,15 @@ export function ChatView({
 
   const inspectorSteps = selectedTask
     ? selectedTask.checklist.slice(0, 6).map((item) => ({
+        id: item.id,
         label: item.title,
         role: item.executiveRole,
+        worker: item.worker,
+        engine: item.engine,
+        selectionReason: item.selectionReason,
+        executionMode: item.executionMode,
+        fallbackFromNative: item.fallbackFromNative,
+        isInfra: isInfraWorkerLabel(item.worker) || Boolean(item.requiresApproval),
         state:
           item.status === "done"
             ? ("done" as const)
@@ -996,6 +1008,21 @@ export function ChatView({
               : ("clock" as const),
       }))
     : [];
+
+  const activeEngineInfo = useMemo(
+    () => getActiveEngineSnapshot(selectedTask),
+    [selectedTask]
+  );
+  const activeModeMeta = useMemo(
+    () =>
+      activeEngineInfo
+        ? getExecutionModeMeta(
+            activeEngineInfo.executionMode,
+            activeEngineInfo.fallbackFromNative
+          )
+        : null,
+    [activeEngineInfo]
+  );
 
   const latestQaScore = selectedTask?.qualityReports?.[0]?.finalScore;
   const roleCount = selectedTask?.plan?.activeRoles.length ?? 0;
@@ -1492,6 +1519,37 @@ export function ChatView({
           </div>
 
           <div className="flex shrink-0 items-center gap-[6px] sm:gap-[8px]">
+            {activeEngineInfo && (
+              <div
+                title={
+                  [
+                    `Using: ${activeEngineInfo.label}`,
+                    activeModeMeta ? `Mode: ${activeModeMeta.label}` : "",
+                    activeEngineInfo.selectionReason
+                      ? `Why: ${activeEngineInfo.selectionReason}`
+                      : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")
+                }
+                className="hidden max-w-[260px] items-center gap-[6px] truncate rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-[10px] py-[4.5px] text-[11.5px] sm:inline-flex"
+              >
+                <span
+                  className={`size-[6.5px] shrink-0 rounded-full ${activeModeMeta?.dotClass || "bg-[var(--accent-blue)]"}`}
+                  aria-hidden="true"
+                />
+                <span className="truncate font-medium text-[var(--ink-primary)]">
+                  Using: {activeEngineInfo.label}
+                </span>
+                {activeModeMeta && (
+                  <span
+                    className={`hidden shrink-0 rounded-full border px-[6px] py-[0.5px] text-[10px] font-medium md:inline-flex ${activeModeMeta.pillClass}`}
+                  >
+                    {activeModeMeta.shortLabel}
+                  </span>
+                )}
+              </div>
+            )}
             {(budgetWarning80 || budgetHardStopped) && (
               <button
                 type="button"
@@ -1756,16 +1814,40 @@ export function ChatView({
                   {showDetails && (
                     <div className="w-full max-w-[560px] rounded-[16px] border border-[var(--border-subtle)] bg-[var(--bg-card)] p-[14px] text-[12.5px] text-[var(--ink-secondary)]">
                       {selectedTask.plan && (
-                        <div className="mb-[8px] flex flex-wrap gap-[6px]">
-                          {selectedTask.plan.activeRoles.map((r) => (
-                            <span
-                              key={r.role}
-                              className="inline-flex items-center gap-[5px] rounded-full bg-[var(--bg-subtle)] py-[2px] pl-[4px] pr-[9px] text-[11.5px]"
-                            >
-                              <RoleBadge role={r.role} size="xs" />
-                              <span>{r.engine}</span>
-                            </span>
-                          ))}
+                        <div className="mb-[10px] flex flex-col gap-[6px]">
+                          {selectedTask.plan.activeRoles.map((r) => {
+                            const workerMatch = selectedTask.workers.find(
+                              (w) => w.executiveRole === r.role
+                            );
+                            const modeMeta = getExecutionModeMeta(
+                              workerMatch?.executionMode
+                            );
+                            return (
+                              <div
+                                key={r.role}
+                                className="flex flex-col gap-[2px] rounded-[10px] bg-[var(--bg-subtle)] px-[9px] py-[6px] text-[11.5px]"
+                              >
+                                <div className="flex flex-wrap items-center gap-[6px]">
+                                  <RoleBadge role={r.role} size="xs" />
+                                  <span className="font-medium text-[var(--ink-primary)]">
+                                    Using: {r.engine}
+                                  </span>
+                                  {modeMeta && (
+                                    <span
+                                      className={`rounded-full border px-[6px] py-[0.5px] text-[10px] font-medium ${modeMeta.pillClass}`}
+                                    >
+                                      {modeMeta.shortLabel}
+                                    </span>
+                                  )}
+                                </div>
+                                {r.selectionReason && (
+                                  <span className="pl-[2px] text-[11px] text-[var(--ink-secondary)]">
+                                    {r.selectionReason}
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })}
                         </div>
                       )}
                       {selectedTask.logs.slice(-4).map((log) => (
@@ -2238,7 +2320,7 @@ export function ChatView({
       {showInspector && (
         <aside
           aria-label="Workspace inspector"
-          className="hidden h-full w-[320px] shrink-0 flex-col gap-[24px] border-l border-[var(--border-subtle)] bg-[var(--bg-app)] p-[24px] xl:flex"
+          className="hidden h-full w-[320px] shrink-0 flex-col gap-[22px] overflow-y-auto border-l border-[var(--border-subtle)] bg-[var(--bg-app)] p-[24px] xl:flex"
         >
           {/* Budget */}
           <div className="flex flex-col gap-[10px]">
@@ -2301,6 +2383,43 @@ export function ChatView({
             )}
           </div>
 
+          {/* Active Engine (Live Transparency) */}
+          {activeEngineInfo && (
+            <div className="flex flex-col gap-[6px] rounded-[14px] border border-[var(--border-subtle)] bg-[var(--bg-card)] px-[13px] py-[11px]">
+              <div className="flex items-center justify-between gap-[8px]">
+                <span className="text-[11px] font-semibold uppercase tracking-[0.04em] text-[var(--ink-secondary)]">
+                  Active Engine
+                </span>
+                {activeModeMeta && (
+                  <span
+                    className={`inline-flex items-center gap-[4px] rounded-full border px-[7px] py-[1px] text-[10px] font-medium ${activeModeMeta.pillClass}`}
+                  >
+                    <span
+                      className={`size-[5px] rounded-full ${activeModeMeta.dotClass}`}
+                      aria-hidden="true"
+                    />
+                    {activeModeMeta.shortLabel}
+                  </span>
+                )}
+              </div>
+              <div className="text-[13.5px] font-semibold text-[var(--ink-primary)]">
+                Using: {activeEngineInfo.label}
+              </div>
+              {activeEngineInfo.selectionReason && (
+                <p className="text-[11.5px] leading-[1.4] text-[var(--ink-secondary)]">
+                  {activeEngineInfo.selectionReason}
+                </p>
+              )}
+              {activeModeMeta?.isFallback && (
+                <span className="text-[10.5px] text-[var(--ink-secondary)]">
+                  {activeEngineInfo.fallbackFromNative
+                    ? "Native CLI unavailable/unauthenticated in VM — running via Zero-Key Sprite Connector."
+                    : activeModeMeta.label}
+                </span>
+              )}
+            </div>
+          )}
+
           {/* Progress */}
           <div className="flex flex-col gap-[12px]">
             <span className="text-[14px] font-semibold text-[var(--ink-primary)]">
@@ -2311,34 +2430,64 @@ export function ChatView({
                 Start a goal to track live steps and role assignments.
               </span>
             ) : (
-              inspectorSteps.map((step) => (
-                <div
-                  key={step.label}
-                  className="flex items-center justify-between gap-[8px]"
-                >
-                  <div className="flex min-w-0 items-center gap-[10px]">
-                    {step.state === "done" ? (
-                      <CheckCircle2 className="size-[16px] shrink-0 text-[var(--accent-green)]" />
-                    ) : step.state === "shield" ? (
-                      <Shield className="size-[16px] shrink-0 text-[var(--accent-blue)]" />
-                    ) : (
-                      <Clock className="size-[16px] shrink-0 text-[var(--ink-secondary)]" />
+              inspectorSteps.map((step) => {
+                const modeMeta = getExecutionModeMeta(
+                  step.executionMode,
+                  step.fallbackFromNative
+                );
+                return (
+                  <div
+                    key={step.id}
+                    className="flex flex-col gap-[4px] border-b border-[var(--border-subtle)]/60 pb-[9px] last:border-b-0 last:pb-0"
+                  >
+                    <div className="flex items-center justify-between gap-[8px]">
+                      <div className="flex min-w-0 items-center gap-[9px]">
+                        {step.state === "done" ? (
+                          <CheckCircle2 className="size-[15px] shrink-0 text-[var(--accent-green)]" />
+                        ) : step.state === "shield" ? (
+                          <Shield className="size-[15px] shrink-0 text-[var(--accent-blue)]" />
+                        ) : (
+                          <Clock className="size-[15px] shrink-0 text-[var(--ink-secondary)]" />
+                        )}
+                        <span
+                          className={`truncate text-[13px] ${
+                            step.state === "shield"
+                              ? "font-semibold text-[var(--ink-primary)]"
+                              : step.state === "clock"
+                                ? "text-[var(--ink-secondary)]"
+                                : "text-[var(--ink-primary)]"
+                          }`}
+                        >
+                          {step.label}
+                        </span>
+                      </div>
+                      {step.role && <RoleBadge role={step.role} size="xs" />}
+                    </div>
+
+                    {!step.isInfra && step.worker && (
+                      <div className="flex flex-col gap-[2px] pl-[24px]">
+                        <div className="flex flex-wrap items-center gap-[5px]">
+                          <span className="inline-flex items-center rounded-full bg-[var(--bg-subtle)] px-[7px] py-[1px] text-[10.5px] font-medium text-[var(--ink-primary)]">
+                            Using: {step.worker}
+                          </span>
+                          {modeMeta && (
+                            <span
+                              className={`inline-flex items-center rounded-full border px-[6px] py-[0.5px] text-[10px] font-medium ${modeMeta.pillClass}`}
+                            >
+                              {modeMeta.shortLabel}
+                            </span>
+                          )}
+                        </div>
+                        {step.selectionReason && (
+                          <span className="text-[11px] leading-[1.35] text-[var(--ink-secondary)]">
+                            {step.selectionReason}
+                          </span>
+                        )}
+                      </div>
                     )}
-                    <span
-                      className={`truncate text-[13.5px] ${
-                        step.state === "shield"
-                          ? "font-semibold text-[var(--ink-primary)]"
-                          : step.state === "clock"
-                            ? "text-[var(--ink-secondary)]"
-                            : "text-[var(--ink-primary)]"
-                      }`}
-                    >
-                      {step.label}
-                    </span>
                   </div>
-                  {step.role && <RoleBadge role={step.role} size="xs" />}
-                </div>
-              ))
+                );
+              })
             )}
           </div>
 

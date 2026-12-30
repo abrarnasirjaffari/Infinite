@@ -26,6 +26,10 @@ import {
   Zap,
 } from "lucide-react";
 import { RoleBadge } from "../RoleBadge";
+import {
+  getExecutionModeMeta,
+  isInfraWorkerLabel,
+} from "@/lib/engineDisplay";
 
 interface GoalsViewProps {
   task: AgentTask | null;
@@ -364,6 +368,37 @@ export function GoalsView({
                           <span className="text-[13px] text-[var(--ink-secondary)]">
                             {step.detail}
                           </span>
+                          {!isInfraWorkerLabel(step.worker) &&
+                            !step.requiresApproval &&
+                            step.worker && (() => {
+                              const modeMeta = getExecutionModeMeta(
+                                step.executionMode,
+                                step.fallbackFromNative
+                              );
+                              return (
+                                <div className="mt-[2px] flex flex-wrap items-center gap-[6px]">
+                                  <span className="inline-flex items-center rounded-full bg-[var(--bg-subtle)] px-[8px] py-[1.5px] text-[11px] font-medium text-[var(--ink-primary)]">
+                                    Using: {step.worker}
+                                  </span>
+                                  {modeMeta && (
+                                    <span
+                                      className={`inline-flex items-center gap-[4px] rounded-full border px-[7px] py-[1px] text-[10.5px] font-medium ${modeMeta.pillClass}`}
+                                    >
+                                      <span
+                                        className={`size-[5px] rounded-full ${modeMeta.dotClass}`}
+                                        aria-hidden="true"
+                                      />
+                                      {modeMeta.shortLabel}
+                                    </span>
+                                  )}
+                                  {step.selectionReason && (
+                                    <span className="text-[11.5px] text-[var(--ink-secondary)]">
+                                      — {step.selectionReason}
+                                    </span>
+                                  )}
+                                </div>
+                              );
+                            })()}
                         </div>
                       </div>
 
@@ -500,7 +535,7 @@ export function GoalsView({
                   className="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] py-[7px] last:border-b-0"
                 >
                   <div className="min-w-0">
-                    <div className="flex items-center gap-[6px]">
+                    <div className="flex flex-wrap items-center gap-[6px]">
                       {worker.executiveRole && (
                         <RoleBadge role={worker.executiveRole} size="xs" />
                       )}
@@ -508,7 +543,24 @@ export function GoalsView({
                         {worker.role.replace(/^(CEO|CTO|CFO|CMO)\s*·\s*/i, "")}{" "}
                         · {worker.engine}
                       </span>
+                      {(() => {
+                        const modeMeta = getExecutionModeMeta(
+                          worker.executionMode
+                        );
+                        return modeMeta ? (
+                          <span
+                            className={`inline-flex items-center rounded-full border px-[6px] py-[0.5px] text-[10px] font-medium ${modeMeta.pillClass}`}
+                          >
+                            {modeMeta.shortLabel}
+                          </span>
+                        ) : null;
+                      })()}
                     </div>
+                    {worker.selectionReason && (
+                      <p className="mt-[2px] text-[11px] text-[var(--accent-blue)]">
+                        {worker.selectionReason}
+                      </p>
+                    )}
                     {worker.responsibility && (
                       <p className="mt-[2px] truncate text-[11.5px] text-[var(--ink-secondary)]">
                         {worker.responsibility}

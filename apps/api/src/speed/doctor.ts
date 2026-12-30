@@ -14,6 +14,10 @@ import { agentIdentityRuntime } from "../identity/agentIdentityRuntime.js";
 import { posthogTelemetry } from "../telemetry/posthog.js";
 import { getDeepgramVoiceStatus } from "../voice/deepgramVoice.js";
 import { getPineconeMemoryStatus } from "../memory/pineconeMemory.js";
+import {
+  ProjectValidationError,
+  validateLocalProjectPath,
+} from "../planner/projectInspector.js";
 import { geminiClient } from "../planner/geminiClient.js";
 import { listLessons } from "../quality/lessonStore.js";
 import { LOCAL_STATE_DIR } from "../resilience/stateStore.js";
@@ -353,7 +357,16 @@ export function browseLocalProjects(baseDir?: string): {
   projects: LocalProjectEntry[];
 } {
   const defaultRoot = path.resolve(LOCAL_STATE_DIR, "../..");
-  const target = baseDir?.trim() ? path.resolve(baseDir.trim()) : defaultRoot;
+  let target = defaultRoot;
+  if (baseDir !== undefined && baseDir.trim() !== "") {
+    if (baseDir.includes("..") || baseDir.includes("\0")) {
+      throw new ProjectValidationError(
+        "Path traversal sequences (..) and null bytes are not allowed in local-browse dir.",
+        400
+      );
+    }
+    target = validateLocalProjectPath(baseDir);
+  }
   const projects: LocalProjectEntry[] = [];
 
   const inspectDir = (dirPath: string): LocalProjectEntry | null => {

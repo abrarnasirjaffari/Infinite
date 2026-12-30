@@ -81,16 +81,45 @@ const CATALOG: Record<
   },
 };
 
+export class AgentInstallValidationError extends Error {
+  status: number;
+  constructor(message: string, status = 400) {
+    super(message);
+    this.name = "AgentInstallValidationError";
+    this.status = status;
+  }
+}
+
+const SAFE_SPRITE_NAME_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+
 export async function installSelectedAgentsOnSprite(input: {
   agents: string[];
   spriteName?: string;
 }): Promise<AgentInstallResult> {
-  const spriteName =
-    input.spriteName?.trim() || spriteRuntime.spriteName || "infinite-sprite-01";
-  const slug = spriteName.replace(/^infinite-/, "infinite-").replace(/[^a-z0-9-]/gi, "-").toLowerCase();
-  const picked = Array.from(
-    new Set(["infinite", ...(input.agents || [])])
-  ).filter((id) => id in CATALOG);
+  const rawSpriteName =
+    input.spriteName !== undefined
+      ? input.spriteName.trim()
+      : spriteRuntime.spriteName || "infinite-sprite-01";
+  if (!SAFE_SPRITE_NAME_RE.test(rawSpriteName)) {
+    throw new AgentInstallValidationError(
+      "Invalid spriteName: must be 1–63 alphanumeric/hyphen characters (no spaces, newlines, or shell characters)."
+    );
+  }
+  const spriteName = rawSpriteName;
+  const slug = spriteName.toLowerCase();
+
+  if (!Array.isArray(input.agents)) {
+    throw new AgentInstallValidationError("agents must be an array of agent IDs.");
+  }
+  const unknownAgents = input.agents.filter(
+    (id) => typeof id !== "string" || !(id in CATALOG)
+  );
+  if (unknownAgents.length > 0) {
+    throw new AgentInstallValidationError(
+      `Unsupported agent ID(s): ${unknownAgents.slice(0, 5).map(String).join(", ")}`
+    );
+  }
+  const picked = Array.from(new Set(["infinite", ...input.agents]));
 
   const services: InstalledAgentService[] = [];
   const cliAgents: string[] = [];
@@ -117,7 +146,7 @@ export async function installSelectedAgentsOnSprite(input: {
 
   if (spriteRuntime.isLive) {
     try {
-      // Write an installed-agents manifest on the live Sprite disk and save a checkpoint
+      // Write installed-agents manifest safely via base64 pipe (zero heredoc/shell breakout risk)
       const manifest = JSON.stringify(
         {
           spriteName,
@@ -128,8 +157,9 @@ export async function installSelectedAgentsOnSprite(input: {
         null,
         2
       );
+      const manifestB64 = Buffer.from(manifest, "utf8").toString("base64");
       await spriteRuntime.execCommand(
-        `mkdir -p /home/sprite/workspace/.infinite && cat <<'EOF' > /home/sprite/workspace/.infinite/installed-agents.json\n${manifest}\nEOF`
+        `mkdir -p /home/sprite/workspace/.infinite && printf '%s' '${manifestB64}' | base64 -d > /home/sprite/workspace/.infinite/installed-agents.json`
       );
       const ckpt = await spriteRuntime.createCheckpoint(
         `Installed ${picked.length} agents (${picked.join(", ")})`

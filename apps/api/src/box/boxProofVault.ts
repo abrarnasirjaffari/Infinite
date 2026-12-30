@@ -628,22 +628,36 @@ export async function archiveTaskProofReceipt(
   return receipt;
 }
 
+const SAFE_ARTIFACT_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
+
 export function readArchivedProofArtifact(
   taskId: string,
   filename: string
 ): { buffer: Buffer; contentType: string } | null {
-  const safeTask = sanitizeSegment(taskId);
-  const safeFile = sanitizeSegment(filename);
-  const fullPath = path.join(LOCAL_PROOF_VAULT_DIR, safeTask, safeFile);
+  if (
+    typeof taskId !== "string" ||
+    typeof filename !== "string" ||
+    !SAFE_ARTIFACT_SEGMENT_RE.test(taskId) ||
+    !SAFE_ARTIFACT_SEGMENT_RE.test(filename) ||
+    taskId.includes("..") ||
+    filename.includes("..")
+  ) {
+    return null;
+  }
+  const vaultRoot = path.resolve(LOCAL_PROOF_VAULT_DIR);
+  const fullPath = path.resolve(vaultRoot, taskId, filename);
+  if (!fullPath.startsWith(vaultRoot + path.sep)) return null;
   if (!fs.existsSync(fullPath)) return null;
+  const stat = fs.lstatSync(fullPath);
+  if (!stat.isFile() || stat.isSymbolicLink()) return null;
 
-  const contentType = safeFile.endsWith(".png")
+  const contentType = filename.endsWith(".png")
     ? "image/png"
-    : safeFile.endsWith(".html")
+    : filename.endsWith(".html")
       ? "text/html; charset=utf-8"
-      : safeFile.endsWith(".json")
+      : filename.endsWith(".json")
         ? "application/json; charset=utf-8"
-        : safeFile.endsWith(".md")
+        : filename.endsWith(".md")
           ? "text/markdown; charset=utf-8"
           : "text/plain; charset=utf-8";
 

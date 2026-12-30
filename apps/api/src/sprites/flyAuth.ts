@@ -1,3 +1,73 @@
+export class FlyAuthValidationError extends Error {
+  status: number;
+  constructor(message: string, status = 400) {
+    super(message);
+    this.name = "FlyAuthValidationError";
+    this.status = status;
+  }
+}
+
+const ALLOWED_FLY_AUTH_HOSTS = new Set(["fly.io", "auth.fly.io", "api.fly.io"]);
+const ALLOWED_SPRITES_API_HOSTS = new Set(["api.sprites.dev"]);
+const HEADER_SAFE_TOKEN_RE = /^[\x21-\x7E]{10,512}$/;
+const SAFE_CLAIM_TOKEN_RE = /^[\x21-\x7E]{4,512}$/;
+const EMAIL_RE = /^[^\s@<>'"\\]{1,64}@[^\s@<>'"\\]{1,189}$/;
+
+export function validateFlyTokenEndpoint(raw?: unknown): string {
+  if (raw === undefined || raw === null || raw === "") {
+    return "https://fly.io/oauth2/token";
+  }
+  if (typeof raw !== "string") {
+    throw new FlyAuthValidationError("tokenEndpoint must be a string.");
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) return "https://fly.io/oauth2/token";
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new FlyAuthValidationError("Invalid tokenEndpoint URL.");
+  }
+  if (parsed.protocol !== "https:") {
+    throw new FlyAuthValidationError(
+      "Blocked unsafe tokenEndpoint: only https:// Fly.io endpoints are allowed."
+    );
+  }
+  if (parsed.username || parsed.password || parsed.port) {
+    throw new FlyAuthValidationError(
+      "Blocked tokenEndpoint with credentials or custom port."
+    );
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (!ALLOWED_FLY_AUTH_HOSTS.has(host) && !host.endsWith(".fly.io")) {
+    throw new FlyAuthValidationError(
+      `Blocked untrusted tokenEndpoint host "${host}" (SSRF guard: only fly.io allowed).`
+    );
+  }
+  return parsed.toString();
+}
+
+function validateSpritesApiBase(raw?: string): string {
+  const fallback = "https://api.sprites.dev/v1";
+  if (!raw) return fallback;
+  try {
+    const parsed = new URL(raw.trim());
+    const host = parsed.hostname.toLowerCase();
+    if (
+      parsed.protocol === "https:" &&
+      !parsed.username &&
+      !parsed.password &&
+      !parsed.port &&
+      (ALLOWED_SPRITES_API_HOSTS.has(host) || host.endsWith(".sprites.dev"))
+    ) {
+      return parsed.toString().replace(/\/$/, "");
+    }
+  } catch {
+    // fall back to canonical sprites API base
+  }
+  return fallback;
+}
+
 export interface FlyAgentAuthStartResult {
   mode: "fly_live" | "demo_preview";
   email: string;
@@ -53,7 +123,13 @@ async function discoverFlyAgentAuth(): Promise<DiscoveredAuth | null> {
 export async function startFlyAgentAuth(
   email: string
 ): Promise<FlyAgentAuthStartResult> {
+  if (typeof email !== "string") {
+    throw new FlyAuthValidationError("Email must be a string.");
+  }
   const cleanEmail = email.trim().toLowerCase();
+  if (!cleanEmail || cleanEmail.length > 254 || !EMAIL_RE.test(cleanEmail)) {
+    throw new FlyAuthValidationError("A valid email address is required.");
+  }
   const discovered = await discoverFlyAgentAuth();
 
   if (discovered) {
@@ -121,7 +197,19 @@ export async function pollFlyAgentAuth(input: {
   claimToken: string;
   tokenEndpoint?: string;
 }): Promise<FlyAgentAuthPollResult> {
-  if (input.claimToken.startsWith("clm_preview_")) {
+  if (typeof input.claimToken !== "string") {
+    throw new FlyAuthValidationError("claimToken must be a string.");
+  }
+  const claimToken = input.claimToken.trim();
+  if (!SAFE_CLAIM_TOKEN_RE.test(claimToken)) {
+    throw new FlyAuthValidationError(
+      "Invalid claimToken format (expected 4–512 printable ASCII characters)."
+    );
+  }
+  // Always validate tokenEndpoint BEFORE preview shortcut so SSRF attempts are rejected immediately
+  const endpoint = validateFlyTokenEndpoint(input.tokenEndpoint);
+
+  if (claimToken.startsWith("clm_preview_")) {
     return {
       status: "connected",
       mode: "demo_preview",
@@ -132,16 +220,16 @@ export async function pollFlyAgentAuth(input: {
     };
   }
 
-  const endpoint = input.tokenEndpoint || "https://fly.io/oauth2/token";
   try {
     const body = new URLSearchParams({
       grant_type: "urn:workos:agent-auth:grant-type:claim",
-      claim_token: input.claimToken,
+      claim_token: claimToken,
     });
     const res = await fetch(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: body.toString(),
+      redirect: "error",
       signal: AbortSignal.timeout(8000),
     });
 
@@ -174,10 +262,7 @@ export async function pollFlyAgentAuth(input: {
     }
 
     if (json.sprites_token) {
-      const apiBase = (json.sprites_api || "https://api.sprites.dev/v1").replace(
-        /\/$/,
-        ""
-      );
+      const apiBase = validateSpritesApiBase(json.sprites_api);
       let spritesCount = 0;
       let spriteName = process.env.FLY_SPRITE_NAME || "infinite-sprite-01";
       try {
@@ -227,12 +312,20 @@ export async function pollFlyAgentAuth(input: {
 export async function verifyAndConnectSpritesToken(
   rawToken: string
 ): Promise<FlyAgentAuthPollResult> {
-  const token = rawToken.trim();
-  if (!token || token.length < 10) {
+  if (typeof rawToken !== "string") {
     return {
       status: "error",
       mode: "fly_live",
-      message: "Enter a valid Fly.io Sprites token (fm2_...) from sprites.dev/account.",
+      message: "Sprites token must be a string.",
+    };
+  }
+  const token = rawToken.trim();
+  if (!HEADER_SAFE_TOKEN_RE.test(token)) {
+    return {
+      status: "error",
+      mode: "fly_live",
+      message:
+        "Enter a valid Fly.io Sprites token (10–512 printable ASCII chars, no spaces or control characters).",
     };
   }
 

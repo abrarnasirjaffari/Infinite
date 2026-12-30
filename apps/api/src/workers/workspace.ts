@@ -35,7 +35,32 @@ export function getGitBotIdentity(): GitBotIdentity {
 }
 
 function sanitizeId(raw: string): string {
-  return raw.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 64);
+  const cleaned = raw.replace(/[^a-zA-Z0-9._-]/g, "_").replace(/^\.+/, "_").slice(0, 64);
+  return cleaned && cleaned !== "." && cleaned !== ".." ? cleaned : "task";
+}
+
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
+function sanitizeGitHubCloneUrl(raw: string): string | null {
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol !== "https:") return null;
+    if (parsed.hostname.toLowerCase() !== "github.com") return null;
+    if (parsed.username || parsed.password) return null;
+    const parts = parsed.pathname.replace(/^\/+|\/+$/g, "").replace(/\.git$/i, "").split("/");
+    if (parts.length !== 2) return null;
+    if (!/^[A-Za-z0-9._-]+$/.test(parts[0]) || !/^[A-Za-z0-9._-]+$/.test(parts[1])) return null;
+    return `https://github.com/${parts[0]}/${parts[1]}.git`;
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeGitBranch(raw?: string): string {
+  const cleaned = (raw || "main").replace(/[^a-zA-Z0-9._/-]/g, "").replace(/^[-/.]+/, "").replace(/\.\./g, "");
+  return cleaned || "main";
 }
 
 /**
@@ -83,33 +108,34 @@ export async function bootstrapSpriteTaskWorkspace(input: {
     input.projectContext?.mode === "existing_github" &&
     input.projectContext.repoUrl
   ) {
-    const safeUrl = input.projectContext.repoUrl.replace(/['"`$;&|]/g, "");
-    const safeBranch = (input.projectContext.branch || "main").replace(
-      /[^a-zA-Z0-9._/-]/g,
-      ""
-    );
-    // Shallow clone public repo (or via Sprites Connector when configured) into workspaceDir
+    const safeUrl = sanitizeGitHubCloneUrl(input.projectContext.repoUrl);
+    const safeBranch = sanitizeGitBranch(input.projectContext.branch);
+    // Shallow clone public GitHub repo into workspaceDir using strict shellQuote & `--` end-of-options
     // and check out a fresh isolated infinite/<taskId> branch with infinite[bot] identity.
+    const cloneStep = safeUrl
+      ? `if [ ! -d ${shellQuote(`${workspaceDir}/.git`)} ]; then rm -rf ${shellQuote(workspaceDir)} && (git clone --depth 1 --branch ${shellQuote(safeBranch)} -- ${shellQuote(safeUrl)} ${shellQuote(workspaceDir)} 2>/dev/null || git clone --depth 1 -- ${shellQuote(safeUrl)} ${shellQuote(workspaceDir)} 2>/dev/null || (mkdir -p ${shellQuote(workspaceDir)} && git -C ${shellQuote(workspaceDir)} init -q)); fi`
+      : `mkdir -p ${shellQuote(workspaceDir)} && if [ ! -d ${shellQuote(`${workspaceDir}/.git`)} ]; then git -C ${shellQuote(workspaceDir)} init -q; fi`;
+
     const cloneCmd = [
-      `mkdir -p '${SPRITE_TASKS_ROOT}'`,
-      `if [ ! -d '${workspaceDir}/.git' ]; then rm -rf '${workspaceDir}' && (git clone --depth 1 --branch '${safeBranch}' '${safeUrl}' '${workspaceDir}' 2>/dev/null || git clone --depth 1 '${safeUrl}' '${workspaceDir}' 2>/dev/null || (mkdir -p '${workspaceDir}' && git -C '${workspaceDir}' init -q)); fi`,
-      `git -C '${workspaceDir}' config user.name '${bot.handle}'`,
-      `git -C '${workspaceDir}' config user.email '${bot.email}'`,
-      `git -C '${workspaceDir}' checkout -B '${branch}' 2>/dev/null || true`,
-      `printf '%s' '${metaB64}' | base64 -d > '${workspaceDir}/.infinite-task.json'`,
-      `[ -f '${workspaceDir}/README.md' ] && echo CLONED || echo INIT`,
+      `mkdir -p ${shellQuote(SPRITE_TASKS_ROOT)}`,
+      cloneStep,
+      `git -C ${shellQuote(workspaceDir)} config user.name ${shellQuote(bot.handle)}`,
+      `git -C ${shellQuote(workspaceDir)} config user.email ${shellQuote(bot.email)}`,
+      `git -C ${shellQuote(workspaceDir)} checkout -B ${shellQuote(branch)} 2>/dev/null || true`,
+      `printf '%s' ${shellQuote(metaB64)} | base64 -d > ${shellQuote(`${workspaceDir}/.infinite-task.json`)}`,
+      `[ -f ${shellQuote(`${workspaceDir}/README.md`)} ] && echo CLONED || echo INIT`,
     ].join(" && ");
 
     const res = await spriteRuntime.execCommand(cloneCmd);
     clonedExistingRepo = res.stdout.includes("CLONED");
   } else {
     const initCmd = [
-      `mkdir -p '${workspaceDir}'`,
-      `if [ ! -d '${workspaceDir}/.git' ]; then git -C '${workspaceDir}' init -q; fi`,
-      `git -C '${workspaceDir}' config user.name '${bot.handle}'`,
-      `git -C '${workspaceDir}' config user.email '${bot.email}'`,
-      `git -C '${workspaceDir}' checkout -B '${branch}' 2>/dev/null || true`,
-      `printf '%s' '${metaB64}' | base64 -d > '${workspaceDir}/.infinite-task.json'`,
+      `mkdir -p ${shellQuote(workspaceDir)}`,
+      `if [ ! -d ${shellQuote(`${workspaceDir}/.git`)} ]; then git -C ${shellQuote(workspaceDir)} init -q; fi`,
+      `git -C ${shellQuote(workspaceDir)} config user.name ${shellQuote(bot.handle)}`,
+      `git -C ${shellQuote(workspaceDir)} config user.email ${shellQuote(bot.email)}`,
+      `git -C ${shellQuote(workspaceDir)} checkout -B ${shellQuote(branch)} 2>/dev/null || true`,
+      `printf '%s' ${shellQuote(metaB64)} | base64 -d > ${shellQuote(`${workspaceDir}/.infinite-task.json`)}`,
       `echo READY`,
     ].join(" && ");
 

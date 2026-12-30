@@ -25,8 +25,103 @@ const PATH_PREFIX =
 let cachedStatus: { value: BloodBrowserStatus; expiresAt: number } | null =
   null;
 
+const SAFE_PATH_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
+const SAFE_REL_HTML_PATH_RE = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/;
+
+export class BloodBrowserValidationError extends Error {
+  status: number;
+  constructor(message: string, status = 400) {
+    super(message);
+    this.name = "BloodBrowserValidationError";
+    this.status = status;
+  }
+}
+
 function sanitizeSegment(raw: string): string {
-  return raw.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80);
+  const cleaned = raw
+    .replace(/[^a-zA-Z0-9._-]/g, "_")
+    .replace(/^\.+/, "_")
+    .replace(/\.\./g, "_")
+    .slice(0, 80);
+  return cleaned && cleaned !== "." && cleaned !== ".." ? cleaned : "task";
+}
+
+export function validatePublicBrowseUrl(rawUrl: string): string {
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) {
+    throw new BloodBrowserValidationError("url must be a non-empty string.");
+  }
+  const trimmed = rawUrl.trim();
+  if (trimmed.startsWith("-")) {
+    throw new BloodBrowserValidationError("Blocked CLI flag-like URL input.");
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new BloodBrowserValidationError("Invalid browse URL.");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new BloodBrowserValidationError(
+      `Blocked unsafe protocol "${parsed.protocol}" (only http/https allowed).`
+    );
+  }
+  if (parsed.username || parsed.password) {
+    throw new BloodBrowserValidationError("Blocked credentialed URL.");
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (
+    !host ||
+    host === "localhost" ||
+    host === "0.0.0.0" ||
+    host === "::1" ||
+    host === "::" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host.startsWith("fe80:") ||
+    host.startsWith("fc") ||
+    host.startsWith("fd") ||
+    host.startsWith("::ffff:")
+  ) {
+    throw new BloodBrowserValidationError(
+      `Blocked loopback/internal host "${host}" (SSRF guard).`
+    );
+  }
+  const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4) {
+    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
+    if (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 100 && b >= 64 && b <= 127)
+    ) {
+      throw new BloodBrowserValidationError(
+        `Blocked private/metadata IP "${host}" (SSRF guard).`
+      );
+    }
+  }
+  return parsed.toString();
+}
+
+export function validateSafeHtmlRelPath(rawRel?: string): string {
+  const rel = (rawRel || "index.html").trim().replace(/^\/+/, "");
+  if (
+    !rel ||
+    rel.length > 200 ||
+    rel.includes("..") ||
+    rel.includes("\\") ||
+    rel.includes("\0") ||
+    !SAFE_REL_HTML_PATH_RE.test(rel)
+  ) {
+    throw new BloodBrowserValidationError(
+      "Invalid htmlRelPath: path traversal and special characters are blocked."
+    );
+  }
+  return rel;
 }
 
 function shellQuote(value: string): string {
@@ -184,7 +279,7 @@ export async function inspectHtmlFileWithBloodBrowser(input: {
   const startedAt = Date.now();
   const safeId = sanitizeSegment(input.taskId);
   const workspaceDir = `/home/sprite/workspace/tasks/${safeId}`;
-  const htmlRel = (input.htmlRelPath || "index.html").replace(/^\/+/, "");
+  const htmlRel = validateSafeHtmlRelPath(input.htmlRelPath);
   const fileUrl = `file://${workspaceDir}/${htmlRel}`;
   const attempt = input.attemptNumber ?? 1;
   const desktopRel = `screenshots/attempt-${attempt}-desktop.png`;
@@ -332,12 +427,13 @@ export async function browseUrlWithBloodBrowser(input: {
   captureScreenshot?: boolean;
 }): Promise<BloodBrowserInspectResult> {
   const startedAt = Date.now();
+  const safeUrl = validatePublicBrowseUrl(input.url);
   const status = await getBloodBrowserStatus();
   if (!spriteRuntime.isLive || !status.installed) {
     return {
       ok: false,
       engine: "blood-browser",
-      url: input.url,
+      url: safeUrl,
       viewports: [],
       durationMs: Date.now() - startedAt,
       error: "Blood Browser is not installed on the live Fly.io Sprite yet.",
@@ -352,14 +448,14 @@ export async function browseUrlWithBloodBrowser(input: {
   const lines = [
     PATH_PREFIX,
     `mkdir -p ${shellQuote(shotDir)}`,
-    `TITLE=$(blood-browser eval --script 'document.title' ${shellQuote(input.url)} 2>/dev/null || echo '""')`,
-    `LINKS=$(blood-browser links ${shellQuote(input.url)} 2>/dev/null | wc -l | tr -d ' ')`,
-    `MD=$(blood-browser markdown ${shellQuote(input.url)} 2>/dev/null | head -c 2500 || true)`,
+    `TITLE=$(blood-browser eval --script 'document.title' -- ${shellQuote(safeUrl)} 2>/dev/null || echo '""')`,
+    `LINKS=$(blood-browser links -- ${shellQuote(safeUrl)} 2>/dev/null | wc -l | tr -d ' ')`,
+    `MD=$(blood-browser markdown -- ${shellQuote(safeUrl)} 2>/dev/null | head -c 2500 || true)`,
   ];
 
   if (input.captureScreenshot) {
     lines.push(
-      `blood-browser screenshot --viewport 1440x900 ${shellQuote(input.url)} -o ${shellQuote(shotFull)}`,
+      `blood-browser screenshot --viewport 1440x900 -o ${shellQuote(shotFull)} -- ${shellQuote(safeUrl)}`,
       `SHOT_BYTES=$(stat -c%s ${shellQuote(shotFull)} 2>/dev/null || echo 0)`
     );
   } else {
@@ -434,10 +530,19 @@ export async function readSpriteScreenshotPng(
   taskId: string,
   filename: string
 ): Promise<Buffer | null> {
+  if (
+    typeof taskId !== "string" ||
+    typeof filename !== "string" ||
+    !SAFE_PATH_SEGMENT_RE.test(taskId) ||
+    !SAFE_PATH_SEGMENT_RE.test(filename) ||
+    taskId.includes("..") ||
+    filename.includes("..") ||
+    !filename.toLowerCase().endsWith(".png")
+  ) {
+    return null;
+  }
   if (!spriteRuntime.isLive) return null;
-  const safeTask = sanitizeSegment(taskId);
-  const safeFile = sanitizeSegment(filename);
-  const fullPath = `/home/sprite/workspace/tasks/${safeTask}/screenshots/${safeFile}`;
+  const fullPath = `/home/sprite/workspace/tasks/${taskId}/screenshots/${filename}`;
   const res = await spriteRuntime
     .execCommand(
       `if [ -f ${shellQuote(fullPath)} ]; then base64 -w 0 ${shellQuote(fullPath)} 2>/dev/null || base64 ${shellQuote(fullPath)} | tr -d '\\n'; fi`

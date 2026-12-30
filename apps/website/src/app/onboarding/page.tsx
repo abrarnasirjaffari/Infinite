@@ -115,8 +115,15 @@ const AGENT_CATALOG: Array<{
 
 function OnboardingFlowInner() {
   const searchParams = useSearchParams();
-  const initialEmail = searchParams.get("email") || "abrar@company.com";
-  const preselectAgent = searchParams.get("agent") as AgentBrandId | null;
+  const rawEmail = (searchParams.get("email") || "")
+    .replace(/[\u0000-\u001F\u007F-\u009F<>]/g, "")
+    .trim()
+    .slice(0, 120);
+  const initialEmail = rawEmail.includes("@") ? rawEmail : "abrar@company.com";
+  const rawAgent = (searchParams.get("agent") || "").trim().slice(0, 32);
+  const preselectAgent = AGENT_CATALOG.some((a) => a.id === rawAgent)
+    ? (rawAgent as AgentBrandId)
+    : null;
 
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [email, setEmail] = useState(initialEmail);
@@ -151,18 +158,30 @@ function OnboardingFlowInner() {
   const prefersReduced = useReducedMotion();
 
   async function initiateFlyClaim(targetEmail: string) {
+    if (starting) return;
+    const cleanEmail = targetEmail.trim().slice(0, 254);
+    if (!cleanEmail || !cleanEmail.includes("@")) {
+      setStatusMessage("Enter a valid email address to generate a Fly.io code.");
+      return;
+    }
     setStarting(true);
     setStatusMessage(null);
     try {
       const res = await fetch(`${API_URL}/api/fly/agent-auth/start`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: targetEmail }),
+        body: JSON.stringify({ email: cleanEmail }),
+        signal: AbortSignal.timeout(10_000),
       });
-      if (res.ok) {
-        const data = (await res.json()) as ClaimState;
+      const data = (await res.json().catch(() => null)) as
+        | (ClaimState & { error?: string })
+        | null;
+      if (res.ok && data?.claimToken) {
         setClaim(data);
         return;
+      }
+      if (data?.error) {
+        setStatusMessage(data.error);
       }
     } catch {
       // Fallback preview if API isn't running
@@ -171,7 +190,7 @@ function OnboardingFlowInner() {
     }
     setClaim({
       mode: "demo_preview",
-      email: targetEmail,
+      email: cleanEmail,
       claimToken: "clm_preview_482917",
       userCode: "482-917",
       verificationUri: "https://fly.io/app/sign-up?s=sprites",
@@ -182,11 +201,13 @@ function OnboardingFlowInner() {
 
   useEffect(() => {
     void initiateFlyClaim(initialEmail);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialEmail]);
 
   async function handleCheckFlyApproval() {
-    if (!claim) return;
+    if (!claim || polling) return;
     setPolling(true);
+    setStatusMessage(null);
     try {
       const res = await fetch(`${API_URL}/api/fly/agent-auth/poll`, {
         method: "POST",
@@ -195,22 +216,31 @@ function OnboardingFlowInner() {
           claimToken: claim.claimToken,
           tokenEndpoint: claim.tokenEndpoint,
         }),
+        signal: AbortSignal.timeout(10_000),
       });
-      if (res.ok) {
-        const data = (await res.json()) as {
-          status: string;
-          spriteName?: string;
-          message: string;
-        };
-        setStatusMessage(data.message);
+      const data = (await res.json().catch(() => null)) as {
+        status?: string;
+        spriteName?: string;
+        message?: string;
+        error?: string;
+      } | null;
+      if (res.ok && data) {
+        setStatusMessage(data.message || null);
         if (data.status === "connected") {
           setConnectedSprite(data.spriteName || "infinite-sprite-01");
           setStep(2);
         }
         return;
       }
+      setStatusMessage(
+        data?.error ||
+          data?.message ||
+          `Control Plane returned HTTP ${res.status}.`
+      );
     } catch {
-      setStep(2);
+      setStatusMessage(
+        "Could not reach Control Plane API — start `pnpm dev:api` and retry."
+      );
     } finally {
       setPolling(false);
     }
@@ -218,27 +248,37 @@ function OnboardingFlowInner() {
 
   async function handleManualTokenConnect(e: React.FormEvent) {
     e.preventDefault();
-    if (!manualToken.trim()) return;
+    if (polling) return;
+    const trimmed = manualToken.trim();
+    if (!trimmed) {
+      setStatusMessage("Paste a Fly.io Sprites token (fm2_...) first.");
+      return;
+    }
     setPolling(true);
     setStatusMessage(null);
     try {
       const res = await fetch(`${API_URL}/api/fly/connect-token`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token: manualToken.trim() }),
+        body: JSON.stringify({ token: trimmed }),
+        signal: AbortSignal.timeout(10_000),
       });
-      const data = (await res.json()) as {
+      const data = (await res.json().catch(() => null)) as {
         status?: string;
         spriteName?: string;
         message?: string;
         error?: string;
-      };
-      if (res.ok && data.status === "connected") {
+      } | null;
+      if (res.ok && data?.status === "connected") {
         setConnectedSprite(data.spriteName || "infinite-sprite-01");
         setStatusMessage(data.message || "Connected live Fly.io Sprite!");
         setStep(2);
       } else {
-        setStatusMessage(data.message || data.error || "Invalid token.");
+        setStatusMessage(
+          data?.message ||
+            data?.error ||
+            `Invalid token (HTTP ${res.status}).`
+        );
       }
     } catch {
       setStatusMessage("Start Control Plane API (pnpm dev:api) to verify token.");
@@ -296,7 +336,9 @@ function OnboardingFlowInner() {
   }
 
   async function handleInstallAgents() {
+    if (installing) return;
     setInstalling(true);
+    setStatusMessage(null);
     try {
       const res = await fetch(`${API_URL}/api/fly/agents/install`, {
         method: "POST",
@@ -305,21 +347,28 @@ function OnboardingFlowInner() {
           agents: selectedAgents,
           spriteName: connectedSprite,
         }),
+        signal: AbortSignal.timeout(20_000),
       });
-      if (res.ok) {
-        const data = (await res.json()) as {
-          checkpointId?: string;
-          services?: InstalledService[];
-        };
+      const data = (await res.json().catch(() => null)) as {
+        checkpointId?: string;
+        services?: InstalledService[];
+        error?: string;
+      } | null;
+      if (res.ok && data) {
         if (data.checkpointId) setCheckpointLabel(data.checkpointId);
-        if (data.services && data.services.length > 0) {
+        if (Array.isArray(data.services) && data.services.length > 0) {
           setLiveServices(data.services);
           setStep(3);
           return;
         }
+      } else if (data?.error) {
+        setStatusMessage(data.error);
+        return;
       }
     } catch {
-      // Fallback preview list
+      setStatusMessage(
+        "Control Plane offline — showing local preview services."
+      );
     } finally {
       setInstalling(false);
     }

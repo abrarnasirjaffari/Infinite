@@ -33,6 +33,16 @@ const FREE_PERKS = [
   },
 ] as const;
 
+function isSafeHttpRedirect(url: unknown): url is string {
+  if (typeof url !== "string") return false;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
 export default function SignUpPage() {
   const router = useRouter();
   const [name, setName] = useState("");
@@ -42,11 +52,12 @@ export default function SignUpPage() {
   async function handleWorkOSSignUp() {
     try {
       const res = await fetch(
-        `${API_URL}/api/auth/login?origin=${encodeURIComponent(WEBAPP_URL)}`
+        `${API_URL}/api/auth/login?format=json&returnTo=${encodeURIComponent(WEBAPP_URL)}`,
+        { signal: AbortSignal.timeout(8000) }
       );
       if (res.ok) {
-        const data = (await res.json()) as { url?: string };
-        if (data.url) {
+        const data = (await res.json().catch(() => null)) as { url?: string } | null;
+        if (isSafeHttpRedirect(data?.url)) {
           window.location.href = data.url;
           return;
         }

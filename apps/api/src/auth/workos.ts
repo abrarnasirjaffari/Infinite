@@ -22,6 +22,80 @@ const PERMISSIONS_STATE_PATH = path.join(
 
 const SESSION_COOKIE = "infinite_wos_session";
 const PKCE_TTL_MS = 10 * 60 * 1000;
+const VALID_ROLES = new Set<WorkOSRole>(["viewer", "operator", "owner"]);
+
+export class WorkOSAuthError extends Error {
+  status: number;
+  constructor(message: string, status = 400) {
+    super(message);
+    this.name = "WorkOSAuthError";
+    this.status = status;
+  }
+}
+
+export function getAllowedRedirectOrigins(): Set<string> {
+  const origins = new Set<string>([
+    "http://localhost:3000",
+    "http://localhost:3001",
+    "http://127.0.0.1:3000",
+    "http://127.0.0.1:3001",
+  ]);
+  for (const envUrl of [
+    process.env.NEXT_PUBLIC_WEBAPP_URL,
+    process.env.NEXT_PUBLIC_WEBSITE_URL,
+    ...(process.env.CORS_ALLOWED_ORIGINS || "").split(","),
+  ]) {
+    if (!envUrl?.trim()) continue;
+    try {
+      const parsed = new URL(envUrl.trim());
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        origins.add(parsed.origin);
+      }
+    } catch {
+      // ignore malformed env URL
+    }
+  }
+  return origins;
+}
+
+export function sanitizeReturnToUrl(
+  raw: string | undefined,
+  defaultUrl: string
+): string {
+  if (!raw || !raw.trim()) return defaultUrl;
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("//") || trimmed.includes("\\")) {
+    throw new WorkOSAuthError("Blocked untrusted returnTo redirect URL.", 400);
+  }
+  // Allow safe relative paths on the webapp
+  if (trimmed.startsWith("/")) {
+    const base = new URL(defaultUrl);
+    return new URL(trimmed, base.origin).toString();
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new WorkOSAuthError("Invalid returnTo redirect URL.", 400);
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new WorkOSAuthError(
+      "Blocked unsafe returnTo protocol (only http/https allowed).",
+      400
+    );
+  }
+  if (parsed.username || parsed.password) {
+    throw new WorkOSAuthError("Blocked credentialed returnTo redirect URL.", 400);
+  }
+  const allowed = getAllowedRedirectOrigins();
+  if (!allowed.has(parsed.origin)) {
+    throw new WorkOSAuthError(
+      `Blocked open redirect to untrusted origin "${parsed.origin}".`,
+      400
+    );
+  }
+  return parsed.toString();
+}
 
 interface PendingPkceEntry {
   codeVerifier: string;
@@ -211,9 +285,11 @@ function verifySessionToken(
   token: string,
   secret: string
 ): WorkOSUser | null {
+  if (!token || token.length > 4096) return null;
   const parts = token.split(".");
   if (parts.length !== 2) return null;
   const [payload, sig] = parts;
+  if (!payload || !sig) return null;
   const expected = crypto
     .createHmac("sha256", secret)
     .update(payload)
@@ -226,9 +302,38 @@ function verifySessionToken(
   try {
     const parsed = JSON.parse(
       Buffer.from(payload, "base64url").toString("utf8")
-    ) as { user?: WorkOSUser; exp?: number };
-    if (!parsed.user || (parsed.exp && Date.now() > parsed.exp)) return null;
-    return parsed.user;
+    ) as { user?: Partial<WorkOSUser>; exp?: unknown };
+    if (typeof parsed.exp !== "number" || !Number.isFinite(parsed.exp)) {
+      return null;
+    }
+    if (Date.now() > parsed.exp) return null;
+    const u = parsed.user;
+    if (
+      !u ||
+      typeof u.id !== "string" ||
+      !u.id ||
+      typeof u.email !== "string" ||
+      !u.email ||
+      typeof u.firstName !== "string" ||
+      typeof u.lastName !== "string" ||
+      typeof u.role !== "string" ||
+      !VALID_ROLES.has(u.role as WorkOSRole)
+    ) {
+      return null;
+    }
+    return {
+      id: u.id,
+      email: u.email,
+      firstName: u.firstName,
+      lastName: u.lastName,
+      role: u.role as WorkOSRole,
+      organizationId:
+        typeof u.organizationId === "string" ? u.organizationId : undefined,
+      profilePictureUrl:
+        typeof u.profilePictureUrl === "string"
+          ? u.profilePictureUrl
+          : undefined,
+    };
   } catch {
     return null;
   }
@@ -236,13 +341,19 @@ function verifySessionToken(
 
 function parseCookies(req: Request): Record<string, string> {
   const header = req.headers.cookie || "";
+  if (!header || header.length > 16384) return {};
   const out: Record<string, string> = {};
   for (const part of header.split(";")) {
     const idx = part.indexOf("=");
     if (idx === -1) continue;
     const k = part.slice(0, idx).trim();
     const v = part.slice(idx + 1).trim();
-    if (k) out[k] = decodeURIComponent(v);
+    if (!k) continue;
+    try {
+      out[k] = decodeURIComponent(v);
+    } catch {
+      out[k] = v;
+    }
   }
   return out;
 }
@@ -326,12 +437,39 @@ export function getAuthSessionFromRequest(req: Request): WorkOSAuthSession {
   };
 }
 
+export function requireOwnerRole(
+  req: Request,
+  actionDescription: string
+): { ok: true; session: WorkOSAuthSession } | { ok: false; status: number; error: string } {
+  const session = getAuthSessionFromRequest(req);
+  const strictAuthRequired =
+    process.env.REQUIRE_WORKOS_AUTH === "true" ||
+    process.env.NODE_ENV === "production";
+
+  if (session.user && !roleAllows(session.user.role, "owner")) {
+    return {
+      ok: false,
+      status: 403,
+      error: `WorkOS Owner role is required to ${actionDescription} (current role: ${session.user.role}).`,
+    };
+  }
+  if (!session.user && session.workosConfigured && strictAuthRequired) {
+    return {
+      ok: false,
+      status: 401,
+      error: `Sign in with WorkOS Owner account to ${actionDescription}.`,
+    };
+  }
+  return { ok: true, session };
+}
+
 export async function createWorkOSLoginUrl(returnTo?: string): Promise<{
   url: string;
   state: string;
 }> {
   pruneExpiredPkce();
   const cfg = getWorkOSConfig();
+  const safeReturnTo = sanitizeReturnToUrl(returnTo, cfg.webappUrl);
   const workos = getWorkOSClient();
 
   const { url, state, codeVerifier } =
@@ -343,7 +481,7 @@ export async function createWorkOSLoginUrl(returnTo?: string): Promise<{
 
   pendingPkce.set(state, {
     codeVerifier,
-    returnTo: returnTo || cfg.webappUrl,
+    returnTo: safeReturnTo,
     createdAt: Date.now(),
   });
 
@@ -354,22 +492,37 @@ export async function completeWorkOSCallback(
   req: Request,
   res: Response
 ): Promise<{ user: WorkOSUser; returnTo: string }> {
+  pruneExpiredPkce();
   const cfg = getWorkOSConfig();
   const workos = getWorkOSClient();
 
-  const code = String(req.query.code || "").trim();
-  const state = String(req.query.state || "").trim();
+  const code = typeof req.query.code === "string" ? req.query.code.trim() : "";
+  const state =
+    typeof req.query.state === "string" ? req.query.state.trim() : "";
   if (!code) {
-    throw new Error("Missing WorkOS authorization code.");
+    throw new WorkOSAuthError("Missing WorkOS authorization code.", 400);
+  }
+  if (!state) {
+    throw new WorkOSAuthError(
+      "Missing OAuth state parameter (CSRF check failed).",
+      400
+    );
   }
 
-  const pkceEntry = state ? pendingPkce.get(state) : undefined;
-  if (state) pendingPkce.delete(state);
+  const pkceEntry = pendingPkce.get(state);
+  if (!pkceEntry || Date.now() - pkceEntry.createdAt > PKCE_TTL_MS) {
+    pendingPkce.delete(state);
+    throw new WorkOSAuthError(
+      "Invalid or expired OAuth state parameter (CSRF check failed).",
+      400
+    );
+  }
+  pendingPkce.delete(state);
 
   const authRes = await workos.userManagement.authenticateWithCode({
     code,
     clientId: cfg.clientId,
-    ...(pkceEntry?.codeVerifier ? { codeVerifier: pkceEntry.codeVerifier } : {}),
+    codeVerifier: pkceEntry.codeVerifier,
   });
 
   const wosUser = authRes.user;
@@ -394,7 +547,7 @@ export async function completeWorkOSCallback(
 
   return {
     user,
-    returnTo: pkceEntry?.returnTo || cfg.webappUrl,
+    returnTo: sanitizeReturnToUrl(pkceEntry.returnTo, cfg.webappUrl),
   };
 }
 

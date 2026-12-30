@@ -9,21 +9,28 @@ import { WebSocketServer, WebSocket } from "ws";
 import { createNewTask, profile, tasks } from "./store.js";
 import { spriteRuntime } from "./sprites/service.js";
 import {
+  FlyAuthValidationError,
   pollFlyAgentAuth,
   startFlyAgentAuth,
   verifyAndConnectSpritesToken,
 } from "./sprites/flyAuth.js";
-import { installSelectedAgentsOnSprite } from "./sprites/agentInstaller.js";
+import {
+  AgentInstallValidationError,
+  installSelectedAgentsOnSprite,
+} from "./sprites/agentInstaller.js";
 import {
   clearWorkOSSessionCookie,
   completeWorkOSCallback,
   createWorkOSLoginUrl,
+  getAllowedRedirectOrigins,
   getAuthSessionFromRequest,
   getPermissions,
   getPermissionsVersion,
+  requireOwnerRole,
   roleAllows,
   updatePermissionMode,
   verifyWorkOSCredentials,
+  WorkOSAuthError,
 } from "./auth/workos.js";
 import {
   geminiClient,
@@ -96,6 +103,7 @@ import {
 } from "./memory/pineconeMemory.js";
 import { firewallEngine } from "./firewall/firewallEngine.js";
 import {
+  BloodBrowserValidationError,
   browseUrlWithBloodBrowser,
   getBloodBrowserStatus,
   inspectHtmlFileWithBloodBrowser,
@@ -227,9 +235,24 @@ function validateStringTags(raw: unknown): string[] | undefined {
   return cleaned;
 }
 
+const TAURI_ORIGINS = new Set([
+  "tauri://localhost",
+  "http://tauri.localhost",
+  "https://tauri.localhost",
+]);
+
+function isAllowedOrigin(origin: string | undefined): boolean {
+  // Requests with no Origin header (curl, server-to-server, local CLI tools) are allowed
+  if (!origin) return true;
+  const trimmed = origin.trim();
+  if (TAURI_ORIGINS.has(trimmed)) return true;
+  return getAllowedRedirectOrigins().has(trimmed);
+}
+
 const app = express();
 app.disable("x-powered-by");
 app.use((_req, res, next) => {
+  res.setHeader("Vary", "Origin");
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("X-Frame-Options", "DENY");
   res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
@@ -241,7 +264,13 @@ app.use((_req, res, next) => {
 });
 app.use(
   cors({
-    origin: true,
+    origin: (origin, callback) => {
+      if (isAllowedOrigin(origin)) {
+        callback(null, true);
+      } else {
+        callback(null, false);
+      }
+    },
     credentials: true,
   })
 );
@@ -275,11 +304,20 @@ app.use((req, _res, next) => {
 });
 
 const server = http.createServer(app);
-const wss = new WebSocketServer({ noServer: true });
-const liveCallWss = new WebSocketServer({ noServer: true });
+const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
+const liveCallWss = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024 });
 
 server.on("upgrade", (req, socket, head) => {
   try {
+    const origin =
+      typeof req.headers.origin === "string" ? req.headers.origin : undefined;
+    if (origin && !isAllowedOrigin(origin)) {
+      socket.write(
+        "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nBlocked untrusted WebSocket Origin."
+      );
+      socket.destroy();
+      return;
+    }
     const pathname = new URL(req.url || "/", "http://localhost").pathname;
     if (pathname === "/ws") {
       wss.handleUpgrade(req, socket, head, (ws) => {
@@ -1160,7 +1198,8 @@ app.get("/api/auth/login", async (req, res) => {
     }
     res.redirect(url);
   } catch (err) {
-    res.status(400).json({
+    const status = err instanceof WorkOSAuthError ? err.status : 400;
+    res.status(status).json({
       error:
         err instanceof Error
           ? err.message
@@ -1179,6 +1218,11 @@ app.get("/api/auth/callback", async (req, res) => {
     const webappUrl =
       process.env.NEXT_PUBLIC_WEBAPP_URL || "http://localhost:3001";
     const msg = err instanceof Error ? err.message : "WorkOS callback failed";
+    if (req.query.format === "json") {
+      const status = err instanceof WorkOSAuthError ? err.status : 400;
+      res.status(status).json({ error: msg });
+      return;
+    }
     res.redirect(`${webappUrl}/?auth_error=${encodeURIComponent(msg)}`);
   }
 });
@@ -1196,14 +1240,18 @@ app.get("/api/auth/permissions", (_req, res) => {
 });
 
 app.put("/api/auth/permissions/:id", (req, res) => {
-  const session = getAuthSessionFromRequest(req);
-  if (session.user && !roleAllows(session.user.role, "owner")) {
-    res
-      .status(403)
-      .json({ error: "WorkOS Owner role is required to edit tool permissions." });
+  const auth = requireOwnerRole(req, "edit tool permissions");
+  if (!auth.ok) {
+    res.status(auth.status).json({ error: auth.error });
     return;
   }
-  const mode = String(req.body?.mode || "") as PermissionMode;
+  if (typeof req.body?.mode !== "string") {
+    res
+      .status(400)
+      .json({ error: "mode must be a string ('allowed', 'ask_first', or 'off')." });
+    return;
+  }
+  const mode = req.body.mode.trim() as PermissionMode;
   if (!["allowed", "ask_first", "off"].includes(mode)) {
     res
       .status(400)
@@ -1232,11 +1280,9 @@ app.get("/api/agent-identity", (_req, res) => {
 });
 
 app.put("/api/agent-identity/:id", (req, res) => {
-  const session = getAuthSessionFromRequest(req);
-  if (session.user && !roleAllows(session.user.role, "owner")) {
-    res.status(403).json({
-      error: "WorkOS Owner role is required to modify Dedicated Agent Identity.",
-    });
+  const auth = requireOwnerRole(req, "modify Dedicated Agent Identity");
+  if (!auth.ok) {
+    res.status(auth.status).json({ error: auth.error });
     return;
   }
   const updated = agentIdentityRuntime.updateAccount(
@@ -1258,11 +1304,9 @@ app.put("/api/agent-identity/:id", (req, res) => {
 });
 
 app.post("/api/agent-identity/:id/revoke", async (req, res) => {
-  const session = getAuthSessionFromRequest(req);
-  if (session.user && !roleAllows(session.user.role, "owner")) {
-    res.status(403).json({
-      error: "WorkOS Owner role is required to revoke an agent identity.",
-    });
+  const auth = requireOwnerRole(req, "revoke an agent identity");
+  if (!auth.ok) {
+    res.status(auth.status).json({ error: auth.error });
     return;
   }
   const revoked = await agentIdentityRuntime.revokeAccount(
@@ -1987,7 +2031,17 @@ app.get("/api/speed/metrics", (_req, res) => {
 
 app.get("/api/projects/local-browse", (req, res) => {
   const dir = typeof req.query.dir === "string" ? req.query.dir : undefined;
-  res.json(browseLocalProjects(dir));
+  try {
+    res.json(browseLocalProjects(dir));
+  } catch (err) {
+    if (err instanceof ProjectValidationError) {
+      res.status(err.statusCode).json({ error: err.message });
+      return;
+    }
+    res.status(400).json({
+      error: err instanceof Error ? err.message : "Invalid local-browse directory.",
+    });
+  }
 });
 
 // === Primary Agent Browser (Blood Browser inside Fly.io Sprite) ===
@@ -2023,27 +2077,37 @@ app.post("/api/browser/inspect", async (req, res) => {
       ? req.body.htmlRelPath.trim()
       : undefined;
 
-  if (taskId && htmlRelPath) {
-    const result = await inspectHtmlFileWithBloodBrowser({
+  try {
+    if (taskId && htmlRelPath) {
+      const result = await inspectHtmlFileWithBloodBrowser({
+        taskId,
+        htmlRelPath,
+        attemptNumber: Number(req.body?.attemptNumber ?? 1),
+      });
+      res.status(result.ok ? 200 : 500).json(result);
+      return;
+    }
+
+    if (!url) {
+      res.status(400).json({ error: "Provide either url or (taskId + htmlRelPath)." });
+      return;
+    }
+
+    const result = await browseUrlWithBloodBrowser({
+      url,
       taskId,
-      htmlRelPath,
-      attemptNumber: Number(req.body?.attemptNumber ?? 1),
+      captureScreenshot: Boolean(req.body?.captureScreenshot),
     });
     res.status(result.ok ? 200 : 500).json(result);
-    return;
+  } catch (err) {
+    if (err instanceof BloodBrowserValidationError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({
+      error: err instanceof Error ? err.message : "Blood Browser inspection failed.",
+    });
   }
-
-  if (!url) {
-    res.status(400).json({ error: "Provide either url or (taskId + htmlRelPath)." });
-    return;
-  }
-
-  const result = await browseUrlWithBloodBrowser({
-    url,
-    taskId,
-    captureScreenshot: Boolean(req.body?.captureScreenshot),
-  });
-  res.status(result.ok ? 200 : 500).json(result);
 });
 
 app.get("/api/browser/screenshot/:taskId/:filename", async (req, res) => {
@@ -3507,14 +3571,17 @@ setInterval(() => {
 // === Fly.io Official Agentic Auth (fly.io/auth.md) & BYO Free Cloud PC ===
 app.post("/api/fly/agent-auth/start", async (req, res) => {
   try {
-    const email = String(req.body?.email || "").trim();
-    if (!email || !email.includes("@")) {
-      res.status(400).json({ error: "A valid email address is required." });
+    if (typeof req.body?.email !== "string") {
+      res.status(400).json({ error: "A valid email string is required." });
       return;
     }
-    const result = await startFlyAgentAuth(email);
+    const result = await startFlyAgentAuth(req.body.email);
     res.json(result);
   } catch (err) {
+    if (err instanceof FlyAuthValidationError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
     res.status(500).json({
       error:
         err instanceof Error
@@ -3526,17 +3593,27 @@ app.post("/api/fly/agent-auth/start", async (req, res) => {
 
 app.post("/api/fly/agent-auth/poll", async (req, res) => {
   try {
-    const claimToken = String(req.body?.claimToken || "").trim();
-    if (!claimToken) {
-      res.status(400).json({ error: "claimToken is required." });
+    if (typeof req.body?.claimToken !== "string") {
+      res.status(400).json({ error: "claimToken must be a string." });
+      return;
+    }
+    if (
+      req.body?.tokenEndpoint !== undefined &&
+      typeof req.body.tokenEndpoint !== "string"
+    ) {
+      res.status(400).json({ error: "tokenEndpoint must be a string." });
       return;
     }
     const result = await pollFlyAgentAuth({
-      claimToken,
+      claimToken: req.body.claimToken,
       tokenEndpoint: req.body?.tokenEndpoint,
     });
     res.json(result);
   } catch (err) {
+    if (err instanceof FlyAuthValidationError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
     res.status(500).json({
       error:
         err instanceof Error
@@ -3548,8 +3625,11 @@ app.post("/api/fly/agent-auth/poll", async (req, res) => {
 
 app.post("/api/fly/connect-token", async (req, res) => {
   try {
-    const token = String(req.body?.token || "").trim();
-    const result = await verifyAndConnectSpritesToken(token);
+    if (typeof req.body?.token !== "string") {
+      res.status(400).json({ status: "error", error: "token must be a string." });
+      return;
+    }
+    const result = await verifyAndConnectSpritesToken(req.body.token);
     res.status(result.status === "connected" ? 200 : 400).json(result);
   } catch (err) {
     res.status(500).json({
@@ -3563,15 +3643,30 @@ app.post("/api/fly/connect-token", async (req, res) => {
 
 app.post("/api/fly/agents/install", async (req, res) => {
   try {
+    if (req.body?.agents !== undefined && !Array.isArray(req.body.agents)) {
+      res.status(400).json({ error: "agents must be an array of supported agent IDs." });
+      return;
+    }
+    if (
+      req.body?.spriteName !== undefined &&
+      typeof req.body.spriteName !== "string"
+    ) {
+      res.status(400).json({ error: "spriteName must be a string." });
+      return;
+    }
     const agents = Array.isArray(req.body?.agents)
-      ? req.body.agents.map((a: unknown) => String(a))
+      ? req.body.agents
       : ["infinite", "claude", "opencode", "openclaw", "hermes", "codex", "vscode"];
     const result = await installSelectedAgentsOnSprite({
       agents,
-      spriteName: req.body?.spriteName ? String(req.body.spriteName) : undefined,
+      spriteName: req.body?.spriteName,
     });
     res.json(result);
   } catch (err) {
+    if (err instanceof AgentInstallValidationError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
     res.status(500).json({
       error:
         err instanceof Error

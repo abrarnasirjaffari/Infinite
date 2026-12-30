@@ -22,6 +22,7 @@ import {
   listActiveStepLocks,
   releaseStepLock,
 } from "./stepLock.js";
+import { withTaskGitLock } from "./parallelScheduler.js";
 import {
   bootstrapSpriteTaskWorkspace,
   getGitBotIdentity,
@@ -338,6 +339,8 @@ export interface RunWorkerStepInput {
     executionMode: WorkerExecutionMode | "routing";
     fallbackFromNative?: boolean;
   }) => void;
+  /** Optional callback whenever this worker acquires or releases its One-Owner Step Lock */
+  onLockChanged?: () => void;
 }
 
 function buildNativeCliCommand(
@@ -401,14 +404,17 @@ export async function executeWorkerStepOnSprite(
     ownerRole: input.executiveRole,
     engine,
   });
+  input.onLockChanged?.();
 
   try {
-    // 2. Bootstrap persistent task workspace inside Fly.io Sprite
-    const ws = await bootstrapSpriteTaskWorkspace({
-      taskId: input.taskId,
-      title: input.taskTitle,
-      projectContext: input.projectContext,
-    });
+    // 2. Bootstrap persistent task workspace inside Fly.io Sprite (serialized per taskId to prevent parallel git init races)
+    const ws = await withTaskGitLock(input.taskId, () =>
+      bootstrapSpriteTaskWorkspace({
+        taskId: input.taskId,
+        title: input.taskTitle,
+        projectContext: input.projectContext,
+      })
+    );
 
     // 3. Match & sync Teach Mode SKILL.md playbook
     const matchedPlaybook = matchPlaybookForGoal(
@@ -528,19 +534,28 @@ export async function executeWorkerStepOnSprite(
           executionMode: "live_cli",
           fallbackFromNative: false,
         });
-        const promptFile = `${ws.workspaceDir}/.infinite-prompt-${input.stepId}.txt`;
+        const safeStepSlug = input.stepId.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 40);
+        const promptFile = `${ws.workspaceDir}/.infinite-prompt-${safeStepSlug}.txt`;
         const promptB64 = Buffer.from(workerPrompt, "utf8").toString("base64");
         const cliCmd = buildNativeCliCommand(engine, promptFile);
-        const runCmd = [
+        const genCmd = [
           `cd '${ws.workspaceDir}'`,
           `mkdir -p artifacts`,
           `printf '%s' '${promptB64}' | base64 -d > '${promptFile}'`,
-          `(${cliCmd}) > '${artifactRelPath}' 2>&1; rc=$?; rm -f '${promptFile}'; if [ "$rc" -eq 0 ] && [ -s '${artifactRelPath}' ]; then git add -A && git commit -m "infinite(${input.executiveRole}/${engine}): ${input.stepTitle.replace(/["'$`\\]/g, "")}" --allow-empty -q && head -c 320 '${artifactRelPath}'; else rm -f '${artifactRelPath}'; exit 1; fi`,
+          `(${cliCmd}) > '${artifactRelPath}' 2>&1; rc=$?; rm -f '${promptFile}'; if [ "$rc" -eq 0 ] && [ -s '${artifactRelPath}' ]; then head -c 320 '${artifactRelPath}'; else rm -f '${artifactRelPath}'; exit 1; fi`,
         ].join(" && ");
 
         try {
-          const execRes = await spriteRuntime.execCommand(runCmd);
+          const execRes = await spriteRuntime.execCommand(genCmd);
           if (execRes.exitCode === 0 && execRes.stdout.trim()) {
+            const safeCommitMsg = `infinite(${input.executiveRole}/${engine}): ${input.stepTitle}`
+              .replace(/["'$`\\]/g, "")
+              .slice(0, 120);
+            await withTaskGitLock(input.taskId, async () => {
+              await spriteRuntime.execCommand(
+                `cd '${ws.workspaceDir}' && git add -- '${artifactRelPath}' && git commit -m "${safeCommitMsg}" --allow-empty -q`
+              );
+            });
             executionMode = "live_cli";
             stdoutPreview = execRes.stdout.trim().slice(0, 320);
             exitCode = 0;
@@ -580,22 +595,28 @@ export async function executeWorkerStepOnSprite(
           const safeCommitMsg = `infinite(${input.executiveRole}/${engine}): ${input.stepTitle}`
             .replace(/["'$`\\]/g, "")
             .slice(0, 120);
+          const respFile = `/tmp/inf_worker_resp_${input.stepId.replace(/[^a-zA-Z0-9._-]/g, "_")}_${Date.now()}.json`;
 
-          // Execute inside infinite-sprite-01: calls zero-key Sprites Connector -> writes real file -> commits as infinite[bot]
-          const spriteScript = [
+          // Phase A (parallel-safe): call zero-key Sprites Connector -> write artifact file
+          const generateScript = [
             `cd '${ws.workspaceDir}'`,
             `mkdir -p artifacts`,
-            `rm -f .infinite-prompt-*.txt`,
-            `printf '%s' '${payloadB64}' | base64 -d | curl -sS --max-time 40 -X POST -H 'Content-Type: application/json' --data-binary @- '${gatewayEndpoint}' > /tmp/inf_worker_resp.json`,
-            `node -e "const fs=require('fs'); const r=JSON.parse(fs.readFileSync('/tmp/inf_worker_resp.json','utf8')); const parts=(r.candidates&&r.candidates[0]&&r.candidates[0].content&&r.candidates[0].content.parts)||[]; let txt=parts.filter(p=>!p.thought).map(p=>p.text||'').join('').trim(); const fenced=txt.match(/\\\`\\\`\\\`(?:html)?\\s*([\\s\\S]*?)\\\`\\\`\\\`/i); if (fenced && '${artifactRelPath}'.endsWith('.html')) txt=fenced[1].trim(); if (!txt) txt='Completed milestone: ${input.stepTitle.replace(/["'\\]/g, "")}'; const out='${artifactRelPath}'.endsWith('.html') ? txt + '\\n' : '# ${input.stepTitle.replace(/["'\\]/g, "")}\\n\\n' + txt + '\\n'; fs.writeFileSync('${artifactRelPath}', out); console.log(out.slice(0, 280));"`,
-            `git add -A && git commit -m "${safeCommitMsg}" --allow-empty -q`,
-            `printf '\\n__INFINITE_FILES__\\n' && git diff-tree --no-commit-id --name-only -r HEAD | tr '\\n' ','`,
+            `printf '%s' '${payloadB64}' | base64 -d | curl -sS --max-time 40 -X POST -H 'Content-Type: application/json' --data-binary @- '${gatewayEndpoint}' > '${respFile}'`,
+            `node -e "const fs=require('fs'); const r=JSON.parse(fs.readFileSync('${respFile}','utf8')); try{fs.unlinkSync('${respFile}');}catch{} const parts=(r.candidates&&r.candidates[0]&&r.candidates[0].content&&r.candidates[0].content.parts)||[]; let txt=parts.filter(p=>!p.thought).map(p=>p.text||'').join('').trim(); const fenced=txt.match(/\\\`\\\`\\\`(?:html)?\\s*([\\s\\S]*?)\\\`\\\`\\\`/i); if (fenced && '${artifactRelPath}'.endsWith('.html')) txt=fenced[1].trim(); if (!txt) txt='Completed milestone: ${input.stepTitle.replace(/["'\\]/g, "")}'; const out='${artifactRelPath}'.endsWith('.html') ? txt + '\\n' : '# ${input.stepTitle.replace(/["'\\]/g, "")}\\n\\n' + txt + '\\n'; fs.writeFileSync('${artifactRelPath}', out); console.log(out.slice(0, 280));"`,
           ].join(" && ");
 
-          const execRes = await spriteRuntime.execCommand(spriteScript);
+          const genRes = await spriteRuntime.execCommand(generateScript);
+
+          // Phase B (serialized per taskId): stage only this worker's artifact & commit as infinite[bot] without .git/index.lock races
+          const commitRes = await withTaskGitLock(input.taskId, async () =>
+            spriteRuntime.execCommand(
+              `cd '${ws.workspaceDir}' && git add -- '${artifactRelPath}' && git commit -m "${safeCommitMsg}" --allow-empty -q && printf '__INFINITE_FILES__\\n' && git diff-tree --no-commit-id --name-only -r HEAD | tr '\\n' ','`
+            )
+          );
+
           executionMode = "sprite_gemini_connector";
-          exitCode = execRes.exitCode;
-          const [previewPart = "", filesPart = ""] = execRes.stdout.split(
+          exitCode = genRes.exitCode !== 0 ? genRes.exitCode : commitRes.exitCode;
+          const [, filesPart = ""] = commitRes.stdout.split(
             "__INFINITE_FILES__"
           );
           const parsedTouched = filesPart
@@ -605,7 +626,7 @@ export async function executeWorkerStepOnSprite(
             .filter(Boolean);
           if (parsedTouched.length > 0) filesTouched = parsedTouched;
           stdoutPreview =
-            previewPart.trim().slice(0, 320) ||
+            genRes.stdout.trim().slice(0, 320) ||
             `Executed ${spec.label} inside ${spriteRuntime.spriteName} via zero-key ${connector.name}`;
         } else {
           // Pure Sprite shell workspace commit fallback
@@ -622,8 +643,10 @@ export async function executeWorkerStepOnSprite(
           const safeCommitMsg = `infinite(${input.executiveRole}/${engine}): ${input.stepTitle}`
             .replace(/["'$`\\]/g, "")
             .slice(0, 120);
-          const shellRes = await spriteRuntime.execCommand(
-            `cd '${ws.workspaceDir}' && mkdir -p artifacts && printf '%s' '${noteB64}' | base64 -d > '${artifactRelPath}' && git add -A && git commit -m "${safeCommitMsg}" --allow-empty -q && echo COMMITTED`
+          const shellRes = await withTaskGitLock(input.taskId, async () =>
+            spriteRuntime.execCommand(
+              `cd '${ws.workspaceDir}' && mkdir -p artifacts && printf '%s' '${noteB64}' | base64 -d > '${artifactRelPath}' && git add -- '${artifactRelPath}' && git commit -m "${safeCommitMsg}" --allow-empty -q && echo COMMITTED`
+            )
           );
           executionMode = "sprite_shell";
           exitCode = shellRes.exitCode;
@@ -633,7 +656,7 @@ export async function executeWorkerStepOnSprite(
     }
 
     const record: WorkerRunRecord = {
-      id: `run_${Date.now().toString().slice(-6)}`,
+      id: `run_${Date.now().toString().slice(-6)}_${Math.random().toString(36).slice(2, 5)}`,
       taskId: input.taskId,
       stepId: input.stepId,
       stepTitle: input.stepTitle,
@@ -657,5 +680,6 @@ export async function executeWorkerStepOnSprite(
     return record;
   } finally {
     await releaseStepLock(input.taskId, input.stepId, input.workerId);
+    input.onLockChanged?.();
   }
 }

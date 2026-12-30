@@ -80,8 +80,10 @@ export function createNewTask(
   const shortTitle =
     cleanInstruction.slice(0, 44) +
     (cleanInstruction.length > 44 ? "..." : "");
-  const modeLabel =
-    initialProjectContext?.mode === "existing_github"
+  const isStandaloneChat = initialProjectContext?.mode === "chat";
+  const modeLabel = isStandaloneChat
+    ? "direct chat (no workspace)"
+    : initialProjectContext?.mode === "existing_github"
       ? `existing GitHub repo (${initialProjectContext.repoUrl || "connecting"})`
       : initialProjectContext?.mode === "existing_local"
         ? "existing local folder"
@@ -96,13 +98,14 @@ export function createNewTask(
     id,
     title: shortTitle,
     instruction: cleanInstruction,
-    status: "planning",
-    statusHeadline:
-      "Gemini PM Brain running fast triage & streaming plan...",
+    status: isStandaloneChat ? "working" : "planning",
+    statusHeadline: isStandaloneChat
+      ? "Direct Chat · replying..."
+      : "Gemini PM Brain running fast triage & streaming plan...",
     budgetCapUsd: safeBudgetCap,
-    spentUsd: 0.01,
+    spentUsd: isStandaloneChat ? 0 : 0.01,
     spriteName,
-    activeCheckpointId: "ckpt_001",
+    activeCheckpointId: isStandaloneChat ? "" : "ckpt_001",
     previewUrl: "",
     projectContext: initialProjectContext ?? {
       mode: "new",
@@ -110,76 +113,100 @@ export function createNewTask(
     },
     agentPreferences,
     timeWindow,
-    timeBudget: resolveTimeBudgetForTask({ windowMode: timeWindow }),
+    timeBudget: resolveTimeBudgetForTask({
+      windowMode: timeWindow,
+      horizonCategory: isStandaloneChat ? "quick" : undefined,
+      estimatedTotalMinutes: isStandaloneChat ? 1 : undefined,
+    }),
     plan: null,
-    workers: [
-      {
-        id: "w_ceo_1",
-        role: "CEO · PM Brain",
-        executiveRole: "CEO",
-        responsibility: "Running Gemini PM Brain planner & streaming Step 1",
-        engine: "Gemini",
-        status: "working",
-        currentAction: "Streaming checklist & allocating CEO/CTO/CFO/CMO roles",
-        costUsd: 0.01,
-      },
-      {
-        id: "w_cfo_2",
-        role: "CFO · Fast Guard",
-        executiveRole: "CFO",
-        responsibility: "Fast decision checks, 80% budget warning & Firewall",
-        engine: "Gemini",
-        status: "working",
-        currentAction: "Running intake risk & budget triage",
-        costUsd: 0,
-      },
-    ],
-    checklist: [
-      {
-        id: "c_init",
-        title: "Running Gemini triage & PM Brain planner",
-        detail: `Inspecting ${modeLabel} and streaming checklist steps...`,
-        status: "in_progress",
-        worker: "Gemini",
-        executiveRole: "CEO",
-        estimatedCostUsd: 0.02,
-        updatedAt: now(),
-      },
-    ],
+    workers: isStandaloneChat
+      ? []
+      : [
+          {
+            id: "w_ceo_1",
+            role: "CEO · PM Brain",
+            executiveRole: "CEO",
+            responsibility:
+              "Running Gemini PM Brain planner & streaming Step 1",
+            engine: "Gemini",
+            status: "working",
+            currentAction:
+              "Streaming checklist & allocating CEO/CTO/CFO/CMO roles",
+            costUsd: 0.01,
+          },
+          {
+            id: "w_cfo_2",
+            role: "CFO · Fast Guard",
+            executiveRole: "CFO",
+            responsibility:
+              "Fast decision checks, 80% budget warning & Firewall",
+            engine: "Gemini",
+            status: "working",
+            currentAction: "Running intake risk & budget triage",
+            costUsd: 0,
+          },
+        ],
+    checklist: isStandaloneChat
+      ? []
+      : [
+          {
+            id: "c_init",
+            title: "Running Gemini triage & PM Brain planner",
+            detail: `Inspecting ${modeLabel} and streaming checklist steps...`,
+            status: "in_progress",
+            worker: "Gemini",
+            executiveRole: "CEO",
+            estimatedCostUsd: 0.02,
+            updatedAt: now(),
+          },
+        ],
     pendingApproval: null,
     approvalHistory: [],
-    checkpoints: [
-      {
-        id: "ckpt_001",
-        label: "Snapshot #1",
-        note: "Fresh Sprite workspace initialized",
-        createdAt: now(),
-        canRestore: true,
-      },
-    ],
+    checkpoints: isStandaloneChat
+      ? []
+      : [
+          {
+            id: "ckpt_001",
+            label: "Snapshot #1",
+            note: "Fresh Sprite workspace initialized",
+            createdAt: now(),
+            canRestore: true,
+          },
+        ],
     logs: [
       {
         id: `l_${Date.now()}`,
         timestamp: now(),
-        actor: "PM Brain",
+        actor: isStandaloneChat ? "Direct Chat" : "PM Brain",
         level: "info",
-        message: `Started "${shortTitle}" (${modeLabel}) · hard budget cap $${safeBudgetCap.toFixed(2)}`,
+        message: isStandaloneChat
+          ? `Started standalone chat "${shortTitle}" (no project workspace)`
+          : `Started "${shortTitle}" (${modeLabel}) · hard budget cap $${safeBudgetCap.toFixed(2)}`,
       },
     ],
-    chatMessages: [
-      {
-        id: `msg_u_${Date.now()}`,
-        role: "user",
-        text: cleanInstruction,
-        createdAt: now(),
-      },
-      {
-        id: `msg_a_${Date.now() + 1}`,
-        role: "assistant",
-        text: `On it. Planning under **$${safeBudgetCap.toFixed(0)}** on **${spriteName}**.`,
-        createdAt: now(),
-      },
-    ],
+    chatMessages: isStandaloneChat
+      ? [
+          {
+            id: `msg_u_${Date.now()}`,
+            role: "user",
+            text: cleanInstruction,
+            createdAt: now(),
+          },
+        ]
+      : [
+          {
+            id: `msg_u_${Date.now()}`,
+            role: "user",
+            text: cleanInstruction,
+            createdAt: now(),
+          },
+          {
+            id: `msg_a_${Date.now() + 1}`,
+            role: "assistant",
+            text: `On it. Planning under **$${safeBudgetCap.toFixed(0)}** on **${spriteName}**.`,
+            createdAt: now(),
+          },
+        ],
     proofReceipt: null,
     createdAt: "Just now",
   };

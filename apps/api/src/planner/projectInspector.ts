@@ -504,6 +504,18 @@ export async function resolveProjectContext(
   instruction: string,
   input?: ProjectContextInput
 ): Promise<ProjectContext> {
+  // 0. Standalone Direct Chat mode — no project workspace attached
+  if (input?.mode === "chat") {
+    return {
+      mode: "chat",
+      detectedStack: ["Direct Chat"],
+      detectedSummary:
+        "Standalone conversation mode with Infinite (no project workspace attached).",
+      conventions: [],
+      autoSnapshotRequired: false,
+    };
+  }
+
   // 1. Explicit mode from UI/API (strictly validated — throws ProjectValidationError)
   if (input?.mode === "existing_github" || input?.repoUrl?.trim()) {
     return inspectGitHubRepo(input.repoUrl || "", input.branch);

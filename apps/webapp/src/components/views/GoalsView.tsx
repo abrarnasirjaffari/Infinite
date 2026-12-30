@@ -263,11 +263,13 @@ export function GoalsView({
                       {task.title}
                     </h2>
                     <span className="rounded-full bg-[var(--bg-subtle)] px-[9px] py-[2px] text-[11px] font-medium text-[var(--ink-secondary)]">
-                      {task.projectContext?.mode === "existing_github"
-                        ? `GitHub · ${task.projectContext.repoUrl?.replace(/^https?:\/\/github\.com\//i, "") || "Existing Repo"}`
-                        : task.projectContext?.mode === "existing_local"
-                          ? `Local · ${task.projectContext.localPath || "Folder"}`
-                          : "New Project"}
+                      {task.projectContext?.mode === "chat"
+                        ? "Direct Chat"
+                        : task.projectContext?.mode === "existing_github"
+                          ? `GitHub · ${task.projectContext.repoUrl?.replace(/^https?:\/\/github\.com\//i, "") || "Existing Repo"}`
+                          : task.projectContext?.mode === "existing_local"
+                            ? `Local · ${task.projectContext.localPath || "Folder"}`
+                            : "New Project"}
                     </span>
                   </div>
                   <p className="flex flex-wrap items-center gap-[6px] text-[13px] text-[var(--ink-secondary)]">

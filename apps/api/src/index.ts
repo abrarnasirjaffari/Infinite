@@ -77,6 +77,10 @@ import {
   StepLockConflictError,
 } from "./workers/stepLock.js";
 import {
+  buildExecutionWaves,
+  isQualityMilestone,
+} from "./workers/parallelScheduler.js";
+import {
   deleteBugFixLesson,
   listLessons,
   recallBugFixLessons,
@@ -543,359 +547,438 @@ async function runTaskMilestonesFromIndex(
   const stopBeforeIdx =
     approvalIdx !== -1 ? approvalIdx : Math.max(1, task.checklist.length - 2);
 
-  for (let i = Math.max(0, startStepIndex); i < stopBeforeIdx; i++) {
+  // Group independent tickets into parallel execution waves (up to 3 concurrent platforms)
+  // while respecting dependencies, Quality Gate barriers, and One-Owner Step Locks.
+  const waves = buildExecutionWaves(task.checklist, startStepIndex, stopBeforeIdx, {
+    taskTitle: task.title,
+    instruction: task.instruction,
+  });
+
+  for (let wIdx = 0; wIdx < waves.length; wIdx++) {
     if (!(await waitWhilePaused(task))) return;
 
-    const step = task.checklist[i];
-    if (step.status === "done") continue;
+    const wave = waves[wIdx].filter(
+      (idx) => task.checklist[idx] && task.checklist[idx].status !== "done"
+    );
+    if (wave.length === 0) continue;
 
-    const nextStep = task.checklist[i + 1];
-    const stepCost = Math.max(0.05, step.estimatedCostUsd ?? 0.25);
+    // 1. Atomic Pause-Proof budget checks for all tickets in this wave before launching workers
+    const authorizedWave: Array<{ idx: number; stepCost: number }> = [];
+    for (const idx of wave) {
+      const step = task.checklist[idx];
+      const stepCost = Math.max(0.05, step.estimatedCostUsd ?? 0.25);
 
-    // Pause-proof budget check + ledger recording before spending
-    const budgetCheck = await recordPauseProofSpend(task, {
-      stepId: step.id,
-      actor: `${step.executiveRole || "CTO"} · ${step.worker}`,
-      amountUsd: stepCost,
-      mirrorToSprite: false,
-    });
-    if (isTaskStopped(task)) return;
-
-    if (!budgetCheck.allowed) {
-      task.statusHeadline = `CFO Hard Budget Cap reached ($${task.spentUsd.toFixed(2)} / $${task.budgetCapUsd.toFixed(2)}) — verified 0 active workers`;
-      task.logs.push({
-        id: `l_${Date.now()}_cap`,
-        timestamp: tsNow(),
-        actor: "CFO · Pause-Proof Cap",
-        level: "warn",
-        message: `Verified 100% hard stop before "${step.title}" ($${task.spentUsd.toFixed(2)} / $${task.budgetCapUsd.toFixed(2)}, 0 active workers)`,
+      const budgetCheck = await recordPauseProofSpend(task, {
+        stepId: step.id,
+        actor: `${step.executiveRole || "CTO"} · ${step.worker}`,
+        amountUsd: stepCost,
+        mirrorToSprite: false,
       });
-      broadcast("task:update", task);
-      return;
-    }
+      if (isTaskStopped(task)) return;
 
-    if (budgetCheck.warning80JustTriggered) {
-      task.logs.push({
-        id: `l_${Date.now()}_warn80`,
-        timestamp: tsNow(),
-        actor: "CFO · Budget Guard",
-        level: "warn",
-        message: `80% budget warning: $${task.spentUsd.toFixed(2)} of $${task.budgetCapUsd.toFixed(2)} used (pause-proof ledger)`,
-      });
-    }
-
-    // Execute EVERY build milestone LIVE inside Fly.io Sprite with One-Owner Step Lock & infinite[bot] commit
-    const preferredEngine =
-      step.engine ||
-      (task.agentPreferences?.mode === "custom" &&
-      task.agentPreferences.selectedEngines.length === 1
-        ? task.agentPreferences.selectedEngines[0]
-        : undefined);
-    const activeEngineId =
-      preferredEngine || normalizeWorkerEngine(step.worker);
-    const activeEngineLabel = engineToDisplayName(activeEngineId);
-    step.status = "in_progress";
-    step.updatedAt = tsNow();
-    task.activeEngine = {
-      engine: activeEngineId,
-      label: activeEngineLabel,
-      executionMode: "routing",
-      selectionReason: step.selectionReason,
-      stepId: step.id,
-      stepTitle: step.title,
-      updatedAt: tsNow(),
-    };
-
-    const ownerWorker =
-      task.workers.find((w) => w.executiveRole === step.executiveRole) ||
-      task.workers[0];
-    if (ownerWorker) {
-      ownerWorker.status = "working";
-      ownerWorker.currentAction = step.title;
-    }
-
-    const isQualityStep =
-      i === stopBeforeIdx - 1 ||
-      /(quality|test|verify|playwright|check)/i.test(step.title);
-    const isPureQualityVerificationStep =
-      isQualityStep &&
-      (task.workerRuns?.length || 0) > 0 &&
-      /(quality\s*gate|proof\s*check|blood\s*browser|verify|qa\s*check|run\s*tests|audit)/i.test(
-        step.title
-      ) &&
-      !/(build|implement|create|design|scaffold|write|add|develop|refactor)/i.test(
-        step.title
-      );
-
-    if (!isPureQualityVerificationStep) {
-      const completedPriorSteps = task.checklist
-        .slice(0, i)
-        .filter((s) => s.status === "done")
-        .map((s) => {
-          const matchingRun = (task.workerRuns || []).find(
-            (r) => r.stepId === s.id
-          );
-          const filesNote = matchingRun?.filesTouched?.length
-            ? ` [files: ${matchingRun.filesTouched.join(", ")}]`
-            : "";
-          return `- ${s.title}${filesNote}`;
-        })
-        .join("\n");
-
-      task.status = "working";
-      task.statusHeadline = `[${step.executiveRole || "CTO"}] Using ${activeEngineLabel} — "${step.title}"...`;
-      broadcast("task:update", task);
-
-      try {
-        const runRecord = await executeWorkerStepOnSprite({
-          taskId: task.id,
-          taskTitle: task.title,
-          instruction: task.instruction,
-          stepId: step.id,
-          stepTitle: step.title,
-          stepDetail: step.detail,
-          executiveRole: (step.executiveRole || "CTO") as ExecutiveRole,
-          workerLabel: step.worker || ownerWorker?.engine || "OpenCode",
-          workerId: ownerWorker?.id || "w_cto_1",
-          projectContext: task.projectContext,
-          preferredEngine,
-          priorStepsSummary: completedPriorSteps || undefined,
-          onEngineMode: (modeInfo) => {
-            if (isTaskStopped(task)) return;
-            step.executionMode =
-              modeInfo.executionMode === "routing"
-                ? undefined
-                : modeInfo.executionMode;
-            step.fallbackFromNative = modeInfo.fallbackFromNative || undefined;
-            task.activeEngine = {
-              engine: modeInfo.engine,
-              label: modeInfo.label,
-              executionMode: modeInfo.executionMode,
-              selectionReason: step.selectionReason,
-              fallbackFromNative: modeInfo.fallbackFromNative || undefined,
-              stepId: step.id,
-              stepTitle: step.title,
-              updatedAt: tsNow(),
-            };
-            const modeTag =
-              modeInfo.executionMode === "live_cli"
-                ? "Native CLI"
-                : modeInfo.executionMode === "sprite_gemini_connector"
-                  ? modeInfo.fallbackFromNative
-                    ? "Zero-Key Sprite Connector fallback"
-                    : "Zero-Key Sprite Connector"
-                  : modeInfo.executionMode;
-            task.statusHeadline = `Using ${modeInfo.label} (${modeTag}) — "${step.title}"`;
-            broadcast("task:update", task);
-          },
-        });
-        if (isTaskStopped(task)) return;
-        step.executionMode = runRecord.executionMode;
-        step.fallbackFromNative = runRecord.fallbackFromNative || undefined;
-        if (ownerWorker) {
-          ownerWorker.executionMode = runRecord.executionMode;
-        }
-        task.activeEngine = {
-          engine: runRecord.engine,
-          label: engineToDisplayName(runRecord.engine),
-          executionMode: runRecord.executionMode,
-          selectionReason: step.selectionReason,
-          fallbackFromNative: runRecord.fallbackFromNative || undefined,
-          stepId: step.id,
-          stepTitle: step.title,
-          updatedAt: tsNow(),
-        };
-        task.workerRuns = [runRecord, ...(task.workerRuns || [])];
-        task.activeLocks = listActiveStepLocks(task.id);
-        recordSpeedClock({
-          stage: "worker_run",
-          label: `${runRecord.executiveRole} (${runRecord.engine})`,
-          latencyMs: runRecord.durationMs,
-          aiCostUsd: stepCost,
-        });
-        const modeLabel =
-          runRecord.executionMode === "live_cli"
-            ? "Native CLI"
-            : runRecord.executionMode === "sprite_gemini_connector"
-              ? runRecord.fallbackFromNative
-                ? "Zero-Key Connector fallback"
-                : "Zero-Key Connector"
-              : runRecord.executionMode;
+      if (!budgetCheck.allowed) {
+        task.statusHeadline = `CFO Hard Budget Cap reached ($${task.spentUsd.toFixed(2)} / $${task.budgetCapUsd.toFixed(2)}) — verified 0 active workers`;
         task.logs.push({
-          id: `l_${Date.now()}_wrun_${i}`,
+          id: `l_${Date.now()}_cap`,
           timestamp: tsNow(),
-          actor: `${runRecord.executiveRole} · ${engineToDisplayName(runRecord.engine)}`,
-          level: "success",
-          message: `Sprite worker (${modeLabel}, ${runRecord.durationMs}ms) committed ${runRecord.filesTouched.join(", ")} as ${runRecord.gitAuthor}${runRecord.playbookUsed ? ` [SKILL: ${runRecord.playbookUsed}]` : ""}`,
-        });
-        broadcast("worker:run", runRecord);
-      } catch (err) {
-        task.logs.push({
-          id: `l_${Date.now()}_werr_${i}`,
-          timestamp: tsNow(),
-          actor: "Sprite Worker",
+          actor: "CFO · Pause-Proof Cap",
           level: "warn",
-          message:
-            err instanceof Error
-              ? `Worker step warning (${step.title}): ${err.message}`
-              : `Worker step warning (${step.title})`,
+          message: `Verified 100% hard stop before "${step.title}" ($${task.spentUsd.toFixed(2)} / $${task.budgetCapUsd.toFixed(2)}, 0 active workers)`,
         });
         broadcast("task:update", task);
+        return;
       }
-      if (!(await waitWhilePaused(task))) return;
+
+      if (budgetCheck.warning80JustTriggered) {
+        task.logs.push({
+          id: `l_${Date.now()}_warn80`,
+          timestamp: tsNow(),
+          actor: "CFO · Budget Guard",
+          level: "warn",
+          message: `80% budget warning: $${task.spentUsd.toFixed(2)} of $${task.budgetCapUsd.toFixed(2)} used (pause-proof ledger)`,
+        });
+      }
+
+      authorizedWave.push({ idx, stepCost });
     }
 
-    // Highlight Quality Gate pass on the step right before approval — runs REAL NOCA 3-role loop!
+    const isParallelWave = authorizedWave.length > 1;
+    const completedPriorSteps = task.checklist
+      .filter((s) => s.status === "done")
+      .map((s) => {
+        const matchingRun = (task.workerRuns || []).find(
+          (r) => r.stepId === s.id
+        );
+        const filesNote = matchingRun?.filesTouched?.length
+          ? ` [files: ${matchingRun.filesTouched.join(", ")}]`
+          : "";
+        return `- ${s.title}${filesNote}`;
+      })
+      .join("\n");
 
-    if (isQualityStep) {
-      task.status = "quality_fixing";
-      task.statusHeadline = `NOCA Proof Checker inspecting "${step.title}"...`;
-      step.status = "fixing";
-      step.updatedAt = tsNow();
-      broadcast("task:update", task);
-
-      try {
-        const report = await runQualityGateLoop({
-          taskId: task.id,
-          taskTitle: task.title,
-          instruction: task.instruction,
-          stepId: step.id,
-          stepTitle: step.title,
-          qualityCriteria: task.plan?.qualityCriteria || [
-            "Deliverable satisfies user goal with zero placeholders or broken markers",
-            "Zero raw API keys leaked inside Fly.io Sprite",
-          ],
-          doerWorkerLabel: step.worker || "Claude Code",
-          projectContext: task.projectContext,
-          maxAttempts: 2,
-          callbacks: {
-            onAttempt: (attempt) => {
-              if (isTaskStopped(task)) return;
-              task.logs.push({
-                id: `l_${Date.now()}_qg${attempt.attemptNumber}`,
-                timestamp: tsNow(),
-                actor: `Proof Checker (${attempt.proofCheckerModel})`,
-                level: attempt.verdict === "passed" ? "success" : "warn",
-                message: `Attempt #${attempt.attemptNumber}: ${attempt.verdict} (${attempt.score}/100)${attempt.defectsFound.length ? ` — ${attempt.defectsFound[0]}` : ""}`,
-              });
-              broadcast("quality:attempt", { taskId: task.id, attempt });
-              broadcast("task:update", task);
-            },
-            onFixing: (attempt, ckptId) => {
-              if (isTaskStopped(task)) return;
-              task.status = "quality_fixing";
-              task.statusHeadline = `Quality Gate rejected Attempt #${attempt.attemptNumber} — auto-fixing inside ${spriteRuntime.spriteName}...`;
-              if (ckptId) {
-                task.activeCheckpointId = ckptId;
-              }
-              task.logs.push({
-                id: `l_${Date.now()}_qgfix`,
-                timestamp: tsNow(),
-                actor: "Quality Gate",
-                level: "warn",
-                message: `Saved ${ckptId || "checkpoint"} and dispatched Doer (${attempt.doerEngine}) to fix defects automatically`,
-              });
-              broadcast("task:update", task);
-            },
-            onLessonSaved: (lesson) => {
-              task.logs.push({
-                id: `l_${Date.now()}_qglsn`,
-                timestamp: tsNow(),
-                actor: "Hermes Lessons",
-                level: "success",
-                message: `Saved bug-fix lesson "${lesson.title}" (${lesson.storage})`,
-              });
-              broadcast("lessons:update", listLessons());
-            },
-          },
-        });
-        task.qualityReports = [report, ...(task.qualityReports || [])];
-        recordSpeedClock({
-          stage: "quality_gate",
-          label: `NOCA Quality Gate (${report.attempts.length} attempt${report.attempts.length > 1 ? "s" : ""})`,
-          latencyMs: report.totalDurationMs,
-          aiCostUsd: 0.05,
-        });
-        void posthogTelemetry
-          .track({
-            event: "infinite_quality_gate_loop",
-            properties: {
-              taskId: task.id,
-              attempts: report.attempts.length,
-              fixLoops: Math.max(0, report.attempts.length - 1),
-              finalScore: report.finalScore,
-              passed: report.status === "passed",
-              browserEngine: "blood-browser",
-              durationMs: report.totalDurationMs,
-            },
+    if (isParallelWave) {
+      const wavePlatforms = Array.from(
+        new Set(
+          authorizedWave.map(({ idx }) => {
+            const s = task.checklist[idx];
+            const eng = s.engine || normalizeWorkerEngine(s.worker);
+            return engineToDisplayName(eng);
           })
-          .then(() =>
-            broadcast("telemetry:update", posthogTelemetry.getSummary())
-          )
-          .catch(() => undefined);
-        step.detail = `Verified by NOCA Proof Checker (${report.finalScore}/100 across ${report.attempts.length} attempt${report.attempts.length > 1 ? "s" : ""}).`;
-        broadcast("quality:report", { taskId: task.id, report });
-      } catch (err) {
+        )
+      );
+      task.status = "working";
+      task.statusHeadline = `Parallel wave (${authorizedWave.length} tickets · ${wavePlatforms.join(" + ")}) running with One-Owner Step Locks...`;
+      task.logs.push({
+        id: `l_${Date.now()}_pwave_${wIdx}`,
+        timestamp: tsNow(),
+        actor: "Parallel Scheduler",
+        level: "info",
+        message: `Dispatching ${authorizedWave.length} independent tickets in parallel across ${wavePlatforms.join(", ")}: ${authorizedWave.map(({ idx }) => `"${task.checklist[idx].title}"`).join(" | ")}`,
+      });
+    }
+
+    // 2. Execute all tickets in this wave concurrently (1 ticket = sequential, >1 = parallel across platforms)
+    const executeTicket = async (idx: number, stepCost: number) => {
+      if (isTaskStopped(task)) return;
+      const step = task.checklist[idx];
+      const preferredEngine =
+        step.engine ||
+        (task.agentPreferences?.mode === "custom" &&
+        task.agentPreferences.selectedEngines.length === 1
+          ? task.agentPreferences.selectedEngines[0]
+          : undefined);
+      const activeEngineId =
+        preferredEngine || normalizeWorkerEngine(step.worker);
+      const activeEngineLabel = engineToDisplayName(activeEngineId);
+
+      step.status = "in_progress";
+      step.updatedAt = tsNow();
+      task.activeEngine = {
+        engine: activeEngineId,
+        label: activeEngineLabel,
+        executionMode: "routing",
+        selectionReason: step.selectionReason,
+        stepId: step.id,
+        stepTitle: step.title,
+        updatedAt: tsNow(),
+      };
+
+      const ownerWorker =
+        task.workers.find((w) => w.executiveRole === step.executiveRole) ||
+        task.workers[0];
+      if (ownerWorker) {
+        ownerWorker.status = "working";
+        ownerWorker.currentAction = step.title;
+      }
+      // Unique per-ticket worker ID so parallel workers hold distinct One-Owner Step Locks
+      const ticketWorkerId = `${ownerWorker?.id || "w_cto"}_${activeEngineId}_${step.id}`;
+
+      const isQualityStep = isQualityMilestone(step, idx, stopBeforeIdx);
+      const isPureQualityVerificationStep =
+        isQualityStep &&
+        (task.workerRuns?.length || 0) > 0 &&
+        /(quality\s*gate|proof\s*check|blood\s*browser|verify|qa\s*check|run\s*tests|audit)/i.test(
+          step.title
+        ) &&
+        !/(build|implement|create|design|scaffold|write|add|develop|refactor)/i.test(
+          step.title
+        );
+
+      if (!isPureQualityVerificationStep) {
+        task.status = "working";
+        if (!isParallelWave) {
+          task.statusHeadline = `[${step.executiveRole || "CTO"}] Using ${activeEngineLabel} — "${step.title}"...`;
+        }
+        broadcast("task:update", task);
+
+        try {
+          const runRecord = await executeWorkerStepOnSprite({
+            taskId: task.id,
+            taskTitle: task.title,
+            instruction: task.instruction,
+            stepId: step.id,
+            stepTitle: step.title,
+            stepDetail: step.detail,
+            executiveRole: (step.executiveRole || "CTO") as ExecutiveRole,
+            workerLabel: step.worker || ownerWorker?.engine || "OpenCode",
+            workerId: ticketWorkerId,
+            projectContext: task.projectContext,
+            preferredEngine,
+            priorStepsSummary: completedPriorSteps || undefined,
+            onLockChanged: () => {
+              if (isTaskStopped(task)) return;
+              task.activeLocks = listActiveStepLocks(task.id);
+              broadcast("task:update", task);
+            },
+            onEngineMode: (modeInfo) => {
+              if (isTaskStopped(task)) return;
+              step.executionMode =
+                modeInfo.executionMode === "routing"
+                  ? undefined
+                  : modeInfo.executionMode;
+              step.fallbackFromNative =
+                modeInfo.fallbackFromNative || undefined;
+              task.activeEngine = {
+                engine: modeInfo.engine,
+                label: modeInfo.label,
+                executionMode: modeInfo.executionMode,
+                selectionReason: step.selectionReason,
+                fallbackFromNative: modeInfo.fallbackFromNative || undefined,
+                stepId: step.id,
+                stepTitle: step.title,
+                updatedAt: tsNow(),
+              };
+              if (!isParallelWave) {
+                const modeTag =
+                  modeInfo.executionMode === "live_cli"
+                    ? "Native CLI"
+                    : modeInfo.executionMode === "sprite_gemini_connector"
+                      ? modeInfo.fallbackFromNative
+                        ? "Zero-Key Sprite Connector fallback"
+                        : "Zero-Key Sprite Connector"
+                      : modeInfo.executionMode;
+                task.statusHeadline = `Using ${modeInfo.label} (${modeTag}) — "${step.title}"`;
+              }
+              broadcast("task:update", task);
+            },
+          });
+          if (isTaskStopped(task)) return;
+          step.executionMode = runRecord.executionMode;
+          step.fallbackFromNative = runRecord.fallbackFromNative || undefined;
+          if (ownerWorker) {
+            ownerWorker.executionMode = runRecord.executionMode;
+          }
+          task.activeEngine = {
+            engine: runRecord.engine,
+            label: engineToDisplayName(runRecord.engine),
+            executionMode: runRecord.executionMode,
+            selectionReason: step.selectionReason,
+            fallbackFromNative: runRecord.fallbackFromNative || undefined,
+            stepId: step.id,
+            stepTitle: step.title,
+            updatedAt: tsNow(),
+          };
+          task.workerRuns = [runRecord, ...(task.workerRuns || [])];
+          task.activeLocks = listActiveStepLocks(task.id);
+          recordSpeedClock({
+            stage: "worker_run",
+            label: `${runRecord.executiveRole} (${runRecord.engine})`,
+            latencyMs: runRecord.durationMs,
+            aiCostUsd: stepCost,
+          });
+          const modeLabel =
+            runRecord.executionMode === "live_cli"
+              ? "Native CLI"
+              : runRecord.executionMode === "sprite_gemini_connector"
+                ? runRecord.fallbackFromNative
+                  ? "Zero-Key Connector fallback"
+                  : "Zero-Key Connector"
+                : runRecord.executionMode;
+          task.logs.push({
+            id: `l_${Date.now()}_wrun_${idx}`,
+            timestamp: tsNow(),
+            actor: `${runRecord.executiveRole} · ${engineToDisplayName(runRecord.engine)}`,
+            level: "success",
+            message: `Sprite worker (${modeLabel}, ${runRecord.durationMs}ms) committed ${runRecord.filesTouched.join(", ")} as ${runRecord.gitAuthor}${runRecord.playbookUsed ? ` [SKILL: ${runRecord.playbookUsed}]` : ""}`,
+          });
+          broadcast("worker:run", runRecord);
+        } catch (err) {
+          task.activeLocks = listActiveStepLocks(task.id);
+          task.logs.push({
+            id: `l_${Date.now()}_werr_${idx}`,
+            timestamp: tsNow(),
+            actor:
+              err instanceof StepLockConflictError
+                ? "One-Owner Step Lock"
+                : "Sprite Worker",
+            level: "warn",
+            message:
+              err instanceof Error
+                ? `Worker step warning (${step.title}): ${err.message}`
+                : `Worker step warning (${step.title})`,
+          });
+          broadcast("task:update", task);
+        }
+        if (!(await waitWhilePaused(task))) return;
+      }
+
+      // Highlight Quality Gate pass on the step right before approval — runs REAL NOCA 3-role loop!
+      if (isQualityStep) {
+        task.status = "quality_fixing";
+        task.statusHeadline = `NOCA Proof Checker inspecting "${step.title}"...`;
+        step.status = "fixing";
+        step.updatedAt = tsNow();
+        broadcast("task:update", task);
+
+        try {
+          const report = await runQualityGateLoop({
+            taskId: task.id,
+            taskTitle: task.title,
+            instruction: task.instruction,
+            stepId: step.id,
+            stepTitle: step.title,
+            qualityCriteria: task.plan?.qualityCriteria || [
+              "Deliverable satisfies user goal with zero placeholders or broken markers",
+              "Zero raw API keys leaked inside Fly.io Sprite",
+            ],
+            doerWorkerLabel: step.worker || "Claude Code",
+            projectContext: task.projectContext,
+            maxAttempts: 2,
+            callbacks: {
+              onAttempt: (attempt) => {
+                if (isTaskStopped(task)) return;
+                task.logs.push({
+                  id: `l_${Date.now()}_qg${attempt.attemptNumber}`,
+                  timestamp: tsNow(),
+                  actor: `Proof Checker (${attempt.proofCheckerModel})`,
+                  level: attempt.verdict === "passed" ? "success" : "warn",
+                  message: `Attempt #${attempt.attemptNumber}: ${attempt.verdict} (${attempt.score}/100)${attempt.defectsFound.length ? ` — ${attempt.defectsFound[0]}` : ""}`,
+                });
+                broadcast("quality:attempt", { taskId: task.id, attempt });
+                broadcast("task:update", task);
+              },
+              onFixing: (attempt, ckptId) => {
+                if (isTaskStopped(task)) return;
+                task.status = "quality_fixing";
+                task.statusHeadline = `Quality Gate rejected Attempt #${attempt.attemptNumber} — auto-fixing inside ${spriteRuntime.spriteName}...`;
+                if (ckptId) {
+                  task.activeCheckpointId = ckptId;
+                }
+                task.logs.push({
+                  id: `l_${Date.now()}_qgfix`,
+                  timestamp: tsNow(),
+                  actor: "Quality Gate",
+                  level: "warn",
+                  message: `Saved ${ckptId || "checkpoint"} and dispatched Doer (${attempt.doerEngine}) to fix defects automatically`,
+                });
+                broadcast("task:update", task);
+              },
+              onLessonSaved: (lesson) => {
+                task.logs.push({
+                  id: `l_${Date.now()}_qglsn`,
+                  timestamp: tsNow(),
+                  actor: "Hermes Lessons",
+                  level: "success",
+                  message: `Saved bug-fix lesson "${lesson.title}" (${lesson.storage})`,
+                });
+                broadcast("lessons:update", listLessons());
+              },
+            },
+          });
+          task.qualityReports = [report, ...(task.qualityReports || [])];
+          recordSpeedClock({
+            stage: "quality_gate",
+            label: `NOCA Quality Gate (${report.attempts.length} attempt${report.attempts.length > 1 ? "s" : ""})`,
+            latencyMs: report.totalDurationMs,
+            aiCostUsd: 0.05,
+          });
+          void posthogTelemetry
+            .track({
+              event: "infinite_quality_gate_loop",
+              properties: {
+                taskId: task.id,
+                attempts: report.attempts.length,
+                fixLoops: Math.max(0, report.attempts.length - 1),
+                finalScore: report.finalScore,
+                passed: report.status === "passed",
+                browserEngine: "blood-browser",
+                durationMs: report.totalDurationMs,
+              },
+            })
+            .then(() =>
+              broadcast("telemetry:update", posthogTelemetry.getSummary())
+            )
+            .catch(() => undefined);
+          step.detail = `Verified by NOCA Proof Checker (${report.finalScore}/100 across ${report.attempts.length} attempt${report.attempts.length > 1 ? "s" : ""}).`;
+          broadcast("quality:report", { taskId: task.id, report });
+        } catch (err) {
+          task.logs.push({
+            id: `l_${Date.now()}_qgerr`,
+            timestamp: tsNow(),
+            actor: "Quality Gate",
+            level: "warn",
+            message:
+              err instanceof Error
+                ? `Quality Gate warning: ${err.message}`
+                : "Quality Gate warning",
+          });
+        }
+        if (!(await waitWhilePaused(task))) return;
+      }
+
+      if (isTaskStopped(task)) return;
+
+      step.status = "done";
+      step.updatedAt = tsNow();
+      if (ownerWorker) {
+        const otherActiveSameRole = authorizedWave.some(
+          ({ idx: otherIdx }) =>
+            otherIdx !== idx &&
+            task.checklist[otherIdx]?.executiveRole === step.executiveRole &&
+            task.checklist[otherIdx]?.status === "in_progress"
+        );
+        if (!otherActiveSameRole) {
+          ownerWorker.status = "done";
+          ownerWorker.currentAction = `Completed: ${step.title}`;
+        }
+        ownerWorker.costUsd = Number((ownerWorker.costUsd + stepCost).toFixed(2));
+      }
+      task.logs.push({
+        id: `l_${Date.now()}_s${idx}`,
+        timestamp: tsNow(),
+        actor: `${step.executiveRole || "CTO"} · ${step.worker}`,
+        level: isQualityStep ? "success" : "info",
+        message: `Completed "${step.title}" ($${stepCost.toFixed(2)}) · saved 48h state checkpoint`,
+      });
+      broadcast("task:update", task);
+    };
+
+    const waveResults = await Promise.allSettled(
+      authorizedWave.map(({ idx, stepCost }) => executeTicket(idx, stepCost))
+    );
+    for (const r of waveResults) {
+      if (r.status === "rejected") {
         task.logs.push({
-          id: `l_${Date.now()}_qgerr`,
+          id: `l_${Date.now()}_wrej`,
           timestamp: tsNow(),
-          actor: "Quality Gate",
+          actor: "Parallel Scheduler",
           level: "warn",
           message:
-            err instanceof Error
-              ? `Quality Gate warning: ${err.message}`
-              : "Quality Gate warning",
+            r.reason instanceof Error
+              ? `Parallel ticket error: ${r.reason.message}`
+              : "Parallel ticket error",
         });
       }
-      if (!(await waitWhilePaused(task))) return;
     }
-
     if (isTaskStopped(task)) return;
 
-    step.status = "done";
-    step.updatedAt = tsNow();
-    if (nextStep && i + 1 < stopBeforeIdx) {
-      nextStep.status = "in_progress";
-      nextStep.updatedAt = tsNow();
+    task.activeLocks = listActiveStepLocks(task.id);
+    const nextWave = waves[wIdx + 1];
+    const nextWaveFirstStep = nextWave ? task.checklist[nextWave[0]] : undefined;
+    if (nextWaveFirstStep) {
       const nextEngineId =
-        nextStep.engine || normalizeWorkerEngine(nextStep.worker);
+        nextWaveFirstStep.engine ||
+        normalizeWorkerEngine(nextWaveFirstStep.worker);
       task.activeEngine = {
         engine: nextEngineId,
         label: engineToDisplayName(nextEngineId),
-        executionMode: nextStep.executionMode || "routing",
-        selectionReason: nextStep.selectionReason,
-        fallbackFromNative: nextStep.fallbackFromNative,
-        stepId: nextStep.id,
-        stepTitle: nextStep.title,
+        executionMode: nextWaveFirstStep.executionMode || "routing",
+        selectionReason: nextWaveFirstStep.selectionReason,
+        fallbackFromNative: nextWaveFirstStep.fallbackFromNative,
+        stepId: nextWaveFirstStep.id,
+        stepTitle: nextWaveFirstStep.title,
         updatedAt: tsNow(),
       };
     }
 
-    for (const w of task.workers) {
-      if (w.executiveRole === step.executiveRole) {
-        w.status = "done";
-        w.currentAction = `Completed: ${step.title}`;
-        w.costUsd = Number((w.costUsd + stepCost).toFixed(2));
-      } else if (nextStep && w.executiveRole === nextStep.executiveRole) {
-        w.status = "working";
-        w.currentAction = nextStep.title;
-      }
-    }
-
     task.status = "working";
-    task.statusHeadline =
-      nextStep && i + 1 < stopBeforeIdx
-        ? `[${nextStep.executiveRole || "CTO"}] ${nextStep.title}...`
-        : "All build & Quality Gate checks passed — preparing Approval Firewall...";
-    task.logs.push({
-      id: `l_${Date.now()}_s${i}`,
-      timestamp: tsNow(),
-      actor: `${step.executiveRole || "CTO"} · ${step.worker}`,
-      level: isQualityStep ? "success" : "info",
-      message: `Completed "${step.title}" ($${stepCost.toFixed(2)}) · saved 48h state checkpoint`,
-    });
+    task.statusHeadline = nextWaveFirstStep
+      ? nextWave && nextWave.length > 1
+        ? `Preparing parallel wave (${nextWave.length} tickets)...`
+        : `[${nextWaveFirstStep.executiveRole || "CTO"}] ${nextWaveFirstStep.title}...`
+      : "All build & Quality Gate checks passed — preparing Approval Firewall...";
 
-    // Durable 48h checkpoint persistence after EVERY live milestone!
+    // Durable 48h checkpoint persistence after EVERY live wave!
     await persistTaskState(task, { mirrorToSprite: true });
     if (isTaskStopped(task)) return;
     void channelManager
@@ -936,7 +1019,11 @@ async function runTaskMilestonesFromIndex(
     connectorName: approvalSpec.connectorName,
     estimatedCostUsd: approvalSpec.estimatedCostUsd,
     baselineCostUsd: approvalStep?.estimatedCostUsd ?? approvalSpec.estimatedCostUsd,
-    existingRepoEdit: Boolean(task.projectContext && task.projectContext.mode !== "new"),
+    existingRepoEdit: Boolean(
+      task.projectContext &&
+        (task.projectContext.mode === "existing_github" ||
+          task.projectContext.mode === "existing_local")
+    ),
     channels: ["web", "desktop", "telegram", "slack"],
   });
   if (isTaskStopped(task)) return;
@@ -1061,6 +1148,123 @@ async function runTaskMilestonesFromIndex(
     .catch(() => undefined);
   broadcast("firewall:card", intercepted.approval.channelCard);
   broadcast("firewall:update", firewallEngine.getStatus(tasks));
+  broadcast("task:update", task);
+}
+
+async function runStandaloneChatReply(task: AgentTask): Promise<void> {
+  if (isTaskStopped(task)) return;
+
+  const streamMessageId = `msg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  task.status = "working";
+  task.statusHeadline = "Direct Chat · replying...";
+  broadcast("task:update", task);
+  broadcast("chat:stream_start", {
+    taskId: task.id,
+    messageId: streamMessageId,
+    text: "",
+  });
+
+  const stripChoicesFromStandalone = (raw: string): string =>
+    raw
+      .replace(/(?:^|\n)\s*CHOICES:[\s\S]*$/i, "")
+      .trim()
+      .slice(0, 2400);
+
+  let replyText = "";
+  let replyOptions: NonNullable<AgentTask["chatMessages"]>[number]["options"];
+
+  try {
+    const recentHistory = (task.chatMessages || [])
+      .slice(-12)
+      .map((m) => `${m.role === "user" ? "User" : "Infinite"}: ${m.text}`)
+      .join("\n");
+
+    const prompt = [
+      "MODE: Standalone Direct Chat (no project workspace, no build workers, no Approval Firewall).",
+      "",
+      "CONVERSATION:",
+      recentHistory,
+      "",
+      "Answer the user directly, clearly, and helpfully. Keep paragraphs short and crisp, using **bold** for key points. Only if you are asking the user to pick between 2-3 clear options, add one final line in the exact format: CHOICES: Option A | Option B",
+    ].join("\n");
+
+    let rawStreamed = "";
+    const generated = await geminiClient.generate({
+      prompt,
+      systemInstruction:
+        "You are Infinite in Standalone Direct Chat mode — a fast, knowledgeable, direct AI teammate for questions, brainstorming, and research without spinning up a project workspace. Be concise, clear, and helpful. Bold key points with **...**.",
+      responseMimeType: "text/plain",
+      maxOutputTokens: 700,
+      temperature: 0.4,
+      disableThinking: true,
+      onChunk: (chunk) => {
+        if (isTaskStopped(task)) return;
+        rawStreamed += chunk;
+        const visible = stripChoicesFromStandalone(rawStreamed);
+        if (visible) {
+          broadcast("chat:stream_delta", {
+            taskId: task.id,
+            messageId: streamMessageId,
+            delta: chunk,
+            text: visible,
+          });
+        }
+      },
+    });
+
+    if (isTaskStopped(task)) return;
+
+    const fullOutput = (generated.text || rawStreamed).trim();
+    const choicesMatch = fullOutput.match(/(?:^|\n)\s*CHOICES:\s*(.+)$/i);
+    if (choicesMatch?.[1]) {
+      const cleanChoices = choicesMatch[1]
+        .split("|")
+        .map((c) => c.trim().replace(/^["'`]+|["'`]+$/g, ""))
+        .filter((c) => c.length > 0)
+        .slice(0, 3);
+      if (cleanChoices.length > 0) {
+        replyOptions = cleanChoices.map((label, idx) => ({
+          id: `opt_r_${Date.now()}_${idx}`,
+          label: label.slice(0, 80),
+          action: "reply" as const,
+          replyText: label.slice(0, 80),
+        }));
+      }
+    }
+
+    replyText = stripChoicesFromStandalone(fullOutput);
+    if (generated.usage?.estimatedCostUsd) {
+      task.spentUsd = Number(
+        (task.spentUsd + generated.usage.estimatedCostUsd).toFixed(4)
+      );
+    }
+  } catch {
+    replyText =
+      "I'm in **Direct Chat** mode, but the model connection is temporarily unavailable. Try again in a moment or check your Gemini connection in Settings.";
+  }
+
+  if (isTaskStopped(task)) return;
+
+  if (!replyText) {
+    replyText = "Ready in **Direct Chat** mode — what would you like to explore?";
+  }
+
+  appendChatMessage(task, {
+    id: streamMessageId,
+    role: "assistant",
+    text: replyText,
+    source: "chat",
+    options: replyOptions,
+  });
+  task.status = "completed";
+  task.statusHeadline = "Direct Chat · Ready for your next message";
+  await persistTaskState(task, { mirrorToSprite: false }).catch(() => undefined);
+  broadcast("chat:stream_done", {
+    taskId: task.id,
+    messageId: streamMessageId,
+    text: replyText,
+    done: true,
+  });
   broadcast("task:update", task);
 }
 
@@ -3418,11 +3622,13 @@ app.post("/api/tasks", (req, res) => {
     return;
   }
   const initialProjectMode: ProjectMode =
-    rawProj?.mode === "existing_github" || rawProj?.repoUrl
-      ? "existing_github"
-      : rawProj?.mode === "existing_local" || rawProj?.localPath
-        ? "existing_local"
-        : "new";
+    rawProj?.mode === "chat"
+      ? "chat"
+      : rawProj?.mode === "existing_github" || rawProj?.repoUrl
+        ? "existing_github"
+        : rawProj?.mode === "existing_local" || rawProj?.localPath
+          ? "existing_local"
+          : "new";
 
   // Idempotency-Key & short-window burst deduplication to prevent double tasks & double Gemini spend
   pruneTimedCache(taskIdempotencyCache, TASK_IDEMPOTENCY_TTL_MS);
@@ -3472,7 +3678,9 @@ app.post("/api/tasks", (req, res) => {
       repoUrl: rawProj?.repoUrl,
       branch: rawProj?.branch,
       localPath: rawProj?.localPath,
-      autoSnapshotRequired: initialProjectMode !== "new",
+      autoSnapshotRequired:
+        initialProjectMode === "existing_github" ||
+        initialProjectMode === "existing_local",
     },
     agentPreferences,
     timeWindow
@@ -3491,7 +3699,11 @@ app.post("/api/tasks", (req, res) => {
 
   task.spriteName = spriteRuntime.spriteName;
   broadcast("task:created", task);
-  void runGeminiPmBrainLoop(task, rawProj);
+  if (initialProjectMode === "chat") {
+    void runStandaloneChatReply(task);
+  } else {
+    void runGeminiPmBrainLoop(task, rawProj);
+  }
   res.status(201).json({ task });
 });
 
@@ -3680,6 +3892,13 @@ app.post("/api/tasks/:id/message", async (req, res) => {
       source: "chat",
     });
     broadcast("task:update", task);
+
+    // Standalone Direct Chat mode: fast conversational reply with no project/worker/firewall boilerplate
+    if (task.projectContext?.mode === "chat") {
+      await runStandaloneChatReply(task);
+      res.json({ task });
+      return;
+    }
 
     // Build crisp Muse-style Live Chat reply streaming token-by-token over WebSocket
     const streamMessageId = `msg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;

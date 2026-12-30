@@ -86,7 +86,7 @@ Because Hack-mas is hosted by Fly.io, the Fly.io Sprite experience must feel eff
 
 ## 6. Standalone Chat Mode & WebApp UX Polish *(Spotted in Live Testing)*
 
-- [ ] **Simple Standalone Chat Mode (No Project Required):** Add a **Chat** option alongside *New project*, *GitHub repo*, and *Local folder* so users can have normal, fast conversations with Infinite (questions, brainstorming, research) without creating or attaching any project workspace.
+- [x] **Simple Standalone Chat Mode (No Project Required):** Add a **Chat** option alongside *New project*, *GitHub repo*, and *Local folder* so users can have normal, fast conversations with Infinite (questions, brainstorming, research) without creating or attaching any project workspace.
 - [ ] **Lock Indicators on Auth-Gated Toggles:** Show a subtle lock icon and *"Sign in with WorkOS"* tooltip on Firewall policy switches (`ApprovalsView`) and WorkOS RBAC toggles (`SettingsView`) when signed out, instead of letting them look clickable and fail with `HTTP 401`.
 - [ ] **Cleaner Settings Density:** Move **Agents & Models** to its own left-rail tab and organize the remaining Settings cards into clean sub-tabs/accordions (especially for narrow screens `< 768px`).
 - [ ] **Chat Composer & History Polish:** Add keyboard hints (*Enter to send, Shift+Enter for new line*) and a clearer switcher between past conversations and new chats.
@@ -95,11 +95,11 @@ Because Hack-mas is hosted by Fly.io, the Fly.io Sprite experience must feel eff
 
 ## 7. Phased Implementation Plan (Step by Step)
 
-### Phase 1 — Paperclip-Style Ticket Queue & Real Execution *(Core Engine)*
+### Phase 1 — Paperclip-Style Ticket Queue & Real Execution *(Core Engine — Complete)*
 - [x] Replace simulated milestone `sleep(1200)` steps with real worker execution on every ticket.
 - [x] Classify tasks into **Quick** vs. **Standard / Long-Horizon** so simple tasks finish fast and complex tasks run as long as needed (remove artificial 48h hard expiry).
-- [ ] Add **Standalone Chat Mode** (no project required) for simple direct conversations with Infinite.
-- [ ] Support parallel ticket execution across multiple agent platforms with One-Owner Step Locks.
+- [x] Add **Standalone Chat Mode** (no project required) for simple direct conversations with Infinite.
+- [x] Support parallel ticket execution across multiple agent platforms with One-Owner Step Locks.
 
 ### Phase 2 — Real Multi-File Workers, Core Model Onboarding & Full Agent/Model Flexibility
 - [ ] Upgrade onboarding so users choose **Infinite's own core brain model + API key** (stored securely outside the Sprite) right at the start alongside simple Fly.io Sprite setup.

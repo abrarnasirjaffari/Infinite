@@ -957,9 +957,12 @@ export function InfiniteWorkspace() {
           ? ` using ${agentPreferences.selectedEngines.join(", ")}`
           : "";
       showToast(
-        projectContext?.mode && projectContext.mode !== "new"
-          ? `Gemini PM Brain inspecting existing project & streaming plan${customNote}...`
-          : `Gemini PM Brain planning & streaming Step 1${customNote}...`
+        projectContext?.mode === "chat"
+          ? "Direct Chat started — Infinite is replying..."
+          : projectContext?.mode === "existing_github" ||
+              projectContext?.mode === "existing_local"
+            ? `Gemini PM Brain inspecting existing project & streaming plan${customNote}...`
+            : `Gemini PM Brain planning & streaming Step 1${customNote}...`
       );
     } catch (err) {
       showToast(

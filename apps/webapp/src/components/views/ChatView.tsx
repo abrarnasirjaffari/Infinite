@@ -33,6 +33,7 @@ import {
   FolderGit2,
   FolderOpen,
   FolderPlus,
+  MessageSquare,
   Mic,
   MoreHorizontal,
   PanelRight,
@@ -267,6 +268,15 @@ function getAgentStatusMeta(
   }
 
   if (effectiveTask.status === "completed") {
+    if (effectiveTask.projectContext?.mode === "chat") {
+      return {
+        label: "Done",
+        detail: "Direct Chat · no project workspace",
+        dotClass: "bg-[var(--accent-green)]",
+        pillClass: "bg-[var(--accent-green)]/12 text-[var(--accent-green)]",
+        textClass: "text-[var(--accent-green)]",
+      };
+    }
     return {
       label: "Done",
       detail: "Completed · Proof saved",
@@ -717,7 +727,7 @@ export function ChatView({
   }
 
   async function handleInspectCurrentProject() {
-    if (projectMode === "new" || inspecting) return;
+    if (projectMode === "new" || projectMode === "chat" || inspecting) return;
     setInspecting(true);
     setProjectError(null);
     try {
@@ -789,19 +799,23 @@ export function ChatView({
       id: t.id,
       title: t.title,
       subtitle:
-        t.status === "completed"
-          ? `Done · $${t.spentUsd.toFixed(2)}`
-          : t.status === "stopped"
-            ? `Stopped · $${t.spentUsd.toFixed(2)}`
-            : t.paused
-              ? `Paused · $${t.spentUsd.toFixed(2)}`
-              : t.status === "awaiting_approval"
-                ? `Approval · $${t.spentUsd.toFixed(2)}`
-                : t.status === "planning"
-                  ? `Planning · $${t.spentUsd.toFixed(2)}`
-                  : t.status === "quality_fixing"
-                    ? `Fixing · $${t.spentUsd.toFixed(2)}`
-                    : `Working · $${t.spentUsd.toFixed(2)}`,
+        t.projectContext?.mode === "chat"
+          ? t.status === "working"
+            ? "Direct Chat · replying..."
+            : `Direct Chat · ${Math.max(1, (t.chatMessages || []).length)} msgs`
+          : t.status === "completed"
+            ? `Done · $${t.spentUsd.toFixed(2)}`
+            : t.status === "stopped"
+              ? `Stopped · $${t.spentUsd.toFixed(2)}`
+              : t.paused
+                ? `Paused · $${t.spentUsd.toFixed(2)}`
+                : t.status === "awaiting_approval"
+                  ? `Approval · $${t.spentUsd.toFixed(2)}`
+                  : t.status === "planning"
+                    ? `Planning · $${t.spentUsd.toFixed(2)}`
+                    : t.status === "quality_fixing"
+                      ? `Fixing · $${t.spentUsd.toFixed(2)}`
+                      : `Working · $${t.spentUsd.toFixed(2)}`,
       time: t.createdAt,
       taskId: t.id,
       pinned: Boolean(t.pinned),
@@ -909,19 +923,21 @@ export function ChatView({
       }
 
       const projectContext: TaskProjectInput =
-        projectMode === "existing_github"
-          ? {
-              mode: "existing_github",
-              repoUrl:
-                repoOrPath.trim() ||
-                "https://github.com/abrarnasirjaffari/Infinite",
-            }
-          : projectMode === "existing_local"
+        projectMode === "chat"
+          ? { mode: "chat" }
+          : projectMode === "existing_github"
             ? {
-                mode: "existing_local",
-                localPath: repoOrPath.trim() || "F:\\HackMas",
+                mode: "existing_github",
+                repoUrl:
+                  repoOrPath.trim() ||
+                  "https://github.com/abrarnasirjaffari/Infinite",
               }
-            : { mode: "new" };
+            : projectMode === "existing_local"
+              ? {
+                  mode: "existing_local",
+                  localPath: repoOrPath.trim() || "F:\\HackMas",
+                }
+              : { mode: "new" };
 
       const agentPreferences: TaskAgentPreferences =
         agentMode === "custom" && selectedEngines.length > 0
@@ -1889,6 +1905,7 @@ export function ChatView({
               <div className="mb-[8px] flex flex-wrap items-center gap-[6px] px-[4px]">
                 {(
                   [
+                    { id: "chat", label: "Chat", icon: MessageSquare },
                     { id: "new", label: "New project", icon: FolderPlus },
                     {
                       id: "existing_github",
@@ -1924,7 +1941,7 @@ export function ChatView({
                   );
                 })}
 
-                {projectMode !== "new" && (
+                {projectMode !== "new" && projectMode !== "chat" && (
                   <>
                     <input
                       type="text"
@@ -1980,7 +1997,7 @@ export function ChatView({
                 </div>
               )}
 
-              {projectMode !== "new" && projectError && (
+              {projectMode !== "new" && projectMode !== "chat" && projectError && (
                 <div
                   role="alert"
                   className="mb-[8px] flex items-center gap-2 rounded-[12px] border border-[var(--accent-red)]/35 bg-[var(--bg-danger-soft)] px-[12px] py-[7px] text-[12px] font-medium text-[var(--accent-red)]"
@@ -1990,7 +2007,7 @@ export function ChatView({
                 </div>
               )}
 
-              {projectMode !== "new" && inspectedPreview && (
+              {projectMode !== "new" && projectMode !== "chat" && inspectedPreview && (
                 <div className="mb-[8px] flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-card)] px-[12px] py-[6px] text-[11.5px]">
                   <span className="truncate text-[var(--ink-primary)]">
                     <strong>Stack:</strong>{" "}
@@ -2089,7 +2106,9 @@ export function ChatView({
                 placeholder={
                   selectedTask
                     ? "Reply to Infinite..."
-                    : "Message Infinite..."
+                    : projectMode === "chat"
+                      ? "Ask Infinite anything — questions, ideas, research..."
+                      : "Message Infinite..."
                 }
                 className="min-w-0 flex-1 bg-transparent text-[15px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)] focus:outline-none"
               />

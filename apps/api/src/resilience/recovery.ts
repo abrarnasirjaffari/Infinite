@@ -53,6 +53,17 @@ export function analyzeCrashRecovery(task: AgentTask): CrashRecoveryAnalysis {
   const res = ensureTaskResilience(task);
   const ledger = res.budgetLedger;
 
+  // 0. Standalone Direct Chat conversations have no build milestones to recover
+  if (task.projectContext?.mode === "chat") {
+    return {
+      taskId: task.id,
+      decision: "completed",
+      resumeStepIndex: -1,
+      interruptedStepRisky: false,
+      reason: "Standalone Direct Chat conversation — ready for your next message.",
+    };
+  }
+
   // 1. Pause-proof hard budget cap always wins
   if (ledger.hardCapTripped || ledger.spentUsd >= ledger.budgetCapUsd) {
     return {

@@ -12,7 +12,7 @@ export type RiskyActionType = "deploy" | "send" | "pay" | "delete" | "submit";
 
 export type ExecutiveRole = "CEO" | "CTO" | "CFO" | "CMO";
 
-export type ProjectMode = "new" | "existing_github" | "existing_local";
+export type ProjectMode = "chat" | "new" | "existing_github" | "existing_local";
 
 export interface ProjectContext {
   mode: ProjectMode;
@@ -144,6 +144,8 @@ export interface ChecklistItem {
   estimatedCostUsd?: number;
   estimatedMinutes?: number;
   requiresApproval?: boolean;
+  dependsOn?: string[];
+  parallelGroup?: string;
   dispatchedAtMs?: number;
   updatedAt: string;
 }

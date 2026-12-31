@@ -9,12 +9,18 @@
     controls
     width="100%"
   >
-    <a href="apps/website/public/videos/infinite-explainer.mp4">Watch the Infinite Explainer Video (MP4)</a>
+    <a href="https://github.com/abrarnasirjaffari/Infinite/raw/main/apps/website/public/videos/infinite-explainer.mp4">
+      <img
+        src="apps/website/public/videos/infinite-explainer-poster.jpg"
+        alt="Watch the Infinite Explainer Video"
+        width="100%"
+      />
+    </a>
   </video>
 </p>
 
 <p align="center">
-  <em>Infinite Explainer Video — Autonomous multi-agent delivery on zero-key Fly.io Sprites, 320+ model providers, and the Approval Firewall · <a href="apps/website/public/videos/infinite-explainer.mp4">Watch / Download Explainer MP4</a></em>
+  <em>Infinite Explainer Video — Autonomous multi-agent delivery on zero-key Fly.io Sprites, 320+ model providers, and the Approval Firewall · <a href="https://github.com/abrarnasirjaffari/Infinite/raw/main/apps/website/public/videos/infinite-explainer.mp4">Watch / Download Explainer MP4</a></em>
 </p>
 
 ---

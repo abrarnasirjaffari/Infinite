@@ -56,19 +56,19 @@ const PARTNERS = [
 
 const EXAMPLES = [
   {
-    title: "Launch a full product website",
-    body: "CEO/CTO/CFO/CMO team plans all 4 pages, catches broken mobile layouts with Blood Browser, pauses before Fly.io deploy, and saves screenshots in Box.",
-    meta: "$6.82 spent · 4 pages verified",
+    title: "Ship a full multi-file app from one prompt",
+    body: "Parallel agents across Claude Code, OpenCode, and Antigravity build the codebase, pass real compiler/test checks plus Blood Browser QA, and pause at the Approval Firewall before deploy.",
+    meta: "Real build & test gate · 0 keys in Sprite",
   },
   {
     title: "Fix an existing GitHub repo & Draft PR",
-    body: "Pick any GitHub URL or local folder, save a pre-edit Sprite snapshot, run Blood Browser QA, and open a Draft PR via infinite[bot] with 1-hour scoped tokens.",
-    meta: "$4.10 spent · Draft PR via infinite[bot]",
+    body: "Pick any GitHub URL or local folder, save a pre-edit Sprite snapshot, run automated tests and Blood Browser QA, and open a Draft PR via infinite[bot] with 1-hour scoped tokens.",
+    meta: "Draft PR via infinite[bot] · 1-click rollback",
   },
   {
-    title: "Weekly competitor pricing brief",
-    body: "Browses competitor sites with Blood Browser inside a persistent Sprite, writes an executive brief, and asks approval before posting to Slack.",
-    meta: "$1.85 spent · 12 sources cited",
+    title: "Standalone chat or deep competitor brief",
+    body: "Use Standalone Chat for instant Q&A, or let agents browse live sites in Blood Browser on your Sprite, write an executive brief, and ask approval before posting to Slack.",
+    meta: "Chat + autonomous research · Box Proof Receipt",
   },
 ] as const;
 
@@ -143,7 +143,7 @@ export default function LandingPage() {
       <SiteHeader active="home" />
 
       <main className="relative z-0 mx-auto max-w-[1440px]">
-        {/* Section — Hero + 4K Live-Work Card Shuffle Deck */}
+        {/* Section — Hero + Motion-Graphic Explainer Video */}
         <section className="flex flex-col gap-8 px-6 pb-12 pt-12 lg:px-20 lg:pt-14">
           <div className="flex flex-col justify-between gap-6 lg:flex-row lg:items-end">
             <h1 className="anim-hero-title max-w-[660px] text-[36px] font-normal leading-[1.09] tracking-[-0.03em] text-[#1c1b18] sm:text-[50px]">

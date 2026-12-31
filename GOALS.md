@@ -135,7 +135,7 @@ Because Hack-mas is hosted by Fly.io, the Fly.io Sprite experience must feel eff
 ### P1 — Polish & Reliability
 - [ ] **Box Token Health Badge, 1-Click Refresh & Real Live Deploy on Approve** — Live Box 60-min Developer Token health indicator + 1-click refresh in Settings/`LibraryView`, plus make **Approve** on deploy actually publish the Sprite build to a real shareable URL surfaced in Chat, Approvals, and Box Proof Receipt.
 - [ ] **Update GitHub README, Architecture Docs & Walkthrough Assets** — Sync `README.md` & `docs/architecture.md` to the real shipped codebase and refresh walkthrough GIF/MP4.
-- [ ] **Upgrade Website Hero Demo to 1 Motion-Graphic Explainer Video** — Replace the 3 temporary WebApp recordings in `HeroAppWalkthrough.tsx` with 1 crisp motion-graphic explainer video.
+- [x] **Upgrade Website Hero Demo to 1 Motion-Graphic Explainer Video** — Replaced the 3 temporary WebApp recordings in `HeroAppWalkthrough.tsx` with the web-optimized `infinite-explainer.mp4` motion-graphic explainer video (`apps/website/public/videos/infinite-explainer.mp4`).
 
 ### Final Step (Do Last) — Public Cloud Deployment
 - [ ] **Deploy Website, WebApp & Control Plane API Live on AWS or GCP (`infiniteagent.site`)** — Publicly deploy `apps/website`, `apps/webapp`, and `apps/api` to **AWS or GCP** (instead of Fly.io) using the purchased custom domain **`infiniteagent.site`** (e.g., `infiniteagent.site`, `app.infiniteagent.site`, `api.infiniteagent.site`), wire HTTPS URLs, WorkOS redirect URI, WSS `/ws` & `/ws/live-call`, and Telegram/Slack webhooks.

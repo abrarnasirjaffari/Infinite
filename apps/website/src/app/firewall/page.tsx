@@ -18,7 +18,7 @@ const FLOW_STEPS = [
   {
     num: "02",
     title: "OS Snapshot saved",
-    desc: "Fly.io Sprite automatically captures Snapshot #14.",
+    desc: "Fly.io Sprite automatically captures a pre-action restore point.",
     status: "1-click OS rollback armed",
   },
   {
@@ -72,7 +72,7 @@ const SAFETY_PRIMITIVES = [
   {
     tag: "WORKOS RBAC",
     title: "3-Way Tool Switches (Allowed / Ask First / Off)",
-    desc: "Control each tool from Settings or the Tap-Avatar drawer. Allow safe Draft PRs, require Ask first for deploys/sends, and keep destructive deletes Off.",
+    desc: "Control each tool from Approvals or Settings with auth-gated WorkOS switches. Allow safe Draft PRs, require Ask first for deploys/sends, and keep destructive deletes Off.",
   },
   {
     tag: "DEDICATED AGENT IDENTITY",
@@ -101,9 +101,10 @@ export default function ApprovalFirewallPage() {
           </h1>
           <HeroEntrance delay={0.14} y={14}>
             <p className="max-w-[700px] text-[17px] leading-[1.55] text-[#6b6960]">
-              Infinite works autonomously for up to 48 hours on its own Fly.io
-              Sprite — stopping cold before any irreversible action, saving an
-              OS restore point, and waiting for your verified sign-off.
+              Infinite works continuously on your Fly.io Sprite — from quick
+              seconds-long tasks to 48h+ builds — stopping cold before any
+              irreversible action, saving an OS restore point, and waiting for
+              your verified sign-off.
             </p>
           </HeroEntrance>
         </section>

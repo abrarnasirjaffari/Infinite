@@ -37,8 +37,8 @@ const LOCAL_SNIPPET = `git clone https://github.com/abrarnasirjaffari/Infinite.g
 cp .env.example .env
 pnpm infinite:doctor && pnpm dev:api`;
 
-const FLY_SNIPPET = `pnpm dev:webapp & pnpm dev:desktop
-fly launch --config fly.toml`;
+const FLY_SNIPPET = `docker compose up --build
+pnpm sprite:sync-connectors`;
 
 export default function DownloadPage() {
   const [copied, setCopied] = useState<"local" | "fly" | null>(null);
@@ -65,13 +65,14 @@ export default function DownloadPage() {
           <h1 className="anim-hero-title max-w-[780px] text-[36px] font-normal leading-[1.14] tracking-[-0.028em] text-[#1c1b18] sm:text-[46px]">
             Download Infinite.
             <br />
-            Or launch live on Fly.io.
+            Or launch the live Web App.
           </h1>
           <HeroEntrance delay={0.12} y={14}>
             <p className="max-w-[680px] text-[16.5px] leading-[1.55] text-[#6b6960]">
-              Judges can open the hosted Web App with zero installation. For
-              native menu-bar status and OS Approval Firewall notifications,
-              grab the lightweight Desktop App or self-host in 3 commands.
+              Start directly in the hosted Web App with zero local setup and a
+              free Fly.io Sprite. For native menu-bar status and OS Approval
+              Firewall alerts, grab the lightweight Desktop App or self-host
+              with Docker.
             </p>
           </HeroEntrance>
 
@@ -83,11 +84,11 @@ export default function DownloadPage() {
                     <span className="anim-live-ring absolute inline-flex size-full rounded-full bg-[#34d399]/60" />
                     <span className="relative inline-flex size-2 rounded-full bg-[#34d399]" />
                   </span>
-                  JUDGING FLY.IO HACK-MAS 2026?
+                  ZERO LOCAL SETUP
                 </span>
                 <p className="text-[14px] text-[#eae8e1]">
-                  Skip local installation — launch the live hosted Web App with
-                  pre-provisioned Fly.io Sprite &amp; Approval Firewall.
+                  Open the hosted Web App, connect a free Fly.io Sprite in 10
+                  seconds, and use 320+ AI providers with zero keys in the VM.
                 </p>
               </div>
               <motion.a
@@ -202,7 +203,7 @@ export default function DownloadPage() {
                 <div className="flex flex-col gap-[12px] p-[28px]">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[11px] font-bold text-[#34d399]">
-                      THIN TAURI V2 DESKTOP + FLY.IO SPRITES
+                      DOCKER COMPOSE + SPRITE CONNECTORS
                     </span>
                     <motion.button
                       type="button"
@@ -224,27 +225,22 @@ export default function DownloadPage() {
                     </motion.button>
                   </div>
                   <p className="text-[11.5px] text-[#7a766d]">
-                    # 1. Run WebApp (:3001) + Tauri v2 Desktop (Tray + OS
-                    Alerts)
+                    # 1. Start API (:4000), WebApp (:3001) &amp; Website (:3000)
                   </p>
                   <p className="text-[11.5px] font-medium text-[#f7f6f2]">
-                    $ pnpm dev:webapp &amp;&amp; pnpm dev:desktop
+                    $ docker compose up --build
                   </p>
                   <p className="text-[11.5px] text-[#7a766d]">
-                    # 2. Deploy Control Plane &amp; sync zero-key Sprites
-                    Connectors
+                    # 2. Sync all 5 zero-key Sprites Connectors
                   </p>
                   <p className="overflow-x-auto text-[11.5px] font-medium text-[#f7f6f2]">
-                    $ fly launch --config fly.toml &amp;&amp; pnpm
-                    sprite:sync-connectors
+                    $ pnpm sprite:sync-connectors
                   </p>
                   <p className="text-[11.5px] text-[#7a766d]">
-                    # 3. Pair Telegram &amp; Slack or click Test OS Approval
-                    Alert
+                    # 3. Optional: launch thin Tauri v2 Desktop tray
                   </p>
                   <p className="text-[11.5px] font-medium text-[#34d399]">
-                    -&gt; 1-tap Approval Firewall alerts on Desktop, Web &amp;
-                    Phone
+                    $ pnpm dev:desktop
                   </p>
                 </div>
               </div>

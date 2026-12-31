@@ -235,6 +235,14 @@ export function InfiniteWorkspace() {
   const [apiConnected, setApiConnected] = useState(false);
   const [initialLoadDone, setInitialLoadDone] = useState(false);
   const [reconnecting, setReconnecting] = useState(false);
+  const [setupGuideDismissed, setSetupGuideDismissed] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    try {
+      return window.localStorage.getItem("infinite.setupGuideDismissed") === "1";
+    } catch {
+      return false;
+    }
+  });
   const [submitting, setSubmitting] = useState(false);
   const [streamingMessage, setStreamingMessage] =
     useState<ChatStreamDeltaEvent | null>(null);
@@ -2224,6 +2232,68 @@ export function InfiniteWorkspace() {
             </button>
           </div>
         )}
+
+        {/* Dismissible First-Run Setup Guide for direct WebApp visitors */}
+        {initialLoadDone &&
+          apiConnected &&
+          !setupGuideDismissed &&
+          (!brainStatus?.ready || spriteStatus?.mode !== "live") && (
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-black/8 bg-black/[0.025] px-5 py-2.5 text-[12.5px] text-neutral-700 dark:border-white/10 dark:bg-white/[0.03] dark:text-neutral-200">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <span className="font-semibold text-neutral-900 dark:text-white">
+                  Quick Setup:
+                </span>
+                <button
+                  type="button"
+                  onClick={() => selectScreen("agents")}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-black/10 bg-white px-2.5 py-0.5 text-[11.5px] font-medium text-neutral-800 hover:bg-neutral-50 dark:border-white/15 dark:bg-white/10 dark:text-neutral-100"
+                >
+                  <span
+                    className={`size-1.5 rounded-full ${
+                      brainStatus?.ready ? "bg-emerald-500" : "bg-amber-500"
+                    }`}
+                  />
+                  {brainStatus?.ready
+                    ? "1. AI Model Ready"
+                    : "1. Connect AI Model & Key →"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => selectScreen("settings")}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-black/10 bg-white px-2.5 py-0.5 text-[11.5px] font-medium text-neutral-800 hover:bg-neutral-50 dark:border-white/15 dark:bg-white/10 dark:text-neutral-100"
+                >
+                  <span
+                    className={`size-1.5 rounded-full ${
+                      spriteStatus?.mode === "live"
+                        ? "bg-emerald-500"
+                        : "bg-amber-500"
+                    }`}
+                  />
+                  {spriteStatus?.mode === "live"
+                    ? "2. Fly.io Sprite Live"
+                    : "2. Connect Fly.io Sprite →"}
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setSetupGuideDismissed(true);
+                  try {
+                    window.localStorage.setItem(
+                      "infinite.setupGuideDismissed",
+                      "1"
+                    );
+                  } catch {
+                    // ignore storage errors
+                  }
+                }}
+                className="cursor-pointer rounded-full px-2 py-0.5 text-[11.5px] text-neutral-500 hover:bg-black/5 hover:text-neutral-800 dark:text-neutral-400 dark:hover:bg-white/10 dark:hover:text-white"
+                aria-label="Dismiss quick setup guide"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
 
         <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
         {activeScreen === "chat" && (

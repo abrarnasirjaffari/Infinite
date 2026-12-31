@@ -111,13 +111,111 @@ const AGENT_CATALOG: Array<{
   },
 ];
 
+interface ProviderOption {
+  id: string;
+  name: string;
+  models: Array<{ id: string; name?: string }>;
+}
+
+interface LiveOnboardingStatus {
+  spriteConnected: boolean;
+  spriteMode: string;
+  connectorsCount: number;
+  telegramPaired: boolean;
+  slackPaired: boolean;
+  brainReady: boolean;
+}
+
+const FALLBACK_PROVIDERS: ProviderOption[] = [
+  {
+    id: "gemini",
+    name: "Google Gemini (Recommended)",
+    models: [
+      { id: "gemini-4-neon", name: "Gemini 4 Neon" },
+      { id: "gemini-helium", name: "Gemini Helium" },
+      { id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+      { id: "gemini-2.5-pro", name: "Gemini 2.5 Pro" },
+      { id: "gemini-2.5-flash", name: "Gemini 2.5 Flash" },
+    ],
+  },
+  {
+    id: "anthropic",
+    name: "Anthropic Claude",
+    models: [
+      { id: "claude-opus-4-5", name: "Claude Opus 4.5" },
+      { id: "claude-sonnet-4-5", name: "Claude Sonnet 4.5" },
+      { id: "claude-haiku-4-5", name: "Claude Haiku 4.5" },
+    ],
+  },
+  {
+    id: "openai",
+    name: "OpenAI",
+    models: [
+      { id: "gpt-5.2", name: "GPT-5.2" },
+      { id: "gpt-5-mini", name: "GPT-5 Mini" },
+      { id: "o4-mini", name: "o4-mini" },
+    ],
+  },
+  {
+    id: "openrouter",
+    name: "OpenRouter",
+    models: [
+      { id: "anthropic/claude-sonnet-4.5", name: "Claude Sonnet 4.5 (OpenRouter)" },
+      { id: "openai/gpt-5.2", name: "GPT-5.2 (OpenRouter)" },
+      { id: "moonshotai/kimi-k2.5", name: "Kimi K2.5 (OpenRouter)" },
+    ],
+  },
+  {
+    id: "deepseek",
+    name: "DeepSeek",
+    models: [
+      { id: "deepseek-chat", name: "DeepSeek Chat" },
+      { id: "deepseek-reasoner", name: "DeepSeek Reasoner" },
+    ],
+  },
+  {
+    id: "moonshotai",
+    name: "Moonshot AI (Kimi)",
+    models: [
+      { id: "kimi-k2.5", name: "Kimi K2.5" },
+      { id: "kimi-k2-thinking", name: "Kimi K2 Thinking" },
+    ],
+  },
+  {
+    id: "groq",
+    name: "Groq",
+    models: [
+      { id: "llama-3.3-70b-versatile", name: "Llama 3.3 70B" },
+      { id: "qwen/qwen3-32b", name: "Qwen 3 32B" },
+    ],
+  },
+  {
+    id: "xai",
+    name: "xAI (Grok)",
+    models: [
+      { id: "grok-4", name: "Grok 4" },
+      { id: "grok-3-mini", name: "Grok 3 Mini" },
+    ],
+  },
+];
+
+const BRAND_TO_ENGINE: Record<string, string> = {
+  claude: "claude-code",
+  opencode: "opencode",
+  codex: "codex",
+  antigravity: "antigravity",
+  cursor: "cursor",
+  openclaw: "openclaw",
+  hermes: "hermes",
+};
+
 function OnboardingFlowInner() {
   const searchParams = useSearchParams();
   const rawEmail = (searchParams.get("email") || "")
     .replace(/[\u0000-\u001F\u007F-\u009F<>]/g, "")
     .trim()
     .slice(0, 120);
-  const initialEmail = rawEmail.includes("@") ? rawEmail : "abrar@company.com";
+  const initialEmail = rawEmail.includes("@") ? rawEmail : "";
   const rawAgent = (searchParams.get("agent") || "").trim().slice(0, 32);
   const preselectAgent = AGENT_CATALOG.some((a) => a.id === rawAgent)
     ? (rawAgent as AgentBrandId)
@@ -130,14 +228,18 @@ function OnboardingFlowInner() {
   const [polling, setPolling] = useState(false);
   const [connectedSprite, setConnectedSprite] = useState("infinite-sprite-01");
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [statusError, setStatusError] = useState<string | null>(null);
 
   const [showTokenInput, setShowTokenInput] = useState(false);
   const [manualToken, setManualToken] = useState("");
 
-  // Step 2: Core Brain Model + API Key (stored outside Sprite) & Agent Picker
-  const [coreProvider, setCoreProvider] = useState<"gemini" | "anthropic" | "openai">("gemini");
+  // Step 2: Core Brain Model + API Key (320+ models.dev providers, stored outside Sprite)
+  const [providers, setProviders] = useState<ProviderOption[]>(FALLBACK_PROVIDERS);
+  const [providerFilter, setProviderFilter] = useState("");
+  const [coreProvider, setCoreProvider] = useState<string>("gemini");
   const [coreModel, setCoreModel] = useState("gemini-4-neon");
   const [coreApiKey, setCoreApiKey] = useState("");
+  const [brainSaveStatus, setBrainSaveStatus] = useState<string | null>(null);
   const [goalPrompt, setGoalPrompt] = useState("");
   const [selectedAgents, setSelectedAgents] = useState<AgentBrandId[]>(() => {
     const base = AGENT_CATALOG.filter((a) => a.defaultSelected).map((a) => a.id);
@@ -154,22 +256,101 @@ function OnboardingFlowInner() {
 
   // Step 3: Live Launcher State
   const [checkpointLabel, setCheckpointLabel] = useState("Snapshot #1");
+  const [installMode, setInstallMode] = useState<"live_sprite" | "ready_preview">("ready_preview");
   const [liveServices, setLiveServices] = useState<InstalledService[]>([]);
+  const [launchingId, setLaunchingId] = useState<string | null>(null);
+  const [launchFeedback, setLaunchFeedback] = useState<string | null>(null);
+  const [liveStatus, setLiveStatus] = useState<LiveOnboardingStatus>({
+    spriteConnected: false,
+    spriteMode: "unknown",
+    connectorsCount: 0,
+    telegramPaired: false,
+    slackPaired: false,
+    brainReady: false,
+  });
   const [sshCopied, setSshCopied] = useState(false);
   const prefersReduced = useReducedMotion();
+
+  // Load live 320+ provider catalog from Control Plane API
+  useEffect(() => {
+    let active = true;
+    fetch(`${API_URL}/api/brain/providers`, {
+      credentials: "include",
+      signal: AbortSignal.timeout(8_000),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { providers?: ProviderOption[] } | null) => {
+        if (!active || !Array.isArray(data?.providers) || data.providers.length === 0) {
+          return;
+        }
+        setProviders(data.providers);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Load real Sprite + Channels + Brain status when viewing Step 3
+  useEffect(() => {
+    if (step !== 3) return;
+    let active = true;
+    Promise.all([
+      fetch(`${API_URL}/api/sprite/status`, {
+        credentials: "include",
+        signal: AbortSignal.timeout(6_000),
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
+      fetch(`${API_URL}/api/channels/status`, {
+        credentials: "include",
+        signal: AbortSignal.timeout(6_000),
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
+      fetch(`${API_URL}/api/brain/status`, {
+        credentials: "include",
+        signal: AbortSignal.timeout(6_000),
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
+    ]).then(([sprite, channels, brain]) => {
+      if (!active) return;
+      const pairedList = Array.isArray(channels?.paired) ? channels.paired : [];
+      setLiveStatus({
+        spriteConnected: sprite?.mode === "live",
+        spriteMode: typeof sprite?.mode === "string" ? sprite.mode : "offline",
+        connectorsCount: Array.isArray(sprite?.connectors)
+          ? sprite.connectors.length
+          : 0,
+        telegramPaired: pairedList.some(
+          (p: { channel?: string }) => p.channel === "telegram"
+        ),
+        slackPaired: pairedList.some(
+          (p: { channel?: string }) => p.channel === "slack"
+        ),
+        brainReady: Boolean(brain?.ready || brain?.apiKeyConfigured),
+      });
+    });
+    return () => {
+      active = false;
+    };
+  }, [step]);
 
   async function initiateFlyClaim(targetEmail: string) {
     if (starting) return;
     const cleanEmail = targetEmail.trim().slice(0, 254);
     if (!cleanEmail || !cleanEmail.includes("@")) {
-      setStatusMessage("Enter a valid email address to generate a Fly.io code.");
+      setStatusError("Enter your email address to generate a 6-digit Fly.io code.");
       return;
     }
     setStarting(true);
     setStatusMessage(null);
+    setStatusError(null);
     try {
       const res = await fetch(`${API_URL}/api/fly/agent-auth/start`, {
         method: "POST",
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email: cleanEmail }),
         signal: AbortSignal.timeout(10_000),
@@ -182,7 +363,7 @@ function OnboardingFlowInner() {
         return;
       }
       if (data?.error) {
-        setStatusMessage(data.error);
+        setStatusError(data.error);
       }
     } catch {
       // Fallback preview if API isn't running
@@ -196,12 +377,14 @@ function OnboardingFlowInner() {
       userCode: "482-917",
       verificationUri: "https://fly.io/app/sign-up?s=sprites",
       tokenEndpoint: "https://fly.io/oauth2/token",
-      note: "Control Plane offline — showing interactive preview code.",
+      note: "Control Plane offline — showing preview code. Start the API or paste a Fly.io token below.",
     });
   }
 
   useEffect(() => {
-    void initiateFlyClaim(initialEmail);
+    if (initialEmail) {
+      void initiateFlyClaim(initialEmail);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialEmail]);
 
@@ -209,9 +392,11 @@ function OnboardingFlowInner() {
     if (!claim || polling) return;
     setPolling(true);
     setStatusMessage(null);
+    setStatusError(null);
     try {
       const res = await fetch(`${API_URL}/api/fly/agent-auth/poll`, {
         method: "POST",
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           claimToken: claim.claimToken,
@@ -233,14 +418,14 @@ function OnboardingFlowInner() {
         }
         return;
       }
-      setStatusMessage(
+      setStatusError(
         data?.error ||
           data?.message ||
           `Control Plane returned HTTP ${res.status}.`
       );
     } catch {
-      setStatusMessage(
-        "Could not reach Control Plane API — start `pnpm dev:api` and retry."
+      setStatusError(
+        "Could not reach Control Plane API — make sure the backend is running and retry."
       );
     } finally {
       setPolling(false);
@@ -252,14 +437,16 @@ function OnboardingFlowInner() {
     if (polling) return;
     const trimmed = manualToken.trim();
     if (!trimmed) {
-      setStatusMessage("Paste a Fly.io Sprites token (fm2_...) first.");
+      setStatusError("Paste a Fly.io Sprites token (fm2_...) first.");
       return;
     }
     setPolling(true);
     setStatusMessage(null);
+    setStatusError(null);
     try {
       const res = await fetch(`${API_URL}/api/fly/connect-token`, {
         method: "POST",
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ token: trimmed }),
         signal: AbortSignal.timeout(10_000),
@@ -275,14 +462,14 @@ function OnboardingFlowInner() {
         setStatusMessage(data.message || "Connected live Fly.io Sprite!");
         setStep(2);
       } else {
-        setStatusMessage(
+        setStatusError(
           data?.message ||
             data?.error ||
             `Invalid token (HTTP ${res.status}).`
         );
       }
     } catch {
-      setStatusMessage("Start Control Plane API (pnpm dev:api) to verify token.");
+      setStatusError("Could not reach Control Plane API to verify token.");
     } finally {
       setPolling(false);
     }
@@ -349,21 +536,41 @@ function OnboardingFlowInner() {
     if (installing) return;
     setInstalling(true);
     setStatusMessage(null);
+    setStatusError(null);
+    setBrainSaveStatus(null);
     try {
-      // Save Infinite's Core Brain Model + API Key (stored securely outside Sprite)
-      await fetch(`${API_URL}/api/brain/config`, {
+      // 1. Save Infinite's Core Brain Model + API Key (isolated per signed-in user, outside Sprite)
+      const brainRes = await fetch(`${API_URL}/api/brain/config`, {
         method: "PUT",
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           provider: coreProvider,
-          model: coreModel,
+          model: coreModel.trim() || "gemini-4-neon",
           apiKey: coreApiKey.trim() || undefined,
         }),
         signal: AbortSignal.timeout(10_000),
-      }).catch(() => undefined);
+      });
+      const brainData = (await brainRes.json().catch(() => null)) as {
+        error?: string;
+      } | null;
+      if (!brainRes.ok) {
+        setStatusError(
+          brainData?.error ||
+            `Could not save Core Brain config (HTTP ${brainRes.status}). Check your provider/model or API key and retry.`
+        );
+        return;
+      }
+      setBrainSaveStatus(
+        coreApiKey.trim()
+          ? `Saved ${coreProvider} (${coreModel}) + API key outside Sprite.`
+          : `Saved ${coreProvider} (${coreModel}) using Zero-Key Connector.`
+      );
 
+      // 2. Sync selected agent platforms & create Sprite checkpoint
       const res = await fetch(`${API_URL}/api/fly/agents/install`, {
         method: "POST",
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           agents: ["infinite", ...selectedAgents],
@@ -373,29 +580,73 @@ function OnboardingFlowInner() {
       });
       const data = (await res.json().catch(() => null)) as {
         checkpointId?: string;
+        mode?: "live_sprite" | "ready_preview";
         services?: InstalledService[];
         error?: string;
       } | null;
       if (res.ok && data) {
         if (data.checkpointId) setCheckpointLabel(data.checkpointId);
+        if (data.mode) setInstallMode(data.mode);
         if (Array.isArray(data.services) && data.services.length > 0) {
           setLiveServices(data.services);
           setStep(3);
           return;
         }
       } else if (data?.error) {
-        setStatusMessage(data.error);
+        setStatusError(data.error);
         return;
       }
     } catch {
-      setStatusMessage(
-        "Control Plane offline — showing local preview services."
+      setStatusError(
+        "Could not reach Control Plane API — make sure the backend is running so your API key and agents are saved."
       );
+      return;
     } finally {
       setInstalling(false);
     }
     setLiveServices(buildFallbackServices(selectedAgents));
     setStep(3);
+  }
+
+  async function handleOpenPrivateService(svc: InstalledService) {
+    const engine = BRAND_TO_ENGINE[svc.id];
+    if (!engine) {
+      window.open(WEBAPP_URL, "_blank", "noopener,noreferrer");
+      return;
+    }
+    setLaunchingId(svc.id);
+    setLaunchFeedback(null);
+    try {
+      const res = await fetch(`${API_URL}/api/workers/launch-link`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ engine }),
+        signal: AbortSignal.timeout(8_000),
+      });
+      const data = (await res.json().catch(() => null)) as {
+        launchUrl?: string;
+        error?: string;
+      } | null;
+      if (res.ok && data?.launchUrl) {
+        const target = data.launchUrl.startsWith("http")
+          ? data.launchUrl
+          : `${API_URL}${data.launchUrl}`;
+        window.open(target, "_blank", "noopener,noreferrer");
+        setLaunchFeedback(`Opened private owner-only launch link for ${svc.name}.`);
+      } else {
+        setLaunchFeedback(
+          data?.error ||
+            "Sign in with WorkOS inside Infinite Command Center to mint private Sprite links."
+        );
+      }
+    } catch {
+      setLaunchFeedback(
+        "Control Plane offline — open Infinite Command Center to launch private Sprite sessions."
+      );
+    } finally {
+      setLaunchingId(null);
+    }
   }
 
   const displayedServices =
@@ -499,26 +750,33 @@ function OnboardingFlowInner() {
                     type="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
+                    placeholder="you@company.com"
                     aria-label="Fly.io email"
-                    className="h-[38px] min-w-[210px] flex-1 rounded-full border border-[#dcd8cc] bg-[#f7f6f2] px-4 text-[13px] text-[#1c1b18] focus:border-[#1c1b18] focus:outline-none"
+                    className="h-[38px] min-w-[210px] flex-1 rounded-full border border-[#dcd8cc] bg-[#f7f6f2] px-4 text-[13px] text-[#1c1b18] placeholder:text-[#8c897e] focus:border-[#1c1b18] focus:outline-none"
                   />
                   <button
                     type="submit"
                     disabled={starting}
                     className="h-[38px] cursor-pointer rounded-full border border-[#dcd8cc] bg-white px-4 text-[12.5px] font-medium text-[#1c1b18] hover:bg-[#efede7]"
                   >
-                    {starting ? "Generating..." : "Refresh code"}
+                    {starting
+                      ? "Generating..."
+                      : claim
+                        ? "Refresh code"
+                        : "Generate code"}
                   </button>
                 </form>
 
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-[#dcd8cc] bg-[#f7f6f2] px-6 py-5">
                   <span className="font-mono text-[30px] font-semibold tracking-[0.2em] text-[#1c1b18] sm:text-[34px]">
-                    {claim?.userCode || "482-917"}
+                    {claim?.userCode || "···-···"}
                   </span>
                   <span className="font-mono text-[12px] font-medium text-[#0064d4]">
                     {claim?.mode === "fly_live"
                       ? "Live Fly.io code"
-                      : "Expires in 09:42"}
+                      : claim
+                        ? "Preview code"
+                        : "Enter email above"}
                   </span>
                 </div>
 
@@ -546,12 +804,21 @@ function OnboardingFlowInner() {
                   </button>
                 </div>
 
-                <div className="rounded-[10px] bg-[#eff6ff] px-3.5 py-2.5 font-mono text-[11.5px] font-medium text-[#0064d4]">
-                  ●{" "}
-                  {statusMessage ||
-                    claim?.note ||
-                    "Listening for Fly.io approval · 24h auto-refreshing scoped Sprites token"}
-                </div>
+                {statusError ? (
+                  <div
+                    role="alert"
+                    className="rounded-[10px] border border-[#fecaca] bg-[#fef2f2] px-3.5 py-2.5 font-mono text-[11.5px] font-medium text-[#b91c1c]"
+                  >
+                    ● {statusError}
+                  </div>
+                ) : (
+                  <div className="rounded-[10px] bg-[#eff6ff] px-3.5 py-2.5 font-mono text-[11.5px] font-medium text-[#0064d4]">
+                    ●{" "}
+                    {statusMessage ||
+                      claim?.note ||
+                      "Enter your email to generate a 6-digit Fly.io code, or paste a Sprites token below."}
+                  </div>
+                )}
 
                 <div className="border-t border-[#efede7] pt-3">
                   <button
@@ -724,57 +991,81 @@ function OnboardingFlowInner() {
               })}
             </div>
 
-            {/* Core Brain Model & API Key (Stored Securely Outside Sprite) */}
+            {/* Core Brain Model & API Key (320+ models.dev Providers · Stored Outside Sprite) */}
             <div className="flex flex-col gap-4 rounded-[16px] border border-[#e2dfd5] bg-white p-5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <KeyRound className="size-4 text-[#2563eb]" />
                   <h2 className="text-[15px] font-semibold text-[#1c1b18]">
-                    Infinite Core Brain Model &amp; API Key
+                    Infinite Core Brain Model &amp; API Key ({providers.length} providers)
                   </h2>
                 </div>
                 <span className="rounded-full bg-[#dcfce7] px-2.5 py-0.5 font-mono text-[10.5px] font-semibold text-[#15803d]">
-                  Stored outside Sprite · 0 raw keys in VM
+                  Stored outside Sprite · Per-user isolated
                 </span>
               </div>
+
+              {providers.length > 10 && (
+                <input
+                  type="search"
+                  value={providerFilter}
+                  onChange={(e) => setProviderFilter(e.target.value)}
+                  placeholder="Filter 320+ providers (e.g. Gemini, Claude, OpenRouter, DeepSeek, Kimi, Groq)..."
+                  aria-label="Filter model providers"
+                  className="h-[36px] rounded-[10px] border border-[#dcd8cc] bg-[#f7f6f2] px-3 text-[12.5px] text-[#1c1b18] placeholder:text-[#8c897e] focus:border-[#1c1b18] focus:outline-none"
+                />
+              )}
+
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <select
                   aria-label="Core Brain Provider"
                   value={coreProvider}
                   onChange={(e) => {
-                    const next = e.target.value as "gemini" | "anthropic" | "openai";
-                    setCoreProvider(next);
-                    setCoreModel(
-                      next === "gemini"
-                        ? "gemini-4-neon"
-                        : next === "anthropic"
-                          ? "claude-sonnet-4-5"
-                          : "gpt-5.2"
-                    );
+                    const nextId = e.target.value;
+                    setCoreProvider(nextId);
+                    const found = providers.find((p) => p.id === nextId);
+                    if (found?.models?.[0]?.id) {
+                      setCoreModel(found.models[0].id);
+                    }
                   }}
                   className="h-[40px] rounded-[10px] border border-[#dcd8cc] bg-[#f7f6f2] px-3 text-[13px] text-[#1c1b18] focus:border-[#1c1b18] focus:outline-none"
                 >
-                  <option value="gemini">Google Gemini (Recommended)</option>
-                  <option value="anthropic">Anthropic Claude</option>
-                  <option value="openai">OpenAI</option>
+                  {providers
+                    .filter((p) => {
+                      const q = providerFilter.trim().toLowerCase();
+                      if (!q) return true;
+                      return (
+                        p.id.toLowerCase().includes(q) ||
+                        p.name.toLowerCase().includes(q) ||
+                        p.id === coreProvider
+                      );
+                    })
+                    .map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
                 </select>
-                <select
-                  aria-label="Core Brain Model"
-                  value={coreModel}
-                  onChange={(e) => setCoreModel(e.target.value)}
-                  className="h-[40px] rounded-[10px] border border-[#dcd8cc] bg-[#f7f6f2] px-3 text-[13px] text-[#1c1b18] focus:border-[#1c1b18] focus:outline-none"
-                >
-                  {(coreProvider === "gemini"
-                    ? ["gemini-4-neon", "gemini-helium", "gemini-4-hydrogen", "gemini-2.5-pro", "gemini-2.5-flash"]
-                    : coreProvider === "anthropic"
-                      ? ["claude-opus-4-5", "claude-sonnet-4-5", "claude-haiku-4-5"]
-                      : ["gpt-5.2", "gpt-5-mini", "o4-mini"]
-                  ).map((m) => (
-                    <option key={m} value={m}>
-                      {m}
-                    </option>
-                  ))}
-                </select>
+                <div className="flex flex-col gap-1">
+                  <input
+                    list="onboarding-brain-models"
+                    aria-label="Core Brain Model"
+                    value={coreModel}
+                    onChange={(e) => setCoreModel(e.target.value)}
+                    placeholder="Pick or type any model ID"
+                    className="h-[40px] rounded-[10px] border border-[#dcd8cc] bg-[#f7f6f2] px-3 text-[13px] text-[#1c1b18] focus:border-[#1c1b18] focus:outline-none"
+                  />
+                  <datalist id="onboarding-brain-models">
+                    {(
+                      providers.find((p) => p.id === coreProvider)?.models ||
+                      FALLBACK_PROVIDERS[0].models
+                    ).map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name || m.id}
+                      </option>
+                    ))}
+                  </datalist>
+                </div>
                 <input
                   type="password"
                   value={coreApiKey}
@@ -784,6 +1075,20 @@ function OnboardingFlowInner() {
                   className="h-[40px] rounded-[10px] border border-[#dcd8cc] bg-[#f7f6f2] px-3 text-[13px] text-[#1c1b18] placeholder:text-[#8c897e] focus:border-[#1c1b18] focus:outline-none"
                 />
               </div>
+
+              {statusError && (
+                <div
+                  role="alert"
+                  className="rounded-[10px] border border-[#fecaca] bg-[#fef2f2] px-3.5 py-2 font-mono text-[11.5px] font-medium text-[#b91c1c]"
+                >
+                  ● {statusError}
+                </div>
+              )}
+              {brainSaveStatus && !statusError && (
+                <div className="rounded-[10px] bg-[#ecfdf5] px-3.5 py-2 font-mono text-[11.5px] font-medium text-[#15803d]">
+                  ● {brainSaveStatus}
+                </div>
+              )}
             </div>
 
             {/* Compact Obsidian Zero-Key AI Credits + Install Bar */}
@@ -876,7 +1181,12 @@ function OnboardingFlowInner() {
                   </a>
                 </div>
 
-                {/* Separate Live Web Agents (Per-Service HTTPS Sprite URLs) */}
+                {/* Separate Private Sprite Agent Launchers (Owner-Only Signed Links) */}
+                {launchFeedback && (
+                  <div className="rounded-[10px] bg-[#eff6ff] px-3.5 py-2.5 font-mono text-[11.5px] font-medium text-[#0064d4]">
+                    ● {launchFeedback}
+                  </div>
+                )}
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   {separateWebServices.map((svc, idx) => (
                     <motion.div
@@ -894,20 +1204,25 @@ function OnboardingFlowInner() {
                             {svc.name}
                           </span>
                         </div>
-                        <a
-                          href={svc.serviceUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="shrink-0 rounded-full bg-[#efede7] px-3 py-1 text-[12px] font-medium text-[#1c1b18] transition-colors hover:bg-[#e5e2d9]"
+                        <button
+                          type="button"
+                          disabled={launchingId === svc.id}
+                          onClick={() => void handleOpenPrivateService(svc)}
+                          className="shrink-0 cursor-pointer rounded-full bg-[#efede7] px-3 py-1 text-[12px] font-medium text-[#1c1b18] transition-colors hover:bg-[#e5e2d9] disabled:opacity-50"
                         >
-                          Open Live &#8599;
-                        </a>
+                          {launchingId === svc.id
+                            ? "Signing..."
+                            : "Open Private ↗"}
+                        </button>
                       </div>
                       <span className="truncate font-mono text-[11.5px] font-medium text-[#0064d4]">
-                        {svc.serviceUrl}
+                        Private signed link · {connectedSprite}
                       </span>
                       <span className="font-mono text-[11px] text-[#16803c]">
-                        ● {svc.note}
+                        ●{" "}
+                        {installMode === "live_sprite"
+                          ? "Configured on live Sprite · Owner-only token"
+                          : "Manifest synced · Connect Sprite to wake"}
                       </span>
                     </motion.div>
                   ))}
@@ -964,17 +1279,21 @@ function OnboardingFlowInner() {
                 {[
                   {
                     k: "Telegram Bot",
-                    v: "/pair INF-8421 · 1-tap approvals",
-                    action: "Pair",
+                    v: liveStatus.telegramPaired
+                      ? "Paired · 1-tap Firewall approvals active"
+                      : "Generate a one-time pairing code in Settings",
+                    action: liveStatus.telegramPaired ? "Paired" : "Pair",
                     href: WEBAPP_URL,
-                    ok: false,
+                    ok: liveStatus.telegramPaired,
                   },
                   {
                     k: "Slack Workspace",
-                    v: "#launches · Block Kit Firewall",
-                    action: "Connect",
+                    v: liveStatus.slackPaired
+                      ? "Connected · Block Kit Firewall active"
+                      : "Connect Slack in WebApp Settings",
+                    action: liveStatus.slackPaired ? "Connected" : "Connect",
                     href: WEBAPP_URL,
-                    ok: false,
+                    ok: liveStatus.slackPaired,
                   },
                   {
                     k: "Tauri v2 Desktop",
@@ -984,18 +1303,22 @@ function OnboardingFlowInner() {
                     ok: false,
                   },
                   {
-                    k: "Hard Budget Cap",
-                    v: "$5.00 Free Guard (80% @ $4)",
-                    action: "Armed",
+                    k: "Core AI Brain",
+                    v: liveStatus.brainReady
+                      ? `${coreProvider} · ${coreModel}`
+                      : "Configure API key or connector in WebApp",
+                    action: liveStatus.brainReady ? "Ready" : "Configure",
                     href: WEBAPP_URL,
-                    ok: true,
+                    ok: liveStatus.brainReady,
                   },
                   {
-                    k: "Zero-Key Connectors",
-                    v: "0 raw keys inside Sprite VM",
-                    action: "Verified",
+                    k: "Fly.io Sprite & Connectors",
+                    v: liveStatus.spriteConnected
+                      ? `Live Sprite · ${liveStatus.connectorsCount || 5} zero-key connectors`
+                      : `Mode: ${liveStatus.spriteMode} · 0 raw keys in VM`,
+                    action: liveStatus.spriteConnected ? "Live" : "Setup",
                     href: WEBAPP_URL,
-                    ok: true,
+                    ok: liveStatus.spriteConnected,
                   },
                 ].map((item) => (
                   <Link

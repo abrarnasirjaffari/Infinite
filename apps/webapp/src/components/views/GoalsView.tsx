@@ -134,6 +134,7 @@ export function GoalsView({
   onDeleteLesson,
 }: GoalsViewProps) {
   const [teachingOpen, setTeachingOpen] = useState(false);
+  const [toolsExpanded, setToolsExpanded] = useState(false);
   const [pbName, setPbName] = useState("");
   const [pbTriggers, setPbTriggers] = useState("");
   const [pbMarkdown, setPbMarkdown] = useState("");
@@ -293,7 +294,7 @@ export function GoalsView({
                 No active goals yet
               </h2>
               <p className="max-w-[520px] text-[14px] leading-[1.55] text-[var(--ink-secondary)]">
-                Start your first goal in Chat — Gemini PM Brain will plan the
+                Start your first goal in Chat — Infinite will plan the
                 steps, assign CEO/CTO/CFO/CMO workers on your Fly.io Sprite, and
                 save 48-hour undo checkpoints automatically.
               </p>
@@ -351,19 +352,11 @@ export function GoalsView({
                   {task.plan && (
                     <div className="mt-[2px] flex flex-wrap items-center gap-[8px] text-[11.5px] text-[var(--ink-secondary)]">
                       <span className="inline-flex items-center gap-[4px] rounded-full bg-[var(--accent-blue)]/10 px-[8px] py-[2px] font-medium text-[var(--accent-blue)]">
-                        <Cpu className="size-[11px]" />
-                        {task.plan.plannerModel}
+                        <Zap className="size-[11px]" />
+                        Infinite Plan
                       </span>
-                      <span className="inline-flex items-center gap-[4px] rounded-full bg-[var(--bg-subtle)] px-[8px] py-[2px] font-medium text-[var(--ink-primary)]">
-                        <Zap className="size-[11px] text-[var(--accent-green)]" />
-                        Step 1 in {task.plan.firstStepDispatchedMs}ms
-                      </span>
-                      <span>
-                        {task.plan.transport === "sprite_connector"
-                          ? "Zero-Key Sprite Connector"
-                          : brainStatus?.ready
-                            ? "Live Gemini Brain"
-                            : task.plan.transport}
+                      <span className="inline-flex items-center gap-[4px] rounded-full bg-[var(--bg-subtle)] px-[8px] py-[2px] font-medium text-[var(--ink-secondary)]">
+                        Zero-Key Sprite
                       </span>
                     </div>
                   )}
@@ -390,9 +383,9 @@ export function GoalsView({
                   return (
                     <div
                       key={step.id}
-                      className="flex items-start justify-between gap-4 border-b border-[var(--border-subtle)] py-[12px]"
+                      className="flex items-start justify-between gap-4 border-b border-[var(--border-subtle)] py-[14px]"
                     >
-                      <div className="flex items-start gap-[12px]">
+                      <div className="flex min-w-0 items-start gap-[12px]">
                         <div className="pt-[2px]">
                           {isDone ? (
                             <CheckCircle2 className="size-[17px] text-[var(--accent-green)]" />
@@ -402,7 +395,7 @@ export function GoalsView({
                             <Clock className="size-[17px] text-[var(--ink-secondary)]" />
                           )}
                         </div>
-                        <div className="flex flex-col gap-[3px]">
+                        <div className="flex min-w-0 flex-col gap-[4px]">
                           <div className="flex flex-wrap items-center gap-[7px]">
                             <span
                               className={`text-[14.5px] ${
@@ -418,164 +411,105 @@ export function GoalsView({
                             {step.executiveRole && (
                               <RoleBadge role={step.executiveRole} size="xs" />
                             )}
-                            {typeof step.estimatedCostUsd === "number" && (
-                              <span className="text-[11px] text-[var(--ink-secondary)]">
-                                ~${step.estimatedCostUsd.toFixed(2)}
-                              </span>
-                            )}
-                            {typeof step.estimatedMinutes === "number" && (
-                              <span className="text-[11px] text-[var(--ink-secondary)]">
-                                · ~{step.estimatedMinutes}m
-                              </span>
-                            )}
+                            {!isInfraWorkerLabel(step.worker) &&
+                              !step.requiresApproval &&
+                              step.worker && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setEditingStepId((cur) =>
+                                      cur === step.id ? null : step.id
+                                    )
+                                  }
+                                  title="Click to swap platform or model"
+                                  className="inline-flex cursor-pointer items-center rounded-full bg-[var(--bg-subtle)] px-[8px] py-[1.5px] text-[11px] font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--accent-blue)]/12 hover:text-[var(--accent-blue)]"
+                                >
+                                  {step.worker}
+                                </button>
+                              )}
                           </div>
-                          <span className="text-[13px] text-[var(--ink-secondary)]">
+                          <span className="truncate text-[13px] text-[var(--ink-secondary)]">
                             {step.detail}
                           </span>
-                          {!isInfraWorkerLabel(step.worker) &&
-                            !step.requiresApproval &&
-                            step.worker && (() => {
-                              const modeMeta = getExecutionModeMeta(
-                                step.executionMode,
-                                step.fallbackFromNative
-                              );
-                              return (
-                                <div className="mt-[2px] flex flex-col gap-[6px]">
-                                  <div className="flex flex-wrap items-center gap-[6px]">
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setEditingStepId((cur) =>
-                                          cur === step.id ? null : step.id
-                                        )
-                                      }
-                                      title="Click to swap platform, model, or thinking effort live"
-                                      className="inline-flex cursor-pointer items-center gap-[4px] rounded-full bg-[var(--bg-subtle)] px-[8px] py-[1.5px] text-[11px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--accent-blue)]/12 hover:text-[var(--accent-blue)]"
-                                    >
-                                      Using: {step.worker}
-                                      {step.model ? ` · ${step.model}` : ""}
-                                      {step.thinkingEffort ? ` (${step.thinkingEffort})` : ""}
-                                    </button>
-                                    {onMintPrivateLaunchLink && step.engine && (
-                                      <button
-                                        type="button"
-                                        disabled={openingEngine === step.engine}
-                                        onClick={() =>
-                                          void handleOpenLiveWorkspace(
-                                            step.engine as WorkerCliEngine
-                                          )
-                                        }
-                                        title={`Open private ${step.worker} workspace on Sprite`}
-                                        className="inline-flex cursor-pointer items-center gap-[4px] rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-[8px] py-[1.5px] text-[11px] font-medium text-[var(--accent-blue)] transition-colors hover:border-[var(--accent-blue)] hover:bg-[var(--accent-blue)]/8 disabled:opacity-50"
-                                      >
-                                        <ExternalLink className="size-[10.5px]" />
-                                        {openingEngine === step.engine
-                                          ? "Opening…"
-                                          : `Open ${step.worker}`}
-                                      </button>
-                                    )}
-                                    {modeMeta && (
-                                      <span
-                                        className={`inline-flex items-center gap-[4px] rounded-full border px-[7px] py-[1px] text-[10.5px] font-medium ${modeMeta.pillClass}`}
-                                      >
-                                        <span
-                                          className={`size-[5px] rounded-full ${modeMeta.dotClass}`}
-                                          aria-hidden="true"
-                                        />
-                                        {modeMeta.shortLabel}
-                                      </span>
-                                    )}
-                                    {step.selectionReason && (
-                                      <span className="text-[11.5px] text-[var(--ink-secondary)]">
-                                        — {step.selectionReason}
-                                      </span>
-                                    )}
-                                  </div>
-
-                                  {editingStepId === step.id &&
-                                    onSwapStepAssignment && (
-                                      <div className="flex flex-wrap items-center gap-[6px] rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-card)] p-[8px]">
-                                        <select
-                                          aria-label="Swap ticket platform"
-                                          value={step.engine || "claude-code"}
-                                          onChange={(e) => {
-                                            const eng = e.target.value as WorkerCliEngine;
-                                            const p = platformsList.find((x) => x.engine === eng);
-                                            void onSwapStepAssignment(task.id, step.id, {
-                                              engine: eng,
-                                              model: p?.defaultModel,
-                                            });
-                                          }}
-                                          className="rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-app)] px-[7px] py-[4px] text-[11.5px] text-[var(--ink-primary)]"
-                                        >
-                                          {platformsList.map((p) => (
-                                            <option key={p.engine} value={p.engine}>
-                                              {p.label}
-                                            </option>
-                                          ))}
-                                        </select>
-                                        <select
-                                          aria-label="Swap ticket model"
-                                          value={step.model || ""}
-                                          onChange={(e) =>
-                                            void onSwapStepAssignment(task.id, step.id, {
-                                              model: e.target.value,
-                                            })
-                                          }
-                                          className="rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-app)] px-[7px] py-[4px] text-[11.5px] text-[var(--ink-primary)]"
-                                        >
-                                          <option value="">Default model</option>
-                                          {(
-                                            platformsList.find(
-                                              (p) => p.engine === (step.engine || "claude-code")
-                                            )?.availableModels || []
-                                          ).map((m) => (
-                                            <option key={m} value={m}>
-                                              {m}
-                                            </option>
-                                          ))}
-                                        </select>
-                                        <select
-                                          aria-label="Swap ticket thinking effort"
-                                          value={step.thinkingEffort || "medium"}
-                                          onChange={(e) =>
-                                            void onSwapStepAssignment(task.id, step.id, {
-                                              thinkingEffort: e.target.value as ThinkingEffort,
-                                            })
-                                          }
-                                          className="rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-app)] px-[7px] py-[4px] text-[11.5px] capitalize text-[var(--ink-primary)]"
-                                        >
-                                          <option value="low">Low</option>
-                                          <option value="medium">Medium</option>
-                                          <option value="high">High</option>
-                                        </select>
-                                        <button
-                                          type="button"
-                                          onClick={() => setEditingStepId(null)}
-                                          className="cursor-pointer rounded-full bg-[var(--bg-subtle)] px-[8px] py-[3px] text-[11px] font-medium text-[var(--ink-secondary)]"
-                                        >
-                                          Done
-                                        </button>
-                                      </div>
-                                    )}
-                                </div>
-                              );
-                            })()}
+                          {editingStepId === step.id &&
+                            onSwapStepAssignment && (
+                              <div className="mt-[4px] flex flex-wrap items-center gap-[6px] rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-card)] p-[8px]">
+                                <select
+                                  aria-label="Swap ticket platform"
+                                  value={step.engine || "claude-code"}
+                                  onChange={(e) => {
+                                    const eng = e.target.value as WorkerCliEngine;
+                                    const p = platformsList.find((x) => x.engine === eng);
+                                    void onSwapStepAssignment(task.id, step.id, {
+                                      engine: eng,
+                                      model: p?.defaultModel,
+                                    });
+                                  }}
+                                  className="rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-app)] px-[7px] py-[4px] text-[11.5px] text-[var(--ink-primary)]"
+                                >
+                                  {platformsList.map((p) => (
+                                    <option key={p.engine} value={p.engine}>
+                                      {p.label}
+                                    </option>
+                                  ))}
+                                </select>
+                                <select
+                                  aria-label="Swap ticket model"
+                                  value={step.model || ""}
+                                  onChange={(e) =>
+                                    void onSwapStepAssignment(task.id, step.id, {
+                                      model: e.target.value,
+                                    })
+                                  }
+                                  className="rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-app)] px-[7px] py-[4px] text-[11.5px] text-[var(--ink-primary)]"
+                                >
+                                  <option value="">Default model</option>
+                                  {(
+                                    platformsList.find(
+                                      (p) => p.engine === (step.engine || "claude-code")
+                                    )?.availableModels || []
+                                  ).map((m) => (
+                                    <option key={m} value={m}>
+                                      {m}
+                                    </option>
+                                  ))}
+                                </select>
+                                <select
+                                  aria-label="Swap ticket thinking effort"
+                                  value={step.thinkingEffort || "medium"}
+                                  onChange={(e) =>
+                                    void onSwapStepAssignment(task.id, step.id, {
+                                      thinkingEffort: e.target.value as ThinkingEffort,
+                                    })
+                                  }
+                                  className="rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-app)] px-[7px] py-[4px] text-[11.5px] capitalize text-[var(--ink-primary)]"
+                                >
+                                  <option value="low">Low</option>
+                                  <option value="medium">Medium</option>
+                                  <option value="high">High</option>
+                                </select>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingStepId(null)}
+                                  className="cursor-pointer rounded-full bg-[var(--bg-subtle)] px-[8px] py-[3px] text-[11px] font-medium text-[var(--ink-secondary)]"
+                                >
+                                  Done
+                                </button>
+                              </div>
+                            )}
                         </div>
                       </div>
 
                       <span
                         className={`shrink-0 text-[12px] font-medium ${
-                          isWaiting
-                            ? "text-[var(--accent-blue)]"
-                            : "text-[var(--ink-secondary)]"
+                          isDone
+                            ? "text-[var(--accent-green)]"
+                            : isWaiting
+                              ? "text-[var(--accent-blue)]"
+                              : "text-[var(--ink-secondary)]"
                         }`}
                       >
-                        {isWaiting
-                          ? "Waiting"
-                          : step.updatedAt === "Queued"
-                            ? "Next"
-                            : step.updatedAt}
+                        {isDone ? "Done" : isWaiting ? "Waiting" : "Next"}
                       </span>
                     </div>
                   );
@@ -693,63 +627,41 @@ export function GoalsView({
           )}
         </div>
 
-        {/* Right 380px Undo Points + Active Team */}
-        <div className="flex w-full shrink-0 flex-col gap-[24px] lg:w-[380px]">
-          <div className="flex flex-col gap-[14px] rounded-[20px] bg-[var(--bg-subtle)] p-[18px] sm:p-[22px]">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+        {/* Right 360px Fly.io Sprite + Specialist Team */}
+        <div className="flex w-full shrink-0 flex-col gap-[18px] lg:w-[360px]">
+          <div className="flex flex-col gap-[12px] rounded-[20px] bg-[var(--bg-subtle)] p-[18px] sm:p-[20px]">
+            <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <h3 className="text-[15.5px] font-semibold text-[var(--ink-primary)]">
-                  Undo points (48h resilient)
+                <h3 className="text-[15px] font-semibold text-[var(--ink-primary)]">
+                  Fly.io Sprite
                 </h3>
-                {spriteStatus?.mode === "live" && (
-                  <span className="rounded-full bg-[var(--accent-green)]/15 px-2 py-0.5 text-[11px] font-semibold text-[var(--accent-green)]">
-                    Live Sprite
-                  </span>
-                )}
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent-green)]/15 px-2.5 py-0.5 text-[11px] font-semibold text-[var(--accent-green)]">
+                  <span className="size-1.5 rounded-full bg-[var(--accent-green)]" />
+                  {spriteStatus?.spriteName || task?.spriteName || "infinite-sprite-01"}
+                </span>
               </div>
-              <div className="flex items-center gap-[6px]">
-                <button
-                  type="button"
-                  disabled={!task}
-                  onClick={onRecoverTask}
-                  title="Run NOCA safe crash recovery / auto-resume"
-                  className="shrink-0 cursor-pointer rounded-full bg-[var(--bg-card)] px-[10px] py-[5px] text-[11.5px] font-medium text-[var(--accent-blue)] transition-colors hover:bg-[var(--bg-active-row)] disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  Auto-Resume
-                </button>
-                <button
-                  type="button"
-                  disabled={!task}
-                  onClick={onSaveCheckpoint}
-                  className="shrink-0 cursor-pointer rounded-full bg-[var(--bg-card)] px-[11px] py-[5px] text-[11.5px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)] disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  + Checkpoint
-                </button>
-              </div>
+              <button
+                type="button"
+                disabled={!task}
+                onClick={onSaveCheckpoint}
+                className="shrink-0 cursor-pointer rounded-full bg-[var(--bg-card)] px-[10px] py-[4px] text-[11.5px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                + Snapshot
+              </button>
             </div>
-            <p className="text-[13px] leading-[1.48] text-[var(--ink-secondary)]">
-              Every step saves a restore point + pause-proof budget ledger on{" "}
-              <span className="font-medium text-[var(--ink-primary)]">
-                {spriteStatus?.spriteName || task?.spriteName || "Fly.io Sprite"}
-              </span>{" "}
-              so safe steps auto-resume while risky actions stay held.
-            </p>
             {task?.resilience && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] bg-[var(--bg-card)] px-[11px] py-[7px] text-[11.5px]">
-                <span className="text-[var(--ink-secondary)]">
-                  48h Ledger:{" "}
-                  <strong className="font-medium text-[var(--ink-primary)]">
+              <div className="flex items-center justify-between gap-2 rounded-[10px] bg-[var(--bg-card)] px-[11px] py-[7px] text-[11.5px]">
+                <span className="tabular-nums text-[var(--ink-secondary)]">
+                  48h Ledger{" "}
+                  <strong className="font-semibold text-[var(--ink-primary)]">
                     ${task.resilience.budgetLedger.spentUsd.toFixed(2)} / $
                     {task.resilience.budgetLedger.budgetCapUsd.toFixed(2)}
                   </strong>
-                  {task.resilience.recoveryCount > 0
-                    ? ` · ${task.resilience.recoveryCount} recovery`
-                    : ""}
                 </span>
                 <span className="font-medium text-[var(--accent-green)]">
                   {task.resilience.persistedToSpriteDisk
-                    ? "Sprite + Disk Synced"
-                    : "Disk Persisted"}
+                    ? "Synced"
+                    : "Saved"}
                 </span>
               </div>
             )}
@@ -758,25 +670,25 @@ export function GoalsView({
               ? spriteStatus.checkpoints
               : task?.checkpoints ?? []
             )
-              .slice(0, 4)
+              .slice(0, 2)
               .map((ckpt) => (
               <div
                 key={ckpt.id}
-                className="flex items-center justify-between gap-3 rounded-[12px] bg-[var(--bg-card)] p-[12px]"
+                className="flex items-center justify-between gap-3 rounded-[12px] bg-[var(--bg-card)] px-[12px] py-[10px]"
               >
                 <div className="min-w-0">
-                  <div className="text-[13px] font-semibold text-[var(--ink-primary)]">
+                  <div className="text-[12.5px] font-semibold text-[var(--ink-primary)]">
                     {ckpt.label}
                   </div>
-                  <div className="truncate text-[11.5px] text-[var(--ink-secondary)]">
-                    {ckpt.note} · {ckpt.createdAt}
+                  <div className="truncate text-[11px] text-[var(--ink-secondary)]">
+                    {ckpt.note.replace(/^task_[a-z0-9]+:\s*/i, "")}
                   </div>
                 </div>
                 <button
                   type="button"
                   disabled={!task}
                   onClick={() => onRestoreCheckpoint(ckpt.id)}
-                  className="shrink-0 cursor-pointer rounded-full bg-[var(--bg-subtle)] px-[12px] py-[6px] text-[12px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)] disabled:cursor-not-allowed disabled:opacity-50"
+                  className="shrink-0 cursor-pointer rounded-full bg-[var(--bg-subtle)] px-[11px] py-[5px] text-[11.5px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)] disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   Restore
                 </button>
@@ -784,179 +696,142 @@ export function GoalsView({
             ))}
           </div>
 
-          <div className="flex flex-col gap-[10px] rounded-[20px] border border-[var(--border-card)] bg-[var(--bg-card)] p-[22px]">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="text-[15.5px] font-semibold text-[var(--ink-primary)]">
-                Executive team (PM Brain)
+          <div className="flex flex-col gap-[8px] rounded-[20px] border border-[var(--border-card)] bg-[var(--bg-card)] p-[20px]">
+            <div className="flex items-center justify-between gap-2 pb-[2px]">
+              <h3 className="text-[15px] font-semibold text-[var(--ink-primary)]">
+                Specialist Team
               </h3>
               <span className="text-[11.5px] font-medium text-[var(--ink-secondary)]">
-                {task?.workers.length ?? 0} roles
+                {task?.workers.length ?? 0} active
               </span>
             </div>
             {!task || task.workers.length === 0 ? (
               <p className="text-[12.5px] text-[var(--ink-secondary)]">
-                CEO, CTO, CFO &amp; CMO roles will be assigned automatically
-                when you start a goal.
+                Specialist roles will appear automatically when a goal starts.
               </p>
             ) : (
               task.workers.map((worker) => (
                 <div
                   key={worker.id}
-                  className="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] py-[7px] last:border-b-0"
+                  className="flex flex-col gap-[6px] border-b border-[var(--border-subtle)] py-[8px] last:border-b-0"
                 >
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-[6px]">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-[7px]">
                       {worker.executiveRole && (
                         <RoleBadge role={worker.executiveRole} size="xs" />
                       )}
-                      <span className="truncate text-[13px] font-medium text-[var(--ink-primary)]">
-                        {worker.role.replace(/^(CEO|CTO|CFO|CMO)\s*·\s*/i, "")}{" "}
-                        · {worker.engine}
-                        {worker.model ? ` (${worker.model})` : ""}
-                      </span>
-                      {onSwapWorkerAssignment && task && (
+                      <div className="min-w-0">
+                        <div className="truncate text-[13px] font-medium text-[var(--ink-primary)]">
+                          {worker.role.replace(/^(CEO|CTO|CFO|CMO)\s*·\s*/i, "")}
+                        </div>
                         <button
                           type="button"
                           onClick={() =>
+                            onSwapWorkerAssignment &&
                             setEditingWorkerId((cur) =>
                               cur === worker.id ? null : worker.id
                             )
                           }
-                          className="cursor-pointer rounded-full bg-[var(--bg-subtle)] px-[7px] py-[1px] text-[10px] font-medium text-[var(--accent-blue)] hover:bg-[var(--accent-blue)]/12"
+                          className="cursor-pointer text-[11px] text-[var(--ink-secondary)] hover:text-[var(--accent-blue)]"
                         >
-                          Swap
+                          {worker.engine}
                         </button>
-                      )}
-                      {(() => {
-                        const modeMeta = getExecutionModeMeta(
-                          worker.executionMode
-                        );
-                        return modeMeta ? (
-                          <span
-                            className={`inline-flex items-center rounded-full border px-[6px] py-[0.5px] text-[10px] font-medium ${modeMeta.pillClass}`}
-                          >
-                            {modeMeta.shortLabel}
-                          </span>
-                        ) : null;
-                      })()}
+                      </div>
                     </div>
-                    {editingWorkerId === worker.id &&
-                      onSwapWorkerAssignment &&
-                      task && (
-                        <div className="mt-[6px] flex flex-wrap items-center gap-[5px]">
-                          <select
-                            aria-label="Swap worker platform"
-                            defaultValue=""
-                            onChange={(e) => {
-                              if (!e.target.value) return;
-                              const eng = e.target.value as WorkerCliEngine;
-                              const p = platformsList.find((x) => x.engine === eng);
-                              void onSwapWorkerAssignment(task.id, worker.id, {
-                                engine: eng,
-                                model: p?.defaultModel,
-                              });
-                              setEditingWorkerId(null);
-                            }}
-                            className="rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-app)] px-[6px] py-[3px] text-[11px] text-[var(--ink-primary)]"
-                          >
-                            <option value="">Swap platform…</option>
-                            {platformsList.map((p) => (
-                              <option key={p.engine} value={p.engine}>
-                                {p.label}
-                              </option>
-                            ))}
-                          </select>
-                          <select
-                            aria-label="Swap worker effort"
-                            value={worker.thinkingEffort || "medium"}
-                            onChange={(e) =>
-                              void onSwapWorkerAssignment(task.id, worker.id, {
-                                thinkingEffort: e.target.value as ThinkingEffort,
-                              })
-                            }
-                            className="rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-app)] px-[6px] py-[3px] text-[11px] capitalize text-[var(--ink-primary)]"
-                          >
-                            <option value="low">Low</option>
-                            <option value="medium">Medium</option>
-                            <option value="high">High</option>
-                          </select>
+                    <div className="shrink-0 text-right">
+                      <div className="text-[12px] font-medium text-[var(--accent-green)]">
+                        {worker.status === "done" ? "Done" : "Active"}
+                      </div>
+                      {typeof worker.budgetUsd === "number" && (
+                        <div className="tabular-nums text-[10.5px] text-[var(--ink-secondary)]">
+                          ${worker.costUsd.toFixed(2)}
                         </div>
                       )}
-                    {worker.selectionReason && (
-                      <p className="mt-[2px] text-[11px] text-[var(--accent-blue)]">
-                        {worker.selectionReason}
-                      </p>
-                    )}
-                    {worker.responsibility && (
-                      <p className="mt-[2px] truncate text-[11.5px] text-[var(--ink-secondary)]">
-                        {worker.responsibility}
-                      </p>
-                    )}
-                  </div>
-                  <div className="shrink-0 text-right">
-                    <div className="text-[12.5px] font-medium text-[var(--accent-green)]">
-                      {worker.status === "done" ? "Done" : worker.status}
                     </div>
-                    {typeof worker.budgetUsd === "number" && (
-                      <div className="text-[11px] text-[var(--ink-secondary)]">
-                        ${worker.costUsd.toFixed(2)} / $
-                        {worker.budgetUsd.toFixed(2)}
+                  </div>
+                  {editingWorkerId === worker.id &&
+                    onSwapWorkerAssignment &&
+                    task && (
+                      <div className="flex flex-wrap items-center gap-[5px]">
+                        <select
+                          aria-label="Swap worker platform"
+                          defaultValue=""
+                          onChange={(e) => {
+                            if (!e.target.value) return;
+                            const eng = e.target.value as WorkerCliEngine;
+                            const p = platformsList.find((x) => x.engine === eng);
+                            void onSwapWorkerAssignment(task.id, worker.id, {
+                              engine: eng,
+                              model: p?.defaultModel,
+                            });
+                            setEditingWorkerId(null);
+                          }}
+                          className="rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-app)] px-[6px] py-[3px] text-[11px] text-[var(--ink-primary)]"
+                        >
+                          <option value="">Swap platform…</option>
+                          {platformsList.map((p) => (
+                            <option key={p.engine} value={p.engine}>
+                              {p.label}
+                            </option>
+                          ))}
+                        </select>
+                        <select
+                          aria-label="Swap worker effort"
+                          value={worker.thinkingEffort || "medium"}
+                          onChange={(e) =>
+                            void onSwapWorkerAssignment(task.id, worker.id, {
+                              thinkingEffort: e.target.value as ThinkingEffort,
+                            })
+                          }
+                          className="rounded-[7px] border border-[var(--border-subtle)] bg-[var(--bg-app)] px-[6px] py-[3px] text-[11px] capitalize text-[var(--ink-primary)]"
+                        >
+                          <option value="low">Low</option>
+                          <option value="medium">Medium</option>
+                          <option value="high">High</option>
+                        </select>
                       </div>
                     )}
-                  </div>
                 </div>
               ))
             )}
           </div>
 
-          {/* Sprite Worker CLIs & Teach Mode SKILL.md Playbooks */}
-          <div className="flex flex-col gap-[12px] rounded-[20px] border border-[var(--border-card)] bg-[var(--bg-card)] p-[22px]">
+          {/* Compact Sprite Workers + Collapsible Workspace Tools */}
+          <div className="flex flex-col gap-[12px] rounded-[20px] border border-[var(--border-card)] bg-[var(--bg-card)] p-[20px]">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-[7px]">
-                <Terminal className="size-[15px] text-[var(--accent-blue)]" />
-                <h3 className="text-[15px] font-semibold text-[var(--ink-primary)]">
-                  Sprite Worker CLIs
+                <Terminal className="size-[14.5px] text-[var(--accent-blue)]" />
+                <h3 className="text-[14.5px] font-semibold text-[var(--ink-primary)]">
+                  Sprite Workers
                 </h3>
               </div>
-              <span className="inline-flex items-center gap-[4px] rounded-full bg-[var(--bg-subtle)] px-[8px] py-[2px] text-[11px] font-medium text-[var(--ink-secondary)]">
-                <Lock className="size-[10.5px]" />
-                {workerStatus?.activeLocks.length ?? 0} step locks
+              <span className="rounded-full bg-[var(--bg-subtle)] px-[8px] py-[2px] text-[10.5px] font-medium text-[var(--ink-secondary)]">
+                0 raw keys
               </span>
             </div>
 
-            <div className="flex flex-wrap gap-[6px]">
+            <div className="flex flex-wrap gap-[5px]">
               {(
                 workerStatus?.clis || [
                   { engine: "claude-code", label: "Claude Code", installed: true, enabled: true },
                   { engine: "opencode", label: "OpenCode", installed: false, enabled: true },
                   { engine: "antigravity", label: "Antigravity", installed: true, enabled: true },
                   { engine: "codex", label: "Codex", installed: true, enabled: true },
-                  { engine: "cursor", label: "Cursor", installed: false, enabled: false },
-                  { engine: "openclaw", label: "OpenClaw", installed: false, enabled: true },
-                  { engine: "hermes", label: "Hermes Agent", installed: false, enabled: true },
                   { engine: "gemini", label: "Gemini", installed: true, enabled: true },
                 ]
-              ).map((cli) => (
+              )
+                .filter((c) => c.enabled !== false)
+                .slice(0, 6)
+                .map((cli) => (
                 <span
                   key={cli.engine}
-                  title={
-                    cli.installed
-                      ? `${cli.label} installed inside Sprite`
-                      : `${cli.label} ready via Zero-Key Sprite Connector`
-                  }
-                  className={`inline-flex items-center gap-[5px] rounded-full border px-[10px] py-[4px] text-[11.5px] ${
-                    cli.enabled === false
-                      ? "border-[var(--border-subtle)] bg-transparent text-[var(--ink-secondary)] opacity-70"
-                      : "border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--ink-primary)]"
-                  }`}
+                  className="inline-flex items-center gap-[5px] rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-[9px] py-[3px] text-[11px] text-[var(--ink-primary)]"
                 >
                   <span
-                    className={`size-[6px] rounded-full ${
+                    className={`size-[5.5px] rounded-full ${
                       cli.installed
                         ? "bg-[var(--accent-green)]"
-                        : cli.enabled === false
-                          ? "bg-[var(--ink-secondary)]/40"
-                          : "bg-[var(--accent-blue)]"
+                        : "bg-[var(--accent-blue)]"
                     }`}
                   />
                   {cli.label}
@@ -964,30 +839,33 @@ export function GoalsView({
               ))}
             </div>
 
-            <div className="flex items-center justify-between text-[11.5px] text-[var(--ink-secondary)]">
-              <span>
-                Git Bot:{" "}
-                <strong className="font-medium text-[var(--ink-primary)]">
-                  {workerStatus?.gitBotIdentity.handle || "infinite[bot]"}
-                </strong>
-              </span>
-              <span>0 raw keys in Sprite</span>
+            <div className="flex items-center justify-between border-t border-[var(--border-subtle)] pt-[10px] text-[11.5px] text-[var(--ink-secondary)]">
+              <span>Pinecone Memory · {lessons.length > 0 ? `${lessons.length} lessons` : "Synced"}</span>
+              <button
+                type="button"
+                onClick={() => setToolsExpanded((v) => !v)}
+                className="cursor-pointer font-medium text-[var(--accent-blue)] hover:underline"
+              >
+                {toolsExpanded ? "Hide tools" : "Tools"}
+              </button>
             </div>
 
-            <div className="border-t border-[var(--border-subtle)] pt-[10px]">
-              <div className="mb-[8px] flex items-center justify-between gap-2">
-                <div className="flex items-center gap-[6px] text-[13px] font-semibold text-[var(--ink-primary)]">
-                  <BookOpen className="size-[13.5px] text-[var(--accent-blue)]" />
-                  <span>Teach Mode (SKILL.md)</span>
+            {toolsExpanded && (
+              <>
+              <div className="border-t border-[var(--border-subtle)] pt-[10px]">
+                <div className="mb-[8px] flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-[6px] text-[13px] font-semibold text-[var(--ink-primary)]">
+                    <BookOpen className="size-[13.5px] text-[var(--accent-blue)]" />
+                    <span>Teach Mode (SKILL.md)</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setTeachingOpen((v) => !v)}
+                    className="cursor-pointer rounded-full bg-[var(--bg-subtle)] px-[10px] py-[4px] text-[11.5px] font-medium text-[var(--ink-primary)] hover:bg-[var(--bg-active-row)]"
+                  >
+                    {teachingOpen ? "Close" : "+ Teach"}
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setTeachingOpen((v) => !v)}
-                  className="cursor-pointer rounded-full bg-[var(--bg-subtle)] px-[10px] py-[4px] text-[11.5px] font-medium text-[var(--ink-primary)] hover:bg-[var(--bg-active-row)]"
-                >
-                  {teachingOpen ? "Close" : "+ Teach"}
-                </button>
-              </div>
 
               {teachingOpen && (
                 <form
@@ -1216,6 +1094,8 @@ export function GoalsView({
                 )}
               </div>
             </div>
+              </>
+            )}
           </div>
         </div>
       </div>

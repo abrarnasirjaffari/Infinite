@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type {
   DeepgramVoiceStatus,
   LiveCallAgentPhase,
@@ -59,6 +60,37 @@ interface SpeechRecLike {
   onend: (() => void) | null;
   start: () => void;
   stop: () => void;
+}
+
+function SmoothCaption({
+  text,
+  msPerWord = 58,
+  className = "",
+}: {
+  text: string;
+  msPerWord?: number;
+  className?: string;
+}) {
+  const words = useMemo(() => text.trim().split(/\s+/).filter(Boolean), [text]);
+  const [visibleCount, setVisibleCount] = useState(1);
+
+  useEffect(() => {
+    setVisibleCount((prev) => Math.min(Math.max(1, prev), words.length));
+  }, [words.length]);
+
+  useEffect(() => {
+    if (visibleCount >= words.length) return;
+    const id = window.setTimeout(() => {
+      setVisibleCount((c) => Math.min(words.length, c + 1));
+    }, msPerWord);
+    return () => window.clearTimeout(id);
+  }, [visibleCount, words.length, msPerWord]);
+
+  return (
+    <span className={className}>
+      {words.slice(0, visibleCount).join(" ")}
+    </span>
+  );
 }
 
 export function VoiceAssistantBar({
@@ -480,97 +512,250 @@ export function VoiceAssistantBar({
       error: callNote || "Connection error",
     };
 
-    const barHeights = [0.35, 0.75, 1, 0.65, 0.4];
+    const orbScale =
+      callPhase === "speaking"
+        ? 1.05
+        : !micMuted && micAvailable
+          ? 1 + Math.min(0.14, micLevel * 0.22)
+          : 1;
 
-    return (
+    const orbCoreGradient =
+      callPhase === "error"
+        ? "radial-gradient(circle at 34% 30%, #fda4af 0%, #ef4444 48%, #991b1b 100%)"
+        : callPhase === "thinking"
+          ? "radial-gradient(circle at 34% 30%, #c7d2fe 0%, #6366f1 46%, #312e81 100%)"
+          : callPhase === "speaking"
+            ? "radial-gradient(circle at 32% 28%, #bae6fd 0%, #2563eb 45%, #1d4ed8 76%, #1e3a8a 100%)"
+            : "radial-gradient(circle at 32% 28%, #e0f2fe 0%, #38bdf8 34%, #0084ff 68%, #1d4ed8 100%)";
+
+    const orbGlowColor =
+      callPhase === "error"
+        ? "rgba(239, 68, 68, 0.24)"
+        : callPhase === "thinking"
+          ? "rgba(99, 102, 241, 0.24)"
+          : callPhase === "speaking"
+            ? "rgba(37, 99, 235, 0.30)"
+            : "rgba(0, 132, 255, 0.22)";
+
+    const liveStatusShort: Record<LiveCallAgentPhase, string> = {
+      connecting: "Connecting",
+      listening: micMuted ? "Muted" : "Listening",
+      thinking: "Thinking",
+      speaking: "Speaking",
+      fallback: "Live Text",
+      error: "Disconnected",
+    };
+
+    const recentTurns = callTurns.slice(-4);
+    const stageHost =
+      typeof document !== "undefined"
+        ? document.getElementById("infinite-live-call-stage")
+        : null;
+
+    const liveStageContent = (
       <div
         role="dialog"
         aria-label="Live Call with Infinite"
-        className="fixed bottom-[70px] left-1/2 z-50 w-[min(660px,calc(100vw-24px))] -translate-x-1/2 rounded-[24px] border border-[var(--border-card)] bg-[var(--bg-card)] p-3.5 shadow-2xl sm:bottom-6 sm:w-[min(660px,calc(100vw-32px))] sm:p-4"
+        className={
+          stageHost
+            ? "flex h-full w-full max-w-[680px] flex-col items-center justify-between py-8 sm:py-12"
+            : "fixed inset-0 z-50 flex flex-col items-center justify-between bg-[var(--bg-app)]/95 px-6 py-12 backdrop-blur-md"
+        }
       >
-        {/* Live Call Top Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex min-w-0 items-center gap-3">
-            <div
-              className={`relative flex size-10 shrink-0 items-center justify-center rounded-full text-white transition-colors ${
-                callPhase === "speaking"
-                  ? "bg-[var(--accent-blue)]"
+        {/* Quiet Top Meta Eyebrow */}
+        <div className="flex items-center gap-2.5 text-[12px] font-medium tracking-[0.01em] text-[var(--ink-secondary)]">
+          <span
+            className={`size-2 rounded-full ${
+              callPhase === "error"
+                ? "bg-[var(--accent-red)]"
+                : callPhase === "speaking"
+                  ? "bg-[var(--accent-blue)] animate-pulse"
                   : callPhase === "thinking"
-                    ? "bg-amber-500"
-                    : callPhase === "error"
-                      ? "bg-[var(--accent-red)]"
-                      : "bg-[var(--accent-green)]"
-              }`}
-            >
-              <Phone className="size-4" />
-              {(callPhase === "listening" || callPhase === "speaking") && (
-                <span className="absolute -right-0.5 -top-0.5 size-2.5 rounded-full border-2 border-[var(--bg-card)] bg-[var(--accent-green)]" />
-              )}
-            </div>
+                    ? "bg-indigo-500 animate-pulse"
+                    : "bg-[var(--accent-green)] animate-pulse"
+            }`}
+          />
+          <span className="text-[var(--ink-primary)] font-semibold">
+            {liveStatusShort[callPhase]}
+          </span>
+          <span className="opacity-40">·</span>
+          <span>
+            {callProvider === "deepgram_voice_agent"
+              ? "Deepgram Flux v2"
+              : "Live Voice"}
+          </span>
+          <span className="opacity-40">·</span>
+          <span className="tabular-nums font-mono text-[11.5px]">
+            {formattedCallTime}
+          </span>
+        </div>
 
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-[14px] font-semibold text-[var(--ink-primary)]">
-                  Live Call with Infinite
-                </span>
-                <span className="rounded-full bg-[var(--bg-success-soft)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--accent-green)]">
-                  {callProvider === "deepgram_voice_agent"
-                    ? `Deepgram Flux v2 · ${formattedCallTime}`
-                    : `Live Fallback · ${formattedCallTime}`}
-                </span>
-              </div>
-              <p className="truncate text-[11.5px] text-[var(--ink-secondary)]">
-                {phaseLabel[callPhase]}
-              </p>
+        {/* Centerpiece: Sculpted Voice Orb + Borderless Live Captions */}
+        <div className="my-auto flex w-full flex-col items-center gap-9 py-6">
+          {/* ElevenLabs / Antigravity Sculpted Luminous Voice Orb */}
+          <div className="relative flex size-[176px] items-center justify-center">
+            {/* Soft outer breathing halo */}
+            <div
+              className="pointer-events-none absolute inset-[-18px] rounded-full blur-2xl transition-all duration-300"
+              style={{
+                background: orbGlowColor,
+                animation: "infiniteOrbBreathe 3.4s ease-in-out infinite",
+              }}
+            />
+            {/* Delicate concentric acoustic ring */}
+            <div
+              className="pointer-events-none absolute inset-[-4px] rounded-full border border-[var(--accent-blue)]/20 transition-transform duration-150"
+              style={{
+                transform: `scale(${(orbScale * 1.06).toFixed(3)})`,
+              }}
+            />
+            {/* Main fluid sphere */}
+            <div
+              className="relative size-[144px] overflow-hidden rounded-full transition-transform duration-150 ease-out"
+              style={{
+                transform: `scale(${orbScale.toFixed(3)})`,
+                background: orbCoreGradient,
+                boxShadow: `0 22px 60px ${orbGlowColor}, inset 0 2px 18px rgba(255,255,255,0.62)`,
+              }}
+            >
+              {/* Rotating fluid silk highlight */}
+              <div
+                className="pointer-events-none absolute inset-[-22%] rounded-full opacity-75 mix-blend-screen"
+                style={{
+                  background:
+                    "conic-gradient(from 0deg at 50% 50%, rgba(255,255,255,0.65) 0deg, rgba(125,211,252,0.12) 110deg, rgba(255,255,255,0.48) 210deg, rgba(59,130,246,0.08) 310deg, rgba(255,255,255,0.65) 360deg)",
+                  filter: "blur(14px)",
+                  animation:
+                    callPhase === "speaking"
+                      ? "infiniteOrbSpin 3.6s linear infinite"
+                      : "infiniteOrbSpin 7.5s linear infinite",
+                }}
+              />
+              {/* Crisp top-left glass specular */}
+              <div
+                className="pointer-events-none absolute left-[18%] top-[14%] h-[34%] w-[44%] rounded-full opacity-70 blur-[6px]"
+                style={{
+                  background:
+                    "radial-gradient(ellipse at center, rgba(255,255,255,0.92) 0%, rgba(255,255,255,0) 75%)",
+                }}
+              />
             </div>
           </div>
 
-          {/* Live Audio Controls */}
-          <div className="flex shrink-0 items-center gap-1.5">
-            {/* Compact 5-bar Live Waveform */}
-            <div
-              className="mr-1 hidden h-6 items-center gap-[2.5px] sm:flex"
-              aria-hidden="true"
-            >
-              {barHeights.map((weight, idx) => {
-                const activeScale =
-                  callPhase === "speaking"
-                    ? 0.55 + ((idx % 2) * 0.35)
-                    : !micMuted && micAvailable
-                      ? Math.max(0.18, Math.min(1, micLevel * weight * 1.4))
-                      : 0.16;
-                return (
-                  <span
-                    key={idx}
-                    style={{
-                      height: `${Math.round(activeScale * 22)}px`,
-                    }}
-                    className={`w-[3px] rounded-full transition-all duration-75 ${
-                      callPhase === "speaking"
-                        ? "animate-pulse bg-[var(--accent-blue)]"
-                        : "bg-[var(--accent-green)]"
-                    }`}
-                  />
-                );
-              })}
-            </div>
+          {/* Borderless Editorial Live Captions */}
+          <div className="flex min-h-[140px] w-full max-w-[560px] flex-col items-center justify-start gap-4 px-4 text-center">
+            {recentTurns.length === 0 && callTools.length === 0 ? (
+              <p className="text-[18px] font-medium tracking-[-0.015em] text-[var(--ink-secondary)]">
+                {callPhase === "connecting"
+                  ? "Connecting voice channel…"
+                  : "Speak naturally — I'm listening."}
+              </p>
+            ) : (
+              <>
+                {recentTurns.map((turn, idx) => {
+                  const isLatest = idx === recentTurns.length - 1;
+                  const isUser = turn.role === "user";
+                  return (
+                    <div
+                      key={turn.id}
+                      style={{ animation: "infiniteCaptionFade 260ms ease-out both" }}
+                      className={`flex max-w-[540px] flex-col items-center gap-1 transition-opacity duration-300 ${
+                        isLatest ? "opacity-100" : "opacity-45"
+                      }`}
+                    >
+                      <span
+                        data-speaker={isUser ? "user" : "assistant"}
+                        className={`text-[11px] font-medium tracking-[0.04em] uppercase ${
+                          isUser
+                            ? "text-[var(--accent-blue)]"
+                            : "text-[var(--ink-secondary)]"
+                        }`}
+                      >
+                        {isUser ? "You" : "Infinite"}
+                      </span>
+                      <p
+                        className={`leading-[1.48] tracking-[-0.012em] ${
+                          isUser
+                            ? "text-[19px] font-medium text-[var(--ink-primary)]"
+                            : "text-[16.5px] font-normal text-[var(--ink-primary)]/85"
+                        }`}
+                      >
+                        <SmoothCaption
+                          text={turn.content}
+                          msPerWord={isUser ? 48 : 56}
+                        />
+                      </p>
+                    </div>
+                  );
+                })}
+                {callTools.slice(-2).map((tool) => (
+                  <div
+                    key={tool.id}
+                    style={{ animation: "infiniteCaptionFade 240ms ease-out both" }}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3 py-1 text-[11.5px] text-[var(--ink-secondary)] shadow-2xs"
+                  >
+                    {tool.name === "decide_approval_firewall" ? (
+                      <Shield className="size-3.5 shrink-0 text-[var(--accent-blue)]" />
+                    ) : (
+                      <CheckCircle2 className="size-3.5 shrink-0 text-[var(--accent-green)]" />
+                    )}
+                    <span className="font-medium text-[var(--ink-primary)]">
+                      {tool.name.replace(/_/g, " ")}
+                    </span>
+                    <span className="max-w-[260px] truncate">{tool.summary}</span>
+                  </div>
+                ))}
+                <div ref={callFeedEndRef} />
+              </>
+            )}
+          </div>
+        </div>
 
+        {/* Minimal Floating Bottom Call Controls (ElevenLabs / Antigravity style) */}
+        <div className="flex flex-col items-center gap-3">
+          {!micAvailable && (
+            <div className="flex w-[min(460px,calc(100vw-48px))] items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-4 py-2 shadow-xs">
+              <input
+                type="text"
+                value={callInput}
+                onChange={(e) => setCallInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    handleSendLiveCallText();
+                  }
+                }}
+                placeholder="Mic unavailable — type mid-call..."
+                className="min-w-0 flex-1 bg-transparent text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)] focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={!callInput.trim() || callPhase === "connecting" || callPhase === "error"}
+                onClick={() => handleSendLiveCallText()}
+                className="cursor-pointer rounded-full bg-[var(--accent-blue)] px-3.5 py-1 text-[12px] font-semibold text-white hover:bg-[var(--accent-blue-hover)] disabled:opacity-45"
+              >
+                Send
+              </button>
+            </div>
+          )}
+
+          <div className="flex items-center gap-2.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)]/90 px-3 py-2 shadow-[0_10px_30px_rgba(15,23,42,0.06)] backdrop-blur-md">
             <button
               type="button"
               onClick={toggleCallMicMute}
               disabled={!micAvailable}
               title={micMuted ? "Unmute microphone" : "Mute microphone"}
               aria-label={micMuted ? "Unmute microphone" : "Mute microphone"}
-              className={`flex size-8 cursor-pointer items-center justify-center rounded-full transition-colors disabled:opacity-40 ${
+              className={`flex size-10 cursor-pointer items-center justify-center rounded-full transition-colors disabled:opacity-40 ${
                 micMuted
                   ? "bg-[var(--bg-danger-soft)] text-[var(--accent-red)]"
                   : "bg-[var(--bg-subtle)] text-[var(--ink-primary)] hover:bg-[var(--bg-active-row)]"
               }`}
             >
               {micMuted ? (
-                <MicOff className="size-3.5" />
+                <MicOff className="size-[18px]" />
               ) : (
-                <Mic className="size-3.5" />
+                <Mic className="size-[18px]" />
               )}
             </button>
 
@@ -579,129 +764,66 @@ export function VoiceAssistantBar({
               onClick={toggleCallSpeakerMute}
               title={speakerMuted ? "Unmute speaker" : "Mute speaker"}
               aria-label={speakerMuted ? "Unmute speaker" : "Mute speaker"}
-              className={`flex size-8 cursor-pointer items-center justify-center rounded-full transition-colors ${
+              className={`flex size-10 cursor-pointer items-center justify-center rounded-full transition-colors ${
                 speakerMuted
                   ? "bg-[var(--bg-danger-soft)] text-[var(--accent-red)]"
                   : "bg-[var(--bg-subtle)] text-[var(--ink-primary)] hover:bg-[var(--bg-active-row)]"
               }`}
             >
               {speakerMuted ? (
-                <VolumeX className="size-3.5" />
+                <VolumeX className="size-[18px]" />
               ) : (
-                <Volume2 className="size-3.5" />
+                <Volume2 className="size-[18px]" />
               )}
             </button>
+
+            <div className="mx-0.5 h-5 w-px bg-[var(--border-subtle)]" />
 
             <button
               type="button"
               onClick={onClose}
               aria-label="End live call"
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-[var(--bg-danger-soft)] px-3 py-1.5 text-[12px] font-semibold text-[var(--accent-red)] hover:opacity-85"
+              className="inline-flex h-10 cursor-pointer items-center gap-2 rounded-full bg-[var(--accent-red)] px-4 text-[13px] font-medium text-white transition-opacity hover:opacity-90"
             >
-              <PhoneOff className="size-3.5" />
-              End call
+              <PhoneOff className="size-4" />
+              <span>End</span>
             </button>
           </div>
-        </div>
 
-        {/* Live Scrolling Call Transcript & Tool Actions */}
-        {(callTurns.length > 0 || callTools.length > 0) && (
-          <div className="mt-3 max-h-[156px] space-y-1.5 overflow-y-auto rounded-[14px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)]/70 p-2.5">
-            {callTurns.map((turn) => (
-              <div
-                key={turn.id}
-                className={`flex ${
-                  turn.role === "user" ? "justify-end" : "justify-start"
-                }`}
+          {hasPendingApproval && (
+            <div className="flex flex-wrap items-center justify-center gap-1.5">
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--ink-secondary)]">
+                <Shield className="size-3 text-[var(--accent-blue)]" />
+                Firewall:
+              </span>
+              <button
+                type="button"
+                onClick={() => handleQuickCallApproval("approve_once")}
+                className="cursor-pointer rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--ink-primary)] hover:border-[var(--accent-blue)] hover:text-[var(--accent-blue)]"
               >
-                <div
-                  className={`max-w-[85%] rounded-[14px] px-3 py-1.5 text-[12.5px] leading-[1.45] ${
-                    turn.role === "user"
-                      ? "bg-[var(--bg-user-bubble)] text-[var(--ink-bubble-user)]"
-                      : "bg-[var(--bg-card)] text-[var(--ink-primary)] border border-[var(--border-subtle)]"
-                  }`}
-                >
-                  {turn.content}
-                </div>
-              </div>
-            ))}
-            {callTools.map((tool) => (
-              <div
-                key={tool.id}
-                className="flex items-center gap-1.5 text-[11px] text-[var(--ink-secondary)]"
+                Approve once
+              </button>
+              <button
+                type="button"
+                onClick={() => handleQuickCallApproval("approve_for_task")}
+                className="cursor-pointer rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--ink-primary)] hover:border-[var(--accent-blue)] hover:text-[var(--accent-blue)]"
               >
-                {tool.name === "decide_approval_firewall" ? (
-                  <Shield className="size-3 shrink-0 text-[var(--accent-blue)]" />
-                ) : (
-                  <CheckCircle2 className="size-3 shrink-0 text-[var(--accent-green)]" />
-                )}
-                <span className="font-medium text-[var(--ink-primary)]">
-                  {tool.name.replace(/_/g, " ")}:
-                </span>
-                <span className="truncate">{tool.summary}</span>
-              </div>
-            ))}
-            <div ref={callFeedEndRef} />
-          </div>
-        )}
-
-        {/* Mid-Call Text Injection Input */}
-        <div className="mt-3 flex items-center gap-2 rounded-[14px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2">
-          <input
-            type="text"
-            value={callInput}
-            onChange={(e) => setCallInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                e.preventDefault();
-                handleSendLiveCallText();
-              }
-            }}
-            placeholder="Speak naturally or type mid-call (Infinite answers aloud)..."
-            className="min-w-0 flex-1 bg-transparent text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)] focus:outline-none"
-          />
-          <button
-            type="button"
-            disabled={!callInput.trim() || callPhase === "connecting" || callPhase === "error"}
-            onClick={() => handleSendLiveCallText()}
-            className="cursor-pointer rounded-full bg-[var(--accent-blue)] px-3.5 py-1.5 text-[12px] font-semibold text-white hover:bg-[var(--accent-blue-hover)] disabled:opacity-45"
-          >
-            Send
-          </button>
+                Approve for task
+              </button>
+              <button
+                type="button"
+                onClick={() => handleQuickCallApproval("reject_undo")}
+                className="cursor-pointer rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--accent-red)] hover:border-[var(--accent-red)]"
+              >
+                Reject &amp; undo
+              </button>
+            </div>
+          )}
         </div>
-
-        {/* Hands-Free 1-Tap Firewall Sign-Off Chips during Call */}
-        {hasPendingApproval && (
-          <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--ink-secondary)]">
-              <Shield className="size-3 text-[var(--accent-blue)]" />
-              Approval Firewall:
-            </span>
-            <button
-              type="button"
-              onClick={() => handleQuickCallApproval("approve_once")}
-              className="cursor-pointer rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--ink-primary)] hover:border-[var(--accent-blue)] hover:text-[var(--accent-blue)]"
-            >
-              Approve once
-            </button>
-            <button
-              type="button"
-              onClick={() => handleQuickCallApproval("approve_for_task")}
-              className="cursor-pointer rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--ink-primary)] hover:border-[var(--accent-blue)] hover:text-[var(--accent-blue)]"
-            >
-              Approve for task
-            </button>
-            <button
-              type="button"
-              onClick={() => handleQuickCallApproval("reject_undo")}
-              className="cursor-pointer rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--accent-red)] hover:border-[var(--accent-red)]"
-            >
-              Reject &amp; undo
-            </button>
-          </div>
-        )}
       </div>
     );
+
+    return stageHost ? createPortal(liveStageContent, stageHost) : liveStageContent;
   }
 
   // === SINGLE-SHOT VOICE INPUT / VOICE APPROVAL PANEL ===

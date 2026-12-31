@@ -1647,6 +1647,14 @@ export function ChatView({
           </div>
         </header>
 
+        {/* When Live Call is active, replace the chat section with a clean stage for the Live Call box */}
+        {liveCallActive ? (
+          <div
+            id="infinite-live-call-stage"
+            className="flex flex-1 flex-col items-center justify-center px-4 py-6"
+          />
+        ) : (
+          <>
         {/* Scrollable Muse-Style Chat Thread */}
         <div className="flex flex-1 flex-col gap-[12px] overflow-y-auto px-3 py-[16px] sm:px-5 sm:py-[24px] lg:px-[44px]">
           {!selectedTask ? (
@@ -2345,56 +2353,178 @@ export function ChatView({
                 )}
               </div>
 
-              {!selectedTask &&
-                (editingBudget ? (
-                  <input
-                    id="chat-budget-cap-input"
-                    type="number"
-                    min={1}
-                    max={500}
-                    step={1}
-                    aria-label="Hard budget cap in USD"
-                    value={budgetDraft}
-                    onChange={(e) => {
-                      setBudgetDraft(e.target.value);
-                      if (budgetError) setBudgetError(null);
-                    }}
-                    onBlur={() => {
-                      commitBudgetDraft();
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        e.preventDefault();
-                        commitBudgetDraft();
-                      } else if (e.key === "Escape") {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        setBudgetDraft(String(budgetCap));
-                        setBudgetError(null);
-                        setEditingBudget(false);
-                      }
-                    }}
-                    autoFocus
-                    className={`w-[72px] rounded-full border bg-[var(--bg-card)] px-[10px] py-[5px] text-center text-[12px] font-medium text-[var(--ink-primary)] focus:outline-none ${
-                      budgetError
-                        ? "border-[var(--accent-red)]"
-                        : "border-[var(--accent-blue)]"
-                    }`}
-                  />
-                ) : (
+              {!selectedTask && (
+                <div className="relative">
                   <button
                     type="button"
                     onClick={() => {
-                      setBudgetDraft(String(budgetCap));
-                      setBudgetError(null);
-                      setEditingBudget(true);
+                      if (editingBudget) {
+                        commitBudgetDraft();
+                      } else {
+                        setBudgetDraft(String(budgetCap));
+                        setBudgetError(null);
+                        setEditingBudget(true);
+                      }
                     }}
                     title="Edit hard budget cap ($1–$500)"
-                    className="cursor-pointer rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-[11px] py-[6px] text-[12px] font-medium text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
+                    aria-label="Edit hard budget cap"
+                    aria-expanded={editingBudget}
+                    className={`inline-flex cursor-pointer items-center gap-[6px] rounded-full border bg-[var(--bg-card)] py-[4px] pl-[5px] pr-[11px] text-[12px] font-semibold transition-all ${
+                      editingBudget
+                        ? "border-[var(--accent-blue)] text-[var(--ink-primary)] ring-2 ring-[var(--accent-blue)]/15"
+                        : "border-[var(--border-subtle)] text-[var(--ink-primary)] hover:border-[var(--accent-blue)]/50"
+                    }`}
                   >
-                    ${budgetCap}
+                    <img
+                      src="/icons/budget-cap.png"
+                      alt=""
+                      aria-hidden="true"
+                      className="size-[20px] shrink-0 rounded-full object-cover"
+                    />
+                    <span className="tabular-nums">${budgetCap}</span>
+                    <span className="text-[11px] font-medium text-[var(--ink-secondary)]">
+                      cap
+                    </span>
                   </button>
-                ))}
+
+                  {editingBudget && (
+                    <div
+                      role="dialog"
+                      aria-label="Set hard budget cap"
+                      className="absolute bottom-[calc(100%+10px)] right-0 z-40 w-[284px] rounded-[20px] border border-[var(--border-card)] bg-[var(--bg-card)] p-4 shadow-[0_18px_48px_rgba(15,23,42,0.12)]"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <img
+                            src="/icons/budget-cap.png"
+                            alt=""
+                            aria-hidden="true"
+                            className="size-[26px] shrink-0 rounded-full object-cover"
+                          />
+                          <div>
+                            <div className="text-[13px] font-semibold leading-tight text-[var(--ink-primary)]">
+                              Hard Budget Cap
+                            </div>
+                            <div className="text-[11px] text-[var(--ink-secondary)]">
+                              Auto-pauses at 100% spend
+                            </div>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setBudgetDraft(String(budgetCap));
+                            setBudgetError(null);
+                            setEditingBudget(false);
+                          }}
+                          aria-label="Close budget cap"
+                          className="flex size-6 cursor-pointer items-center justify-center rounded-full text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
+                        >
+                          <X className="size-3.5" />
+                        </button>
+                      </div>
+
+                      {/* Type exact amount */}
+                      <div className="mt-3.5 flex items-center gap-1.5 rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2 focus-within:border-[var(--accent-blue)]">
+                        <span className="text-[15px] font-semibold text-[var(--ink-secondary)]">
+                          $
+                        </span>
+                        <input
+                          id="chat-budget-cap-input"
+                          type="number"
+                          min={1}
+                          max={500}
+                          step={1}
+                          aria-label="Hard budget cap in USD"
+                          value={budgetDraft}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setBudgetDraft(val);
+                            const n = Number(val);
+                            if (Number.isFinite(n) && n >= 1 && n <= 500) {
+                              setBudgetCap(Math.round(n));
+                            }
+                            if (budgetError) setBudgetError(null);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              commitBudgetDraft();
+                            } else if (e.key === "Escape") {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              setBudgetDraft(String(budgetCap));
+                              setBudgetError(null);
+                              setEditingBudget(false);
+                            }
+                          }}
+                          className="min-w-0 flex-1 bg-transparent text-[16px] font-semibold tabular-nums text-[var(--ink-primary)] focus:outline-none"
+                        />
+                        <span className="text-[11px] font-medium text-[var(--ink-secondary)]">
+                          USD
+                        </span>
+                      </div>
+
+                      {/* Interactive Drag Slider */}
+                      <div className="mt-3.5">
+                        <input
+                          id="chat-budget-cap-slider"
+                          type="range"
+                          min={1}
+                          max={100}
+                          step={1}
+                          aria-label="Drag to adjust budget cap"
+                          value={Math.min(100, Math.max(1, budgetCap))}
+                          onChange={(e) => {
+                            const nextVal = Number(e.target.value);
+                            setBudgetCap(nextVal);
+                            setBudgetDraft(String(nextVal));
+                            if (budgetError) setBudgetError(null);
+                          }}
+                          className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-[var(--bg-subtle)] accent-[var(--accent-blue)]"
+                        />
+                        <div className="mt-1 flex items-center justify-between text-[10.5px] font-medium tabular-nums text-[var(--ink-secondary)]">
+                          <span>$1</span>
+                          <span>$25</span>
+                          <span>$50</span>
+                          <span>$100+</span>
+                        </div>
+                      </div>
+
+                      {/* Quick Presets + Confirm */}
+                      <div className="mt-3 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1">
+                          {[5, 15, 50, 100].map((preset) => (
+                            <button
+                              key={preset}
+                              type="button"
+                              onClick={() => {
+                                setBudgetCap(preset);
+                                setBudgetDraft(String(preset));
+                                setBudgetError(null);
+                              }}
+                              className={`cursor-pointer rounded-full px-2 py-1 text-[11px] font-medium tabular-nums transition-colors ${
+                                budgetCap === preset
+                                  ? "bg-[var(--accent-blue)]/12 text-[var(--accent-blue)]"
+                                  : "bg-[var(--bg-subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                              }`}
+                            >
+                              ${preset}
+                            </button>
+                          ))}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => commitBudgetDraft()}
+                          className="cursor-pointer rounded-full bg-[var(--accent-blue)] px-3 py-1 text-[11.5px] font-semibold text-white transition-colors hover:bg-[var(--accent-blue-hover)]"
+                        >
+                          Done
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {!selectedTask && (
                 <select
@@ -2461,6 +2591,8 @@ export function ChatView({
             ) : null}
           </div>
         </form>
+          </>
+        )}
       </section>
 
       {/* Collapsible 320px Right Inspector */}

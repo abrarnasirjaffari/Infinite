@@ -30,6 +30,7 @@ body {
   color: var(--ink-primary);
   -webkit-font-smoothing: antialiased;
   scroll-behavior: smooth;
+  overflow-x: clip;
 }
 
 /* Exact 7.5s Figma Motion Context keyframes for Hero Walkthrough */

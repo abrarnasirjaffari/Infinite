@@ -144,7 +144,7 @@ export default function LandingPage() {
 
       <main className="relative z-0 mx-auto max-w-[1440px]">
         {/* Section — Hero + Motion-Graphic Explainer Video */}
-        <section className="flex flex-col gap-8 px-6 pb-12 pt-12 lg:px-20 lg:pt-14">
+        <section className="flex flex-col gap-7 px-4 pb-12 pt-10 sm:gap-8 sm:px-6 sm:pt-12 lg:px-20 lg:pt-14">
           <div className="flex flex-col justify-between gap-6 lg:flex-row lg:items-end">
             <h1 className="anim-hero-title max-w-[660px] text-[36px] font-normal leading-[1.09] tracking-[-0.03em] text-[#1c1b18] sm:text-[50px]">
               Give one goal and a budget.
@@ -183,7 +183,7 @@ export default function LandingPage() {
         </section>
 
         {/* Partner Brand Logos Row */}
-        <section className="flex flex-col items-center gap-[18px] px-6 py-[36px] lg:px-[80px]">
+        <section className="flex flex-col items-center gap-[18px] px-4 py-[32px] sm:px-6 sm:py-[36px] lg:px-[80px]">
           <Reveal y={12}>
             <p className="text-center text-[14px] font-normal text-[#6b6960]">
               Powered by persistent Fly.io Sprites and open infrastructure
@@ -196,7 +196,7 @@ export default function LandingPage() {
                 index={idx}
                 stagger={MOTION_TIMING.partnerStagger}
                 hoverY={-2}
-                className="flex items-center justify-center gap-[9px] rounded-[10px] border border-transparent bg-[#efede7] px-[14px] py-[16px] transition-colors duration-200 hover:border-[#dcd8cc] hover:bg-[#eae7df]"
+                className="flex min-w-0 items-center justify-center gap-2 rounded-[10px] border border-transparent bg-[#efede7] px-3 py-[14px] transition-colors duration-200 hover:border-[#dcd8cc] hover:bg-[#eae7df] sm:gap-[9px] sm:px-[14px] sm:py-[16px]"
               >
                 <img
                   alt={partner.name}
@@ -205,7 +205,7 @@ export default function LandingPage() {
                   height={partner.h}
                   className="shrink-0"
                 />
-                <span className="whitespace-nowrap text-[13.5px] font-medium text-[#1c1b18]">
+                <span className="truncate text-[12.5px] font-medium text-[#1c1b18] sm:text-[13.5px]">
                   {partner.name}
                 </span>
               </StaggerCard>
@@ -220,8 +220,8 @@ export default function LandingPage() {
 
         {/* Example 1 — Competitor Research (Non-Technical) */}
         <Reveal y={26}>
-          <section className="px-6 py-[32px] lg:px-[80px]">
-            <div className="flex flex-col items-center gap-[36px] rounded-[14px] bg-[#efede7] p-6 lg:flex-row lg:p-[28px]">
+          <section className="px-4 py-[24px] sm:px-6 sm:py-[32px] lg:px-[80px]">
+            <div className="flex flex-col items-center gap-[28px] rounded-[14px] bg-[#efede7] p-4 sm:gap-[36px] sm:p-6 lg:flex-row lg:p-[28px]">
               <div className="flex w-full shrink-0 flex-col items-start gap-[14px] lg:w-[390px] lg:pl-[16px]">
                 <h2 className="text-[26px] font-medium leading-[1.2] tracking-[-0.018em] text-[#1c1b18] sm:text-[28px]">
                   Research, write, and deliver — not just code
@@ -250,8 +250,8 @@ export default function LandingPage() {
 
         {/* Example 2 — Proof Receipt & Safety Firewall */}
         <Reveal y={26}>
-          <section className="px-6 py-[24px] lg:px-[80px]">
-            <div className="flex flex-col-reverse items-center gap-[36px] rounded-[14px] bg-[#efede7] p-6 lg:flex-row lg:p-[28px]">
+          <section className="px-4 py-[20px] sm:px-6 sm:py-[24px] lg:px-[80px]">
+            <div className="flex flex-col-reverse items-center gap-[28px] rounded-[14px] bg-[#efede7] p-4 sm:gap-[36px] sm:p-6 lg:flex-row lg:p-[28px]">
               <ProofReceiptInteractiveCard />
 
               <div className="flex w-full shrink-0 flex-col items-start gap-[14px] lg:w-[390px] lg:pr-[12px]">
@@ -351,12 +351,12 @@ export default function LandingPage() {
                     href={`/onboarding?agent=${agent.id}`}
                     className="group flex w-full flex-col gap-2.5 rounded-[14px] border border-[#e5e2d9] bg-white p-5 shadow-[0_2px_8px_rgba(28,27,24,0.03)] transition-all duration-200 hover:border-[#cfcbb8] hover:shadow-[0_14px_30px_-14px_rgba(28,27,24,0.16)]"
                   >
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex min-w-0 items-center gap-2.5">
-                        <span className="transition-transform duration-200 group-hover:scale-105">
+                        <span className="shrink-0 transition-transform duration-200 group-hover:scale-105">
                           <AgentBrandTile id={agent.id} />
                         </span>
-                        <span className="truncate text-[15.5px] font-semibold text-[#1c1b18]">
+                        <span className="text-[15px] font-semibold text-[#1c1b18]">
                           {agent.name}
                         </span>
                       </div>

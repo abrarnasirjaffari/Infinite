@@ -34,7 +34,7 @@ export function CompetitorResearchInteractiveCard() {
         transition={SPRING_SMOOTH}
         className="relative z-10 flex w-full max-w-[678px] flex-col gap-[14px] rounded-[14px] border border-white/80 bg-[#fcfcfc] p-5 font-[family-name:var(--font-inter)] shadow-[0_24px_60px_-8px_rgba(20,20,18,0.28)] sm:p-[24px]"
       >
-        <div className="flex items-center justify-between border-b border-[#eaecef] pb-[10px]">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#eaecef] pb-[10px]">
           <div className="flex items-center gap-[10px]">
             <LogoOrb size={28} />
             <span className="text-[14.5px] font-semibold text-[#111112]">
@@ -201,7 +201,7 @@ export function ProofReceiptInteractiveCard() {
         transition={SPRING_SMOOTH}
         className="relative z-10 flex w-full max-w-[678px] flex-col gap-[12px] rounded-[14px] border border-white/80 bg-[#fcfcfc] p-5 font-[family-name:var(--font-inter)] shadow-[0_24px_60px_-8px_rgba(20,20,18,0.3)] sm:p-[26px]"
       >
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <div className="text-[17px] font-semibold text-[#111112]">
               Proof Receipt #0042 · Acme Cloud

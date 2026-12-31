@@ -61,7 +61,7 @@ export default function DownloadPage() {
 
       <main className="relative z-0 mx-auto max-w-[1440px]">
         {/* Hero + Judge Banner */}
-        <section className="flex flex-col gap-[22px] px-6 pb-[40px] pt-[64px] lg:px-[80px]">
+        <section className="flex flex-col gap-[22px] px-4 pb-[40px] pt-[48px] sm:px-6 sm:pt-[64px] lg:px-[80px]">
           <h1 className="anim-hero-title max-w-[780px] text-[36px] font-normal leading-[1.14] tracking-[-0.028em] text-[#1c1b18] sm:text-[46px]">
             Download Infinite.
             <br />
@@ -77,16 +77,16 @@ export default function DownloadPage() {
           </HeroEntrance>
 
           <HeroEntrance delay={0.2} y={18}>
-            <div className="flex flex-col items-start justify-between gap-4 rounded-[12px] bg-[#23221d] px-[24px] py-[18px] shadow-[0_14px_32px_-12px_rgba(24,23,20,0.3)] sm:flex-row sm:items-center">
-              <div className="flex flex-col gap-[4px]">
-                <span className="inline-flex items-center gap-2 font-mono text-[10.5px] font-bold tracking-wide text-[#34d399]">
+            <div className="flex flex-col items-start justify-between gap-4 rounded-[14px] border border-[#e5e2d9] bg-white px-5 py-5 shadow-[0_2px_10px_rgba(28,27,24,0.04)] transition-colors hover:border-[#d6d2c4] sm:flex-row sm:items-center sm:px-[24px] sm:py-[20px]">
+              <div className="flex flex-col gap-1.5">
+                <span className="inline-flex w-fit items-center gap-2 rounded-full bg-[#ecfdf3] px-2.5 py-1 font-mono text-[10.5px] font-semibold tracking-wide text-[#16803c]">
                   <span className="relative flex size-2">
-                    <span className="anim-live-ring absolute inline-flex size-full rounded-full bg-[#34d399]/60" />
-                    <span className="relative inline-flex size-2 rounded-full bg-[#34d399]" />
+                    <span className="anim-live-ring absolute inline-flex size-full rounded-full bg-[#16803c]/60" />
+                    <span className="relative inline-flex size-2 rounded-full bg-[#16803c]" />
                   </span>
                   ZERO LOCAL SETUP
                 </span>
-                <p className="text-[14px] text-[#eae8e1]">
+                <p className="text-[14.5px] leading-[1.55] text-[#59574f]">
                   Open the hosted Web App, connect a free Fly.io Sprite in 10
                   seconds, and use 320+ AI providers with zero keys in the VM.
                 </p>
@@ -95,16 +95,16 @@ export default function DownloadPage() {
                 href={WEBAPP_URL}
                 whileHover={prefersReduced ? undefined : { y: -1 }}
                 whileTap={prefersReduced ? undefined : { scale: 0.97 }}
-                className="shrink-0 rounded-full bg-[#f7f6f2] px-[18px] py-[10px] text-[13.5px] font-medium text-[#1c1b18] transition-colors hover:bg-[#eae8e1]"
+                className="inline-flex shrink-0 items-center justify-center rounded-full bg-[#1c1b18] px-[20px] py-[10px] text-[13.5px] font-medium text-[#f7f6f2] shadow-[0_2px_10px_rgba(28,27,24,0.12)] transition-colors hover:bg-[#32302a]"
               >
-                Open Live Web App -&gt;
+                Open Live Web App &rarr;
               </motion.a>
             </div>
           </HeroEntrance>
         </section>
 
         {/* 3 OS Cards */}
-        <section className="grid grid-cols-1 gap-[16px] px-6 pb-[48px] md:grid-cols-3 lg:px-[80px]">
+        <section className="grid grid-cols-1 gap-[16px] px-4 pb-[48px] sm:px-6 md:grid-cols-3 lg:px-[80px]">
           {PLATFORMS.map((os, idx) => (
             <StaggerCard
               key={os.name}
@@ -144,7 +144,7 @@ export default function DownloadPage() {
 
         {/* Gallery CLI Self-Host Stage */}
         <Reveal y={26}>
-          <section className="px-6 pb-[20px] lg:px-[80px]">
+          <section className="px-4 pb-[20px] sm:px-6 lg:px-[80px]">
             <div className="relative flex items-center justify-center overflow-hidden rounded-[12px] p-4 sm:p-8 lg:min-h-[400px] lg:px-14 lg:py-12">
               <img
                 alt="Alpine lake painting backdrop"

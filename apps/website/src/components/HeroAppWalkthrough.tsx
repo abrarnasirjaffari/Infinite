@@ -13,11 +13,9 @@ export function HeroAppWalkthrough() {
   useEffect(() => {
     const vid = videoRef.current;
     if (!vid) return;
-    vid.muted = false;
-    vid.volume = 1;
+    vid.muted = true;
+    vid.defaultMuted = true;
     if (!prefersReduced) {
-      // Attempt unmuted autoplay; if browser policy blocks unmuted autoplay,
-      // stay paused with sound active so clicking play starts with audio on.
       vid.play().catch(() => {});
     }
   }, [prefersReduced]);
@@ -30,6 +28,7 @@ export function HeroAppWalkthrough() {
           src={EXPLAINER_VIDEO_SRC}
           poster={EXPLAINER_POSTER_SRC}
           controls
+          muted
           playsInline
           preload="metadata"
           className="size-full object-cover"

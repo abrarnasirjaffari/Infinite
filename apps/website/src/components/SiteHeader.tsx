@@ -20,19 +20,19 @@ const NAV_ITEMS: Array<{ id: ActiveNav; label: string; href: string }> = [
 export function SiteHeader({ active }: { active: ActiveNav }) {
   return (
     <header className="relative z-10 w-full border-b border-[#e5e2d9] bg-[#f7f6f2]">
-      <div className="mx-auto flex max-w-[1440px] items-center justify-between px-6 py-4 lg:px-[80px]">
+      <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-2 px-4 py-3.5 sm:px-6 sm:py-4 lg:px-[80px]">
         <Link
           href="/"
           aria-label="Infinite Home"
           className="group flex shrink-0 items-center transition-transform duration-200 active:scale-[0.97]"
         >
           <span className="transition-transform duration-200 ease-out group-hover:scale-105">
-            <LogoOrb size={40} />
+            <LogoOrb size={32} />
           </span>
         </Link>
 
         <nav
-          className="hidden items-center gap-[30px] text-[14px] md:flex"
+          className="hidden items-center gap-[24px] text-[14px] lg:flex xl:gap-[30px]"
           aria-label="Primary"
         >
           {NAV_ITEMS.map((item) => {
@@ -41,7 +41,7 @@ export function SiteHeader({ active }: { active: ActiveNav }) {
               <Link
                 key={item.id}
                 href={item.href}
-                className={`relative py-1 transition-colors duration-150 ${
+                className={`relative whitespace-nowrap py-1 transition-colors duration-150 ${
                   isActive
                     ? "font-medium text-[#1c1b18]"
                     : "font-normal text-[#6b6960] hover:text-[#1c1b18]"
@@ -59,12 +59,13 @@ export function SiteHeader({ active }: { active: ActiveNav }) {
           })}
         </nav>
 
-        <div className="flex shrink-0 items-center gap-[12px]">
+        <div className="flex shrink-0 items-center gap-2 sm:gap-[12px]">
           <a
             href={GITHUB_URL}
             target="_blank"
             rel="noreferrer"
-            className="inline-flex items-center justify-center gap-[7px] rounded-full bg-[#efede7] px-[12px] py-[7px] text-[13px] font-medium text-[#1c1b18] transition-all duration-150 hover:-translate-y-[1px] hover:bg-[#e5e2d9] active:translate-y-0"
+            aria-label="GitHub"
+            className="inline-flex items-center justify-center gap-[6px] rounded-full bg-[#efede7] px-2.5 py-[7px] text-[12.5px] font-medium text-[#1c1b18] transition-all duration-150 hover:-translate-y-[1px] hover:bg-[#e5e2d9] active:translate-y-0 sm:px-[12px] sm:text-[13px]"
           >
             <img
               alt=""
@@ -73,26 +74,26 @@ export function SiteHeader({ active }: { active: ActiveNav }) {
               height={16}
               className="shrink-0"
             />
-            <span>GitHub</span>
+            <span className="hidden xs:inline sm:inline">GitHub</span>
           </a>
           <Link
             href="/login"
-            className="hidden text-[13.5px] font-medium text-[#1c1b18] transition-colors hover:text-[#0064d4] sm:inline"
+            className="hidden whitespace-nowrap text-[13.5px] font-medium text-[#1c1b18] transition-colors hover:text-[#0064d4] sm:inline"
           >
             Sign in
           </Link>
           <a
             href={WEBAPP_URL}
-            className="inline-flex items-center justify-center rounded-full bg-[#23221d] px-[18px] py-[9px] text-[13.5px] font-medium text-[#f7f6f2] shadow-[0_2px_8px_rgba(28,27,24,0.12)] transition-all duration-150 hover:-translate-y-[1px] hover:bg-[#34322b] hover:shadow-[0_6px_16px_rgba(28,27,24,0.18)] active:translate-y-0 active:scale-[0.98]"
+            className="inline-flex items-center justify-center whitespace-nowrap rounded-full bg-[#23221d] px-3.5 py-2 text-[12.5px] font-medium text-[#f7f6f2] shadow-[0_2px_8px_rgba(28,27,24,0.12)] transition-all duration-150 hover:-translate-y-[1px] hover:bg-[#34322b] hover:shadow-[0_6px_16px_rgba(28,27,24,0.18)] active:translate-y-0 active:scale-[0.98] sm:px-[18px] sm:py-[9px] sm:text-[13.5px]"
           >
             Open Live App
           </a>
         </div>
       </div>
 
-      {/* Mobile navigation row */}
+      {/* Mobile & Tablet navigation row */}
       <nav
-        className="flex items-center gap-5 overflow-x-auto border-t border-[#e5e2d9]/70 px-6 py-2.5 text-[13px] md:hidden"
+        className="flex items-center gap-4 overflow-x-auto border-t border-[#e5e2d9]/70 px-4 py-2.5 text-[13px] [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden sm:gap-6 sm:px-6 lg:hidden"
         aria-label="Mobile"
       >
         {NAV_ITEMS.map((item) => {

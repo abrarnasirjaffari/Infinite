@@ -7,6 +7,7 @@ import {
   CheckCheck,
   CheckCircle2,
   ChevronDown,
+  Cpu,
   Folder,
   Hash,
   KeyRound,
@@ -72,8 +73,8 @@ export function ChannelsShowcase() {
   }
 
   return (
-    <section className="px-6 py-8 lg:px-20">
-      <div className="flex flex-col items-center gap-8 rounded-[14px] bg-[#efede7] p-6 lg:flex-row lg:p-7">
+    <section className="px-4 py-8 sm:px-6 lg:px-20">
+      <div className="flex flex-col items-center gap-6 rounded-[14px] bg-[#efede7] p-4 sm:gap-8 sm:p-6 lg:flex-row lg:p-7">
         {/* Left Minimal Editorial Column */}
         <div className="flex w-full shrink-0 flex-col items-start gap-5 lg:w-[350px] lg:pl-4">
           <h2 className="text-[26px] font-medium leading-[1.18] tracking-[-0.02em] text-[#1c1b18] sm:text-[30px]">
@@ -88,7 +89,7 @@ export function ChannelsShowcase() {
           <div
             role="tablist"
             aria-label="Choose channel"
-            className="inline-flex items-center gap-1 rounded-full border border-[#dedbd0] bg-[#e5e2d9]/70 p-1"
+            className="inline-flex max-w-full flex-wrap items-center gap-1 rounded-full border border-[#dedbd0] bg-[#e5e2d9]/70 p-1"
           >
             {CHANNEL_TABS.map((tab) => {
               const selected = tab.id === active;
@@ -99,7 +100,7 @@ export function ChannelsShowcase() {
                   role="tab"
                   aria-selected={selected}
                   onClick={() => setActive(tab.id)}
-                  className={`relative cursor-pointer rounded-full px-4 py-1.5 text-[13px] font-medium transition-colors ${
+                  className={`relative cursor-pointer rounded-full px-3 py-1.5 text-[12.5px] font-medium transition-colors sm:px-4 sm:text-[13px] ${
                     selected
                       ? "text-[#1c1b18]"
                       : "text-[#6b6960] hover:text-[#1c1b18]"
@@ -190,7 +191,7 @@ function OriginalWebAppPreview({
   return (
     <div className="flex min-h-[430px] w-full overflow-hidden rounded-[16px] border border-[#dcdde0] bg-[#fcfcfc] text-[#111112] shadow-[0_20px_50px_-14px_rgba(20,20,18,0.18)]">
       {/* Original MuseDock (Light Theme) */}
-      <div className="flex w-[54px] shrink-0 flex-col items-center justify-between border-r border-[#eaecef] bg-[#fcfcfc] py-4">
+      <div className="hidden w-[54px] shrink-0 flex-col items-center justify-between border-r border-[#eaecef] bg-[#fcfcfc] py-4 sm:flex">
         <LogoOrb size={28} />
 
         <div className="flex flex-col items-center gap-2.5">
@@ -205,6 +206,12 @@ function OriginalWebAppPreview({
             className="flex size-[34px] items-center justify-center rounded-[10px] text-[#65686d]"
           >
             <CheckCircle2 className="size-[16px]" strokeWidth={1.8} />
+          </span>
+          <span
+            aria-hidden="true"
+            className="flex size-[34px] items-center justify-center rounded-[10px] text-[#65686d]"
+          >
+            <Cpu className="size-[16px]" strokeWidth={1.8} />
           </span>
           <span
             aria-hidden="true"
@@ -246,8 +253,14 @@ function OriginalWebAppPreview({
           <span className="text-[15px] font-semibold tracking-[-0.01em] text-[#111112]">
             Approvals
           </span>
-          <span className="rounded-full bg-[#eaecef] px-2 py-0.5 text-[9.5px] font-medium text-[#0064d4]">
-            Esc Esc
+          <span
+            className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+              state === "pending"
+                ? "bg-[#ebf4ff] text-[#0064d4]"
+                : "bg-[#ecfdf3] text-[#16803c]"
+            }`}
+          >
+            {state === "pending" ? "1 pending" : "0 pending"}
           </span>
         </div>
 
@@ -302,14 +315,14 @@ function OriginalWebAppPreview({
                 Publish live site
               </span>
             </div>
-            <span className="text-[11.5px] font-medium text-[#0064d4]">
-              Snapshot #14 saved
+            <span className="text-[11.5px] font-medium text-[#16803c]">
+              Pre-deploy snapshot armed
             </span>
           </div>
 
           <p className="text-[12.5px] leading-[1.5] text-[#65686d]">
-            Deploy the verified 4-page build to acme-cloud.fly.dev via zero-key
-            Sprites Connector.
+            Deploy the verified build after real compiler, test &amp; Blood
+            Browser QA via Zero-Key Sprites Connector.
           </p>
 
           {/* Cryptographic Command Lock Strip */}
@@ -336,27 +349,27 @@ function OriginalWebAppPreview({
 
           {/* Exact Key-Value Details */}
           <div className="flex flex-col gap-2 border-y border-[#eaecef] py-3 text-[12px]">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
               <span className="text-[#65686d]">Destination</span>
               <span className="font-medium text-[#111112]">
                 acme-cloud.fly.dev
               </span>
             </div>
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
               <span className="text-[#65686d]">Checks passed</span>
               <span className="font-medium text-[#111112]">
                 14 / 14 visual &amp; link checks
               </span>
             </div>
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
               <span className="text-[#65686d]">Estimated cost</span>
               <span className="font-medium text-[#111112]">
                 $0.18 ($6.82 of $15.00 budget)
               </span>
             </div>
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
               <span className="text-[#65686d]">Locked command</span>
-              <code className="truncate font-mono text-[11px] font-medium text-[#111112]">
+              <code className="max-w-full truncate font-mono text-[11px] font-medium text-[#111112]">
                 fly deploy --app acme-cloud
               </code>
             </div>
@@ -406,10 +419,10 @@ function OriginalWebAppPreview({
               >
                 <CheckCircle2 className="size-3.5" />
                 {state === "undone"
-                  ? "Undone and rolled back to Snapshot #14"
+                  ? "Rejected · rolled back to pre-deploy snapshot"
                   : state === "approved_task"
-                    ? "Approved (for task) via Web · Box Proof #0042"
-                    : "Approved (once) via Web · Box Proof #0042"}
+                    ? "Approved (for task) via Web · Sealed in Box"
+                    : "Approved (once) via Web · Sealed in Box"}
               </div>
               <button
                 type="button"
@@ -645,7 +658,7 @@ function OriginalTelegramPreview({
               {/* Authentic Translucent Telegram reply_markup.inline_keyboard */}
               {state === "pending" && (
                 <div className="mt-1.5 flex flex-col gap-1.5">
-                  <div className="grid grid-cols-2 gap-1.5">
+                  <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
                     <button
                       type="button"
                       onClick={() => onDecide("approved_once")}
@@ -705,9 +718,9 @@ function OriginalSlackPreview({
           <span className="size-2.5 rounded-full bg-[#ffbd2e]" />
           <span className="size-2.5 rounded-full bg-[#27c93f]" />
         </div>
-        <div className="flex w-[220px] items-center justify-center gap-1.5 rounded-[5px] bg-white/15 px-3 py-1 text-[11px] text-white/85">
-          <Search className="size-3" />
-          <span>Search Infinite HQ</span>
+        <div className="mx-2 flex min-w-0 max-w-[220px] flex-1 items-center justify-center gap-1.5 rounded-[5px] bg-white/15 px-2.5 py-1 text-[11px] text-white/85">
+          <Search className="size-3 shrink-0" />
+          <span className="truncate">Search Infinite HQ</span>
         </div>
         <div className="flex size-5 items-center justify-center rounded-[4px] bg-[#2bac76] text-[10px] font-bold text-white">
           A

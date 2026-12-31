@@ -74,13 +74,12 @@ Not every task needs a 48-hour run. Execution length should match the task:
 Because Hack-mas is hosted by Fly.io, the Fly.io Sprite experience must feel effortless, native, and completely private:
 
 - **Already Built (~80%):** Persistent Fly.io Sprite (`infinite-sprite-01`), deny-by-default egress policy, 5 Zero-Key Sprites Connectors (`sprite/connectors.json`), native Sprite Checkpoint & Restore, and Fly.io 6-digit auth backend.
-- **Remaining (~20% — ~1 focused session):**
-  - [ ] **Zero-Mess Fly.io Onboarding + Core Model & API Key Setup:** At the very start of onboarding, guide the user to:
-    1. Connect their Fly.io Sprite with zero terminal jargon.
-    2. Select **Infinite's own core brain model** (the model that powers Infinite's PM Brain / Orchestrator itself, e.g., Gemini, Claude, OpenAI) and enter their **API key** (stored securely outside the Sprite via Sprites Connectors / encrypted control-plane config) so they can start working right away.
-  - [ ] **Direct Access to Every Installed Agent on the Sprite:** Let users open and use any installed Sprite agent (**Antigravity, OpenCode, Claude Code, Codex, Cursor, OpenClaw, Hermes Agent, VS Code Web**) directly on Fly.io — either by **asking Infinite in Chat** (*"Give me my Antigravity/OpenCode link"*) or clicking the launcher on the **Agents & Models** page.
-  - [ ] **Strictly Private (Owner-Only, Never Public):** Gate every direct Sprite agent URL behind **owner-only authentication** (WorkOS authenticated session + short-lived signed access token / private Fly.io auth proxy) so no one outside the owner can access it.
-  - [ ] **Missing Dockerfiles & Public Fly.io Deploy:** Add `apps/api/Dockerfile`, `apps/webapp/Dockerfile`, and `apps/website/Dockerfile`, deploy all 3 apps live on Fly.io with HTTPS/WSS, and wire real live deploy on Approval Firewall sign-off.
+- **Remaining (~10% — Live Hosting & Final Wiring):**
+  - [x] **Zero-Mess Fly.io Onboarding + Core Model & API Key Setup:** Guided 3-step onboarding (`/onboarding`) connects Fly.io Sprite via 6-digit Agentic Auth and lets users pick **Infinite's Core Brain model** + API key (stored securely outside the Sprite).
+  - [x] **Direct Access to Every Installed Agent on the Sprite:** Users can launch installed Sprite agents (**Antigravity, OpenCode, Claude Code, Codex, Cursor, OpenClaw, Hermes Agent, VS Code Web**) from the **Agents & Models** page or launcher.
+  - [x] **Strictly Private (Owner-Only, Never Public):** Direct Sprite agent URLs are gated behind short-lived signed owner-only launch tokens (`/api/workers/launch-link` & `/api/workers/launch/:engine`).
+  - [x] **Dockerfiles Created:** Added `apps/api/Dockerfile`, `apps/webapp/Dockerfile`, and `apps/website/Dockerfile`.
+  - [ ] **Public Fly.io Deploy & Live Deploy on Approve:** Deploy all 3 apps (`api`, `webapp`, `website`) live on Fly.io with HTTPS/WSS, WorkOS redirect URIs, and webhooks, and wire real live `fly deploy` execution on Approval Firewall sign-off.
 
 ---
 
@@ -131,7 +130,7 @@ Because Hack-mas is hosted by Fly.io, the Fly.io Sprite experience must feel eff
 - [x] **Run ALL Build Steps Live on Fly.io Sprite (No Simulated Sleep Steps)** *(covered in Phase 1)*
 - [x] **Smart Time Budget, Live Timer & 48h+ Horizon Extend** — PM Brain estimates realistic per-step/total duration; add Time Window selector (`Auto / 1h / 12h / 48h / 48h+`) next to Budget; live Elapsed vs. Time Window bar in Right Inspector & `GoalsView`; 1-click `+24h Extend` (`POST /api/tasks/:id/extend-horizon`).
 - [x] **Live Sandboxed Sprite HTML Preview & Blood Browser Screenshots** — Upgrade `LivePreviewCanvas.tsx` to render real Sprite HTML via safe sandboxed `srcDoc` AND display live Blood Browser desktop (`1440×900`) & mobile (`390×844`) PNG screenshots from NOCA Quality Gate.
-- [ ] **Deploy Website, WebApp & Control Plane API Live on Fly.io** — Publicly deploy `apps/website`, `apps/webapp`, and `apps/api` to Fly.io (with missing `Dockerfile`s), wire HTTPS URLs, WorkOS redirect URI, WSS `/ws` & `/ws/live-call`, and Telegram/Slack webhooks.
+- [ ] **Deploy Website, WebApp & Control Plane API Live on Fly.io (`infiniteagent.site`)** — Publicly deploy `apps/website`, `apps/webapp`, and `apps/api` to Fly.io using the purchased custom domain **`infiniteagent.site`** (e.g., `infiniteagent.site`, `app.infiniteagent.site`, `api.infiniteagent.site`), wire HTTPS URLs, WorkOS redirect URI, WSS `/ws` & `/ws/live-call`, and Telegram/Slack webhooks.
 - [ ] **Record 3-min Demo Video & Submit** *(In Progress — 45s motion-graphic intro done; 2m 15s remaining for live Infinite interface & working demo tomorrow)* — Deadline: **Jan 2, 2027 12:59 PM PKT** (only submit after explicit user approval).
 
 ### P1 — Polish & Reliability
@@ -141,8 +140,25 @@ Because Hack-mas is hosted by Fly.io, the Fly.io Sprite experience must feel eff
 
 ---
 
-## 9. Open Decisions to Confirm Before Coding
+## 9. Current Readiness Audit (~85% Ready) & 4 Remaining Production Gaps
 
-1. **Priority Order:** Do you want to follow Phases 1 → 2 → 3 → 4 in order, or adjust the sequence?
-2. **Stuck-Loop Rule:** How many failed retries on the same error before switching to a stronger agent or pausing to ask you? *(Default proposal: 3 retries, then escalate once, then pause for user.)*
-3. **Database Choice (Phase 4):** SQLite (zero-config, lightweight) or Embedded PostgreSQL (matches Paperclip)?
+> Verified against the live codebase (`main` @ `b121d30`): all 4 TypeScript packages (`@infinite/shared`, `@infinite/api`, `@infinite/webapp`, `@infinite/website`) pass `tsc --noEmit` with zero errors, and Phases 1–4 are shipped.
+
+### What Is Genuinely Ready
+- **Full WebApp UI & Real-Time Streaming:** Chat (including Standalone Chat Mode), Goals, Agents & Models, Approvals, Library, Settings, Live Sandboxed HTML Preview, Blood Browser screenshots, Time Horizon bar, and Box Token Health are wired to real API endpoints and WebSockets.
+- **Core Autonomous Engine & Safety:** Real parallel Sprite workers, multi-file editing, stack-aware build/test fix loops, SQLite state persistence, heartbeat watchdog, private signed agent launch links, and the Approval Firewall with Sprite auto-snapshots are all implemented.
+
+### 4 Concrete Gaps to Close Before Public Launch
+1. [x] **Multi-Provider Core Brain Direct API Calls + OpenCode `models.dev` Registry + Per-User Key Isolation (`apps/api/src/planner/geminiClient.ts`, `providerCatalog.ts`, `modelConfig.ts`):**
+   - Direct streaming & non-streaming API calls wired end-to-end for **Gemini, Anthropic, OpenAI, and 320 live OpenCode `models.dev` OpenAI-compatible providers** (Moonshot/Kimi, DeepSeek, OpenRouter, Groq, xAI, Mistral, Together, Fireworks, MiniMax, Qwen, Zhipu, Ollama, and custom endpoints).
+   - **Per-user isolated API key storage** via `AsyncLocalStorage` (`runWithUserScope`) under `.infinite/users/<hash>/core-brain-secret.json` so public multi-user accounts on `infiniteagent.site` never share or overwrite keys.
+   - **Agents & Models UI Redesign (`AgentsModelsView.tsx`):** OpenCode-style 2-column Provider & Model picker with official `models.dev` company SVGs (Core Brain + Agent CLIs), contextual **Thinking Level** selector (`Low · Med · High · XHigh · 2xHigh`), reduced text clutter, and fixed **Role Defaults** dropdowns (all 3 dropdowns per role working reliably).
+   - *Minor morning polish:* Refine remaining Agents & Models visual details & optional dynamic custom role creation when ready.
+2. [ ] **Real Live Deploy on Approval Firewall Sign-Off:** Approving a deploy gate currently clears the Firewall and writes the Box Proof Receipt, but does not yet run a real `fly deploy` to publish the Sprite build to a live shareable URL surfaced in Chat, Approvals, and the Proof Receipt.
+3. [ ] **Live Public Hosting on Fly.io (`infiniteagent.site`):** `apps/api`, `apps/webapp`, and `apps/website` currently only run on `localhost`. Deploy all three live to Fly.io using their Dockerfiles, attach the purchased custom domain **`infiniteagent.site`**, and wire HTTPS/WSS URLs, WorkOS redirect URIs, and Telegram/Slack webhooks.
+4. [ ] **Live Model API Key Connection:** No local `GEMINI_API_KEY` (or Anthropic/OpenAI/Kimi key) is configured in `.env` or `.infinite/core-brain-secret.json` yet, so the brain falls back to `local_fallback` unless a key is entered in **Agents & Models** or synced via the Fly.io `infinite-gemini-brain` Sprite connector.
+
+### Next-Session Execution Plan (Complete Within 2 Days Max)
+1. **Close the 4 Production Gaps & Deploy Live** on **`infiniteagent.site`** (multi-provider Core Brain, live `fly deploy` on Approve, Fly.io hosting for website/webapp/API, and live model API key).
+2. **End-to-End Self-Testing** on the live deployment (onboarding → goal → multi-agent build → Approval Firewall → live URL).
+3. **Record Remaining 2m 15s Demo Video** (~1–2 hours) and finalize submission ahead of **Jan 2, 2027 12:59 PM PKT**.

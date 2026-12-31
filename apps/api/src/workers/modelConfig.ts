@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -14,26 +15,61 @@ import type {
 } from "@infinite/shared";
 import { ALL_WORKER_ENGINES, isValidWorkerCliEngine } from "../sprites/agentInstaller.js";
 import { spriteRuntime } from "../sprites/service.js";
+import { resolveProviderMetaSync } from "../planner/providerCatalog.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const LOCAL_STATE_DIR = path.resolve(__dirname, "../../../../.infinite");
+const USERS_STATE_DIR = path.join(LOCAL_STATE_DIR, "users");
 const CONFIG_PATH = path.join(LOCAL_STATE_DIR, "agent-models.json");
 const SECRET_PATH = path.join(LOCAL_STATE_DIR, "core-brain-secret.json");
 
-const SAFE_MODEL_ID_RE = /^[a-zA-Z0-9._:/-]{1,120}$/;
+const userScopeStorage = new AsyncLocalStorage<string>();
+
+export function runWithUserScope<T>(userScopeId: string | undefined, fn: () => T): T {
+  const clean = (userScopeId || "default").trim() || "default";
+  return userScopeStorage.run(clean, fn);
+}
+
+export function getCurrentUserScope(): string {
+  return userScopeStorage.getStore() || "default";
+}
+
+function getScopedPaths(scopeId = getCurrentUserScope()): {
+  isDefault: boolean;
+  scopeKey: string;
+  configPath: string;
+  secretPath: string;
+} {
+  if (!scopeId || scopeId === "default") {
+    return {
+      isDefault: true,
+      scopeKey: "default",
+      configPath: CONFIG_PATH,
+      secretPath: SECRET_PATH,
+    };
+  }
+  const hash = crypto.createHash("sha256").update(scopeId).digest("hex").slice(0, 24);
+  const dir = path.join(USERS_STATE_DIR, hash);
+  return {
+    isDefault: false,
+    scopeKey: hash,
+    configPath: path.join(dir, "agent-models.json"),
+    secretPath: path.join(dir, "core-brain-secret.json"),
+  };
+}
+
+const SAFE_MODEL_ID_RE = /^[a-zA-Z0-9._:/-]{1,160}$/;
+const SAFE_PROVIDER_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 const VALID_EFFORTS: ReadonlySet<ThinkingEffort> = new Set([
   "low",
   "medium",
   "high",
-]);
-const VALID_PROVIDERS: ReadonlySet<CoreBrainProvider> = new Set([
-  "gemini",
-  "anthropic",
-  "openai",
+  "xhigh",
+  "max",
 ]);
 const VALID_ROLES: ExecutiveRole[] = ["CEO", "CTO", "CFO", "CMO"];
 
-export const CURATED_CORE_BRAIN_MODELS: Record<CoreBrainProvider, string[]> = {
+export const CURATED_CORE_BRAIN_MODELS: Record<string, string[]> = {
   gemini: [
     "gemini-4-neon",
     "gemini-helium",
@@ -47,6 +83,16 @@ export const CURATED_CORE_BRAIN_MODELS: Record<CoreBrainProvider, string[]> = {
     "claude-haiku-4-5",
   ],
   openai: ["gpt-5.2", "gpt-5-mini", "o4-mini"],
+  moonshotai: ["kimi-k2.5", "kimi-k2-0905-preview", "kimi-k2-thinking"],
+  deepseek: ["deepseek-chat", "deepseek-reasoner"],
+  openrouter: [
+    "anthropic/claude-sonnet-4.5",
+    "openai/gpt-5.2",
+    "moonshotai/kimi-k2.5",
+  ],
+  groq: ["llama-3.3-70b-versatile", "qwen/qwen3-32b"],
+  xai: ["grok-4", "grok-3-mini"],
+  mistral: ["mistral-large-latest", "codestral-latest"],
 };
 
 export const CURATED_ENGINE_MODELS: Record<WorkerCliEngine, string[]> = {
@@ -99,11 +145,12 @@ export const CURATED_ENGINE_MODELS: Record<WorkerCliEngine, string[]> = {
 interface CoreBrainSecretFile {
   provider: CoreBrainProvider;
   apiKey: string;
+  keysByProvider?: Record<string, string>;
   updatedAt: string;
 }
 
-let cachedSettings: AgentModelSettings | null = null;
-let cachedRuntimeApiKey: { provider: CoreBrainProvider; apiKey: string } | null = null;
+const cachedSettingsByScope = new Map<string, AgentModelSettings>();
+const cachedRuntimeApiKeysByScope = new Map<string, Map<string, string>>();
 const launchSigningSecret =
   process.env.INFINITE_LAUNCH_SECRET?.trim() ||
   process.env.WORKOS_COOKIE_PASSWORD?.trim() ||
@@ -114,7 +161,15 @@ export function isValidThinkingEffort(v: unknown): v is ThinkingEffort {
 }
 
 export function isValidCoreBrainProvider(v: unknown): v is CoreBrainProvider {
-  return typeof v === "string" && VALID_PROVIDERS.has(v as CoreBrainProvider);
+  return typeof v === "string" && SAFE_PROVIDER_ID_RE.test(v.trim());
+}
+
+export function sanitizeBaseUrl(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim().replace(/\/+$/, "");
+  if (!trimmed) return undefined;
+  if (!/^https?:\/\/[^\s"'<>]+$/i.test(trimmed)) return undefined;
+  return trimmed;
 }
 
 export function sanitizeModelId(raw: unknown): string | undefined {
@@ -130,18 +185,43 @@ function maskApiKey(key: string): string {
   return `${clean.slice(0, 4)}…${clean.slice(-4)}`;
 }
 
-function readSecretFromDisk(): CoreBrainSecretFile | null {
+function readSecretFromDisk(secretPath = getScopedPaths().secretPath): CoreBrainSecretFile | null {
   try {
-    if (!fs.existsSync(SECRET_PATH)) return null;
-    const raw = JSON.parse(fs.readFileSync(SECRET_PATH, "utf8")) as Partial<CoreBrainSecretFile>;
+    if (!fs.existsSync(secretPath)) return null;
+    const raw = JSON.parse(fs.readFileSync(secretPath, "utf8")) as Partial<CoreBrainSecretFile>;
+    const keysByProvider: Record<string, string> = {};
+    if (raw.keysByProvider && typeof raw.keysByProvider === "object") {
+      for (const [k, v] of Object.entries(raw.keysByProvider)) {
+        if (isValidCoreBrainProvider(k) && typeof v === "string" && v.trim().length > 0) {
+          keysByProvider[k.trim().toLowerCase()] = v.trim();
+        }
+      }
+    }
     if (
       isValidCoreBrainProvider(raw.provider) &&
       typeof raw.apiKey === "string" &&
       raw.apiKey.trim().length > 0
     ) {
+      const normalizedProvider = raw.provider.trim().toLowerCase();
+      if (!keysByProvider[normalizedProvider]) {
+        keysByProvider[normalizedProvider] = raw.apiKey.trim();
+      }
       return {
-        provider: raw.provider,
+        provider: normalizedProvider,
         apiKey: raw.apiKey.trim(),
+        keysByProvider,
+        updatedAt:
+          typeof raw.updatedAt === "string"
+            ? raw.updatedAt
+            : new Date().toISOString(),
+      };
+    }
+    const firstKeyEntry = Object.entries(keysByProvider)[0];
+    if (firstKeyEntry) {
+      return {
+        provider: firstKeyEntry[0],
+        apiKey: firstKeyEntry[1],
+        keysByProvider,
         updatedAt:
           typeof raw.updatedAt === "string"
             ? raw.updatedAt
@@ -155,8 +235,9 @@ function readSecretFromDisk(): CoreBrainSecretFile | null {
 }
 
 function writeFileAtomic(targetPath: string, content: string, mode?: number): void {
-  if (!fs.existsSync(LOCAL_STATE_DIR)) {
-    fs.mkdirSync(LOCAL_STATE_DIR, { recursive: true });
+  const dir = path.dirname(targetPath);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
   }
   const tmpPath = `${targetPath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}`;
   try {
@@ -173,17 +254,40 @@ function writeFileAtomic(targetPath: string, content: string, mode?: number): vo
 }
 
 export function getRuntimeCoreBrainApiKey(provider: CoreBrainProvider = "gemini"): string {
-  if (cachedRuntimeApiKey && cachedRuntimeApiKey.provider === provider && cachedRuntimeApiKey.apiKey) {
-    return cachedRuntimeApiKey.apiKey;
+  const normalized = (provider || "gemini").trim().toLowerCase();
+  const scoped = getScopedPaths();
+  let scopeMap = cachedRuntimeApiKeysByScope.get(scoped.scopeKey);
+  if (!scopeMap) {
+    scopeMap = new Map<string, string>();
+    cachedRuntimeApiKeysByScope.set(scoped.scopeKey, scopeMap);
   }
-  const fromDisk = readSecretFromDisk();
+  const cached = scopeMap.get(normalized);
+  if (cached) return cached;
+
+  const fromDisk = readSecretFromDisk(scoped.secretPath);
   if (fromDisk) {
-    cachedRuntimeApiKey = { provider: fromDisk.provider, apiKey: fromDisk.apiKey };
-    if (fromDisk.provider === provider) return fromDisk.apiKey;
+    if (fromDisk.keysByProvider) {
+      for (const [k, v] of Object.entries(fromDisk.keysByProvider)) {
+        if (v) scopeMap.set(k, v);
+      }
+    }
+    if (fromDisk.provider && fromDisk.apiKey) {
+      scopeMap.set(fromDisk.provider, fromDisk.apiKey);
+    }
+    const matched = scopeMap.get(normalized);
+    if (matched) return matched;
   }
-  if (provider === "gemini") return (process.env.GEMINI_API_KEY || "").trim();
-  if (provider === "anthropic") return (process.env.ANTHROPIC_API_KEY || "").trim();
-  return (process.env.OPENAI_API_KEY || "").trim();
+
+  // Only fall back to server process.env keys if no per-user key is set
+  const meta = resolveProviderMetaSync(normalized);
+  for (const envName of meta.envVars) {
+    const val = (process.env[envName] || "").trim();
+    if (val) return val;
+  }
+  if (normalized === "gemini") return (process.env.GEMINI_API_KEY || "").trim();
+  if (normalized === "anthropic") return (process.env.ANTHROPIC_API_KEY || "").trim();
+  if (normalized === "openai") return (process.env.OPENAI_API_KEY || "").trim();
+  return "";
 }
 
 function buildDefaultSettings(): AgentModelSettings {
@@ -226,11 +330,16 @@ function buildDefaultSettings(): AgentModelSettings {
     },
   };
 
+  const meta = resolveProviderMetaSync(activeProvider);
   const coreBrain: CoreBrainConfig = {
     provider: activeProvider,
     model:
-      process.env.GEMINI_PRIMARY_MODEL?.trim() ||
-      CURATED_CORE_BRAIN_MODELS[activeProvider][0],
+      (activeProvider === "gemini" ? process.env.GEMINI_PRIMARY_MODEL?.trim() : "") ||
+      CURATED_CORE_BRAIN_MODELS[activeProvider]?.[0] ||
+      meta.models[0]?.id ||
+      "gemini-4-neon",
+    baseUrl: meta.baseUrl,
+    thinkingEffort: "medium",
     apiKeyConfigured: activeKey.length > 0,
     apiKeyHint: activeKey.length > 0 ? maskApiKey(activeKey) : undefined,
     keysOutsideSprite: true,
@@ -246,12 +355,14 @@ function buildDefaultSettings(): AgentModelSettings {
 }
 
 export function getAgentModelSettings(): AgentModelSettings {
-  if (cachedSettings) return cachedSettings;
+  const scoped = getScopedPaths();
+  const cached = cachedSettingsByScope.get(scoped.scopeKey);
+  if (cached) return cached;
   const defaults = buildDefaultSettings();
   try {
-    if (fs.existsSync(CONFIG_PATH)) {
+    if (fs.existsSync(scoped.configPath)) {
       const parsed = JSON.parse(
-        fs.readFileSync(CONFIG_PATH, "utf8")
+        fs.readFileSync(scoped.configPath, "utf8")
       ) as Partial<AgentModelSettings>;
       const mergedAdapters = { ...defaults.adapters };
       if (parsed.adapters && typeof parsed.adapters === "object") {
@@ -295,20 +406,29 @@ export function getAgentModelSettings(): AgentModelSettings {
         }
       }
 
-      const diskSecret = readSecretFromDisk();
       const provider = isValidCoreBrainProvider(parsed.coreBrain?.provider)
-        ? parsed.coreBrain!.provider
+        ? parsed.coreBrain!.provider.trim().toLowerCase()
         : defaults.coreBrain.provider;
       const runtimeKey = getRuntimeCoreBrainApiKey(provider);
+      const providerMeta = resolveProviderMetaSync(
+        provider,
+        sanitizeBaseUrl(parsed.coreBrain?.baseUrl)
+      );
 
-      cachedSettings = {
+      const resolved: AgentModelSettings = {
         coreBrain: {
           provider,
           model:
             sanitizeModelId(parsed.coreBrain?.model) ||
-            CURATED_CORE_BRAIN_MODELS[provider][0],
-          apiKeyConfigured: runtimeKey.length > 0 || Boolean(diskSecret?.apiKey),
-          apiKeyHint: runtimeKey ? maskApiKey(runtimeKey) : parsed.coreBrain?.apiKeyHint,
+            CURATED_CORE_BRAIN_MODELS[provider]?.[0] ||
+            providerMeta.models[0]?.id ||
+            "gemini-4-neon",
+          baseUrl: sanitizeBaseUrl(parsed.coreBrain?.baseUrl) || providerMeta.baseUrl,
+          thinkingEffort: isValidThinkingEffort(parsed.coreBrain?.thinkingEffort)
+            ? parsed.coreBrain!.thinkingEffort
+            : "medium",
+          apiKeyConfigured: runtimeKey.length > 0,
+          apiKeyHint: runtimeKey ? maskApiKey(runtimeKey) : undefined,
           keysOutsideSprite: true,
           updatedAt:
             typeof parsed.coreBrain?.updatedAt === "string"
@@ -320,44 +440,82 @@ export function getAgentModelSettings(): AgentModelSettings {
         updatedAt:
           typeof parsed.updatedAt === "string" ? parsed.updatedAt : defaults.updatedAt,
       };
-      return cachedSettings;
+      cachedSettingsByScope.set(scoped.scopeKey, resolved);
+      return resolved;
     }
   } catch {
     // Fall back to defaults
   }
 
-  cachedSettings = defaults;
-  return cachedSettings;
+  cachedSettingsByScope.set(scoped.scopeKey, defaults);
+  return defaults;
 }
 
 export function updateCoreBrainConfig(input: {
   provider?: CoreBrainProvider;
   model?: string;
   apiKey?: string;
+  baseUrl?: string;
+  thinkingEffort?: ThinkingEffort;
 }): AgentModelSettings {
   const current = getAgentModelSettings();
   const provider =
     input.provider && isValidCoreBrainProvider(input.provider)
-      ? input.provider
+      ? input.provider.trim().toLowerCase()
       : current.coreBrain.provider;
+  const providerChanged = provider !== current.coreBrain.provider;
+  const explicitBaseUrl =
+    input.baseUrl !== undefined
+      ? sanitizeBaseUrl(input.baseUrl)
+      : providerChanged
+        ? undefined
+        : current.coreBrain.baseUrl;
+  const meta = resolveProviderMetaSync(provider, explicitBaseUrl);
   const model =
     sanitizeModelId(input.model) ||
-    (provider !== current.coreBrain.provider
-      ? CURATED_CORE_BRAIN_MODELS[provider][0]
+    (providerChanged
+      ? CURATED_CORE_BRAIN_MODELS[provider]?.[0] || meta.models[0]?.id || "custom-model"
       : current.coreBrain.model);
+  const thinkingEffort: ThinkingEffort = isValidThinkingEffort(input.thinkingEffort)
+    ? input.thinkingEffort
+    : current.coreBrain.thinkingEffort || "medium";
   const now = new Date().toISOString();
 
+  const scoped = getScopedPaths();
   if (typeof input.apiKey === "string" && input.apiKey.trim().length > 0) {
     const cleanKey = input.apiKey.trim();
-    cachedRuntimeApiKey = { provider, apiKey: cleanKey };
+    const existingDisk = readSecretFromDisk(scoped.secretPath);
+    const keysByProvider: Record<string, string> = {
+      ...(existingDisk?.keysByProvider || {}),
+      [provider]: cleanKey,
+    };
+    let scopeMap = cachedRuntimeApiKeysByScope.get(scoped.scopeKey);
+    if (!scopeMap) {
+      scopeMap = new Map<string, string>();
+      cachedRuntimeApiKeysByScope.set(scoped.scopeKey, scopeMap);
+    }
+    scopeMap.set(provider, cleanKey);
     writeFileAtomic(
-      SECRET_PATH,
-      JSON.stringify({ provider, apiKey: cleanKey, updatedAt: now }, null, 2),
+      scoped.secretPath,
+      JSON.stringify(
+        { provider, apiKey: cleanKey, keysByProvider, updatedAt: now },
+        null,
+        2
+      ),
       0o600
     );
-    // Keep zero raw keys inside the Sprite: only sync to control-plane process memory
-    if (provider === "gemini") {
-      process.env.GEMINI_API_KEY = cleanKey;
+    // Only sync into global process.env for single-tenant default scope
+    if (scoped.isDefault) {
+      const primaryEnv = meta.envVars[0];
+      if (provider === "gemini") {
+        process.env.GEMINI_API_KEY = cleanKey;
+      } else if (provider === "anthropic") {
+        process.env.ANTHROPIC_API_KEY = cleanKey;
+      } else if (provider === "openai") {
+        process.env.OPENAI_API_KEY = cleanKey;
+      } else if (primaryEnv) {
+        process.env[primaryEnv] = cleanKey;
+      }
     }
   }
 
@@ -367,6 +525,8 @@ export function updateCoreBrainConfig(input: {
     coreBrain: {
       provider,
       model,
+      baseUrl: explicitBaseUrl || meta.baseUrl,
+      thinkingEffort,
       apiKeyConfigured: effectiveKey.length > 0,
       apiKeyHint: effectiveKey.length > 0 ? maskApiKey(effectiveKey) : undefined,
       keysOutsideSprite: true,
@@ -375,8 +535,8 @@ export function updateCoreBrainConfig(input: {
     updatedAt: now,
   };
 
-  cachedSettings = next;
-  writeFileAtomic(CONFIG_PATH, JSON.stringify(next, null, 2));
+  cachedSettingsByScope.set(scoped.scopeKey, next);
+  writeFileAtomic(scoped.configPath, JSON.stringify(next, null, 2));
   return next;
 }
 
@@ -433,8 +593,9 @@ export function updateAgentAdapterSettings(input: {
     updatedAt: now,
   };
 
-  cachedSettings = next;
-  writeFileAtomic(CONFIG_PATH, JSON.stringify(next, null, 2));
+  const scopedAdapter = getScopedPaths();
+  cachedSettingsByScope.set(scopedAdapter.scopeKey, next);
+  writeFileAtomic(scopedAdapter.configPath, JSON.stringify(next, null, 2));
   return next;
 }
 
@@ -534,8 +695,9 @@ export async function detectSpriteModelsForEngine(
     },
     updatedAt: detectedAt,
   };
-  cachedSettings = next;
-  writeFileAtomic(CONFIG_PATH, JSON.stringify(next, null, 2));
+  const scopedDetect = getScopedPaths();
+  cachedSettingsByScope.set(scopedDetect.scopeKey, next);
+  writeFileAtomic(scopedDetect.configPath, JSON.stringify(next, null, 2));
 
   return {
     engine,

@@ -1,4 +1,5 @@
 import type {
+  BrainTransport,
   ExecutiveRole,
   FastDecisionCheck,
   ProjectContext,
@@ -13,7 +14,7 @@ export interface FastIntakeResult {
   needsCmo: boolean;
   needsCto: boolean;
   complexity: "simple" | "standard" | "complex";
-  transport: "gemini_direct" | "sprite_connector" | "local_fallback";
+  transport: BrainTransport;
 }
 
 interface RawIntakeJson {

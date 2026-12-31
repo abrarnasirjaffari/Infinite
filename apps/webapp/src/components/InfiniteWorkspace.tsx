@@ -2020,6 +2020,8 @@ export function InfiniteWorkspace() {
   async function handleSaveCoreBrain(input: {
     provider: CoreBrainProvider;
     model: string;
+    baseUrl?: string;
+    thinkingEffort?: ThinkingEffort;
     apiKey?: string;
   }) {
     try {

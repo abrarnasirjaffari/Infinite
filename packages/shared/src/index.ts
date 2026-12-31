@@ -43,13 +43,58 @@ export interface FastDecisionCheck {
 
 export type AgentSelectionMode = "auto" | "custom";
 
-export type ThinkingEffort = "low" | "medium" | "high";
+export type ThinkingEffort = "low" | "medium" | "high" | "xhigh" | "max";
 
-export type CoreBrainProvider = "gemini" | "anthropic" | "openai";
+export type CoreBrainProvider =
+  | "gemini"
+  | "anthropic"
+  | "openai"
+  | "moonshotai"
+  | "deepseek"
+  | "openrouter"
+  | "groq"
+  | "xai"
+  | "mistral"
+  | "togetherai"
+  | "fireworks-ai"
+  | "minimax"
+  | "alibaba"
+  | "zhipuai"
+  | "ollama"
+  | "custom"
+  | (string & {});
+
+export type ProviderWireProtocol =
+  | "gemini"
+  | "anthropic"
+  | "openai-compatible";
+
+export interface ProviderCatalogModel {
+  id: string;
+  name: string;
+  reasoning?: boolean;
+  toolCall?: boolean;
+  contextLimit?: number;
+  outputLimit?: number;
+  costInputPer1M?: number;
+  costOutputPer1M?: number;
+}
+
+export interface ProviderCatalogEntry {
+  id: string;
+  name: string;
+  protocol: ProviderWireProtocol;
+  baseUrl?: string;
+  envVars: string[];
+  featured?: boolean;
+  models: ProviderCatalogModel[];
+}
 
 export interface CoreBrainConfig {
   provider: CoreBrainProvider;
   model: string;
+  baseUrl?: string;
+  thinkingEffort?: ThinkingEffort;
   apiKeyConfigured: boolean;
   apiKeyHint?: string;
   keysOutsideSprite: true;
@@ -129,11 +174,19 @@ export interface TaskAgentPreferences {
   roleOverrides?: Partial<Record<ExecutiveRole, RoleDefaultAssignment>>;
 }
 
+export type BrainTransport =
+  | "gemini_direct"
+  | "anthropic_direct"
+  | "openai_direct"
+  | "openai_compatible_direct"
+  | "sprite_connector"
+  | "local_fallback";
+
 export interface PmBrainPlan {
   id: string;
   goalSummary: string;
   projectMode: ProjectMode;
-  transport: "gemini_direct" | "sprite_connector" | "local_fallback";
+  transport: BrainTransport;
   plannerModel: string;
   fastCheckModel: string;
   planningLatencyMs: number;
@@ -167,7 +220,7 @@ export interface PmBrainPlan {
 
 export interface BrainStatusInfo {
   ready: boolean;
-  transport: "gemini_direct" | "sprite_connector" | "local_fallback";
+  transport: BrainTransport;
   primaryModel: string;
   advancedModel: string;
   fallbackModel: string;
@@ -175,6 +228,8 @@ export interface BrainStatusInfo {
   fastCheckModel: string;
   coreProvider?: CoreBrainProvider;
   coreModel?: string;
+  coreBaseUrl?: string;
+  coreThinkingEffort?: ThinkingEffort;
   apiKeyConfigured?: boolean;
   apiKeyHint?: string;
   keysOutsideSprite: boolean;

@@ -69,11 +69,14 @@ import {
   isValidCoreBrainProvider,
   isValidThinkingEffort,
   mintPrivateAgentLaunchLink,
+  runWithUserScope,
+  sanitizeBaseUrl,
   sanitizeModelId,
   updateAgentAdapterSettings,
   updateCoreBrainConfig,
   verifyPrivateAgentLaunchToken,
 } from "./workers/modelConfig.js";
+import { getProviderCatalog } from "./planner/providerCatalog.js";
 import {
   detectInstantCommand,
   executeInstantCommand,
@@ -252,7 +255,14 @@ app.use((req, res, next) => {
   if (req.query && typeof req.query === "object") {
     stripPrototypePollutionKeys(req.query);
   }
-  next();
+  const session = getAuthSessionFromRequest(req);
+  const scopeId =
+    session.authenticated && session.user?.id
+      ? `user:${session.user.id}`
+      : session.authenticated && session.user?.email
+        ? `email:${session.user.email.toLowerCase()}`
+        : "default";
+  runWithUserScope(scopeId, () => next());
 });
 app.use("/api/auth/login", sensitiveAuthRateLimit);
 app.use("/api/auth/callback", sensitiveAuthRateLimit);
@@ -1489,12 +1499,29 @@ app.get("/api/brain/config", (_req, res) => {
   });
 });
 
+app.get("/api/brain/providers", async (req, res) => {
+  try {
+    const refresh = req.query.refresh === "1" || req.query.refresh === "true";
+    const search = typeof req.query.q === "string" ? req.query.q : undefined;
+    const catalog = await getProviderCatalog({ refresh, search });
+    res.json(catalog);
+  } catch (err) {
+    res.status(500).json({
+      error:
+        err instanceof Error
+          ? err.message
+          : "Failed to load OpenCode models.dev provider catalog.",
+    });
+  }
+});
+
 app.put("/api/brain/config", async (req, res) => {
   try {
     const rawProvider = req.body?.provider;
     if (rawProvider !== undefined && !isValidCoreBrainProvider(rawProvider)) {
       res.status(400).json({
-        error: 'provider must be "gemini", "anthropic", or "openai".',
+        error:
+          "provider must be a valid provider ID (e.g. gemini, anthropic, openai, moonshotai, deepseek, openrouter, groq, xai).",
       });
       return;
     }
@@ -1505,14 +1532,37 @@ app.put("/api/brain/config", async (req, res) => {
       });
       return;
     }
+    const rawBaseUrl = req.body?.baseUrl;
+    if (
+      rawBaseUrl !== undefined &&
+      rawBaseUrl !== "" &&
+      !sanitizeBaseUrl(rawBaseUrl)
+    ) {
+      res.status(400).json({
+        error: "baseUrl must be a valid http:// or https:// URL.",
+      });
+      return;
+    }
     const rawApiKey = req.body?.apiKey;
     if (rawApiKey !== undefined && typeof rawApiKey !== "string") {
       res.status(400).json({ error: "apiKey must be a string." });
       return;
     }
+    const rawThinkingEffort = req.body?.thinkingEffort;
+    if (
+      rawThinkingEffort !== undefined &&
+      !isValidThinkingEffort(rawThinkingEffort)
+    ) {
+      res.status(400).json({
+        error: 'thinkingEffort must be "low", "medium", "high", "xhigh", or "max".',
+      });
+      return;
+    }
     const settings = updateCoreBrainConfig({
       provider: rawProvider,
       model: rawModel,
+      baseUrl: rawBaseUrl,
+      thinkingEffort: rawThinkingEffort,
       apiKey: rawApiKey,
     });
     const brainStatus = await geminiClient.getStatus();

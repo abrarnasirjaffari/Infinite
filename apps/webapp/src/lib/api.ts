@@ -13,6 +13,7 @@ import type {
   ChannelStatusSummary,
   CoreBrainConfig,
   CoreBrainProvider,
+  ProviderCatalogEntry,
   DedicatedAgentIdentity,
   DeepgramVoiceStatus,
   DoctorReport,
@@ -1078,9 +1079,27 @@ export async function trackTelemetryEvent(
 
 // === Phase 2: Core Brain Config, Per-Agent Models, Sprite Auto-Detect & Live Swaps ===
 
+export async function fetchBrainProviders(
+  refresh = false
+): Promise<{
+  providers: ProviderCatalogEntry[];
+  totalProviders: number;
+  source: "models.dev" | "cache" | "builtin";
+  fetchedAt: string;
+}> {
+  const qs = refresh ? "?refresh=1" : "";
+  return requestJson(
+    `/api/brain/providers${qs}`,
+    { method: "GET" },
+    "Failed to fetch OpenCode models.dev provider catalog"
+  );
+}
+
 export async function saveCoreBrainConfig(input: {
   provider?: CoreBrainProvider;
   model?: string;
+  baseUrl?: string;
+  thinkingEffort?: ThinkingEffort;
   apiKey?: string;
 }): Promise<{
   coreBrain: CoreBrainConfig;

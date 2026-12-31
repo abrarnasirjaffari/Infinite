@@ -4,9 +4,13 @@ import {
   getAgentModelSettings,
   getRuntimeCoreBrainApiKey,
 } from "../workers/modelConfig.js";
+import { resolveProviderMetaSync } from "./providerCatalog.js";
 
 export type GeminiTransport =
   | "gemini_direct"
+  | "anthropic_direct"
+  | "openai_direct"
+  | "openai_compatible_direct"
   | "sprite_connector"
   | "local_fallback";
 
@@ -250,23 +254,73 @@ export class GeminiClient {
 
   async getStatus(): Promise<BrainStatusInfo> {
     const checkedAt = new Date().toISOString();
-    const hasDirectKey = this.directApiKey.length > 0;
     const modelSettings = getAgentModelSettings();
+    const activeProvider = (modelSettings.coreBrain.provider || "gemini").toLowerCase();
+    const providerMeta = resolveProviderMetaSync(
+      activeProvider,
+      modelSettings.coreBrain.baseUrl
+    );
+    const activeProviderKey = getRuntimeCoreBrainApiKey(activeProvider);
+    const hasGeminiDirectKey = this.directApiKey.length > 0;
+    const isOllamaLocal =
+      activeProvider === "ollama" && Boolean(providerMeta.baseUrl);
+    const hasActiveProviderAuth = activeProviderKey.length > 0 || isOllamaLocal;
+
     const base = {
-      primaryModel: this.primaryModel,
-      advancedModel: this.advancedModel,
+      primaryModel:
+        activeProvider === "gemini"
+          ? this.primaryModel
+          : modelSettings.coreBrain.model,
+      advancedModel:
+        activeProvider === "gemini"
+          ? this.advancedModel
+          : modelSettings.coreBrain.model,
       fallbackModel: this.fallbackModel,
-      plannerModel: this.advancedModel,
-      fastCheckModel: this.primaryModel,
-      coreProvider: modelSettings.coreBrain.provider,
+      plannerModel:
+        activeProvider === "gemini"
+          ? this.advancedModel
+          : modelSettings.coreBrain.model,
+      fastCheckModel:
+        activeProvider === "gemini"
+          ? this.primaryModel
+          : modelSettings.coreBrain.model,
+      coreProvider: activeProvider,
       coreModel: modelSettings.coreBrain.model,
-      apiKeyConfigured: modelSettings.coreBrain.apiKeyConfigured || hasDirectKey,
+      coreBaseUrl: providerMeta.baseUrl,
+      coreThinkingEffort: modelSettings.coreBrain.thinkingEffort || "medium",
+      apiKeyConfigured:
+        modelSettings.coreBrain.apiKeyConfigured ||
+        hasActiveProviderAuth ||
+        (activeProvider === "gemini" && hasGeminiDirectKey),
       apiKeyHint: modelSettings.coreBrain.apiKeyHint,
       keysOutsideSprite: true,
       checkedAt,
     };
 
-    if (hasDirectKey && !this.preferSpriteConnector) {
+    if (providerMeta.protocol === "anthropic" && activeProviderKey.length > 0) {
+      return {
+        ready: true,
+        transport: "anthropic_direct",
+        ...base,
+      };
+    }
+
+    if (
+      providerMeta.protocol === "openai-compatible" &&
+      hasActiveProviderAuth &&
+      (providerMeta.baseUrl || activeProvider === "openai")
+    ) {
+      return {
+        ready: true,
+        transport:
+          activeProvider === "openai"
+            ? "openai_direct"
+            : "openai_compatible_direct",
+        ...base,
+      };
+    }
+
+    if (hasGeminiDirectKey && !this.preferSpriteConnector) {
       return {
         ready: true,
         transport: "gemini_direct",
@@ -287,7 +341,7 @@ export class GeminiClient {
       };
     }
 
-    if (hasDirectKey) {
+    if (hasGeminiDirectKey) {
       return {
         ready: true,
         transport: "gemini_direct",
@@ -299,6 +353,331 @@ export class GeminiClient {
       ready: false,
       transport: "local_fallback",
       ...base,
+    };
+  }
+
+  private async callAnthropicDirect(
+    model: string,
+    opts: GeminiGenerateOptions,
+    apiKey: string,
+    baseUrl = "https://api.anthropic.com"
+  ): Promise<GeminiGenerateResult> {
+    const started = Date.now();
+    const cleanBase = baseUrl.replace(/\/+$/, "");
+    const url = cleanBase.endsWith("/v1/messages")
+      ? cleanBase
+      : cleanBase.endsWith("/v1")
+        ? `${cleanBase}/messages`
+        : `${cleanBase}/v1/messages`;
+
+    const systemParts: string[] = [];
+    if (opts.systemInstruction) systemParts.push(opts.systemInstruction);
+    if (opts.responseMimeType === "application/json") {
+      systemParts.push(
+        "Respond with valid raw JSON only. Do not wrap in markdown fences or add extra commentary."
+      );
+    }
+
+    const body: Record<string, unknown> = {
+      model,
+      max_tokens: opts.maxOutputTokens ?? 4096,
+      temperature: opts.temperature ?? 0.25,
+      messages: [{ role: "user", content: opts.prompt }],
+      ...(systemParts.length > 0 ? { system: systemParts.join("\n\n") } : {}),
+      ...(opts.onChunk ? { stream: true } : {}),
+    };
+
+    const res = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": apiKey,
+        "anthropic-version": "2023-06-01",
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(45_000),
+    });
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => "");
+      throw new Error(
+        `Anthropic API failed (${res.status}): ${errText || res.statusText}`
+      );
+    }
+
+    if (opts.onChunk && res.body) {
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let fullText = "";
+      let promptTokens = 0;
+      let outputTokens = 0;
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() ?? "";
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed.startsWith("data:")) continue;
+          const payload = trimmed.slice(5).trim();
+          if (!payload || payload === "[DONE]") continue;
+          try {
+            const evt = JSON.parse(payload) as {
+              type?: string;
+              delta?: { type?: string; text?: string };
+              message?: { usage?: { input_tokens?: number } };
+              usage?: { output_tokens?: number };
+            };
+            if (evt.type === "message_start" && evt.message?.usage?.input_tokens) {
+              promptTokens = evt.message.usage.input_tokens;
+            }
+            if (evt.type === "content_block_delta" && evt.delta?.text) {
+              fullText += evt.delta.text;
+              opts.onChunk(evt.delta.text);
+            }
+            if (evt.type === "message_delta" && evt.usage?.output_tokens) {
+              outputTokens = evt.usage.output_tokens;
+            }
+          } catch {
+            // ignore partial SSE line
+          }
+        }
+      }
+
+      const finalText = fullText.trim();
+      if (!finalText) {
+        throw new Error(`Anthropic model "${model}" returned empty streamed text`);
+      }
+
+      return {
+        text: finalText,
+        model,
+        transport: "anthropic_direct",
+        latencyMs: Date.now() - started,
+        usage: {
+          promptTokens,
+          outputTokens,
+          estimatedCostUsd: estimateGeminiCostUsd(model, promptTokens, outputTokens),
+        },
+      };
+    }
+
+    const raw = (await res.json()) as {
+      content?: Array<{ type?: string; text?: string }>;
+      usage?: { input_tokens?: number; output_tokens?: number };
+      error?: { message?: string };
+    };
+    if (raw.error?.message) {
+      throw new Error(`Anthropic API error: ${raw.error.message}`);
+    }
+    const text = (raw.content || [])
+      .filter((b) => b.type === "text" && typeof b.text === "string")
+      .map((b) => b.text || "")
+      .join("")
+      .trim();
+    if (!text) {
+      throw new Error(`Anthropic model "${model}" returned empty text`);
+    }
+    const promptTokens = raw.usage?.input_tokens ?? 0;
+    const outputTokens = raw.usage?.output_tokens ?? 0;
+    return {
+      text,
+      model,
+      transport: "anthropic_direct",
+      latencyMs: Date.now() - started,
+      usage: {
+        promptTokens,
+        outputTokens,
+        estimatedCostUsd: estimateGeminiCostUsd(model, promptTokens, outputTokens),
+      },
+    };
+  }
+
+  private async callOpenAICompatibleDirect(
+    providerId: string,
+    model: string,
+    opts: GeminiGenerateOptions,
+    apiKey: string,
+    baseUrl = "https://api.openai.com/v1"
+  ): Promise<GeminiGenerateResult> {
+    const started = Date.now();
+    const cleanBase = baseUrl.replace(/\/+$/, "");
+    const url = cleanBase.endsWith("/chat/completions")
+      ? cleanBase
+      : `${cleanBase}/chat/completions`;
+    const transport: GeminiTransport =
+      providerId === "openai" ? "openai_direct" : "openai_compatible_direct";
+
+    const messages: Array<{ role: "system" | "user"; content: string }> = [];
+    const systemParts: string[] = [];
+    if (opts.systemInstruction) systemParts.push(opts.systemInstruction);
+    if (opts.responseMimeType === "application/json") {
+      systemParts.push(
+        "Respond with valid raw JSON only. Do not wrap in markdown fences."
+      );
+    }
+    if (systemParts.length > 0) {
+      messages.push({ role: "system", content: systemParts.join("\n\n") });
+    }
+    messages.push({ role: "user", content: opts.prompt });
+
+    const effort = getAgentModelSettings().coreBrain.thinkingEffort || "medium";
+    const isOpenAIReasoning =
+      providerId === "openai" && /^(o1|o3|o4|gpt-5)/i.test(model);
+    const maxTokens = opts.maxOutputTokens ?? 4096;
+    const openAiReasoningEffort =
+      effort === "max"
+        ? "xhigh"
+        : effort === "xhigh" || effort === "high" || effort === "medium" || effort === "low"
+          ? effort
+          : "medium";
+
+    const buildBody = (includeJsonFormat: boolean): Record<string, unknown> => ({
+      model,
+      messages,
+      ...(isOpenAIReasoning
+        ? {
+            max_completion_tokens: maxTokens,
+            ...(!opts.disableThinking ? { reasoning_effort: openAiReasoningEffort } : {}),
+          }
+        : {
+            max_tokens: maxTokens,
+            temperature: opts.temperature ?? 0.25,
+          }),
+      ...(includeJsonFormat && opts.responseMimeType === "application/json"
+        ? { response_format: { type: "json_object" } }
+        : {}),
+      ...(opts.onChunk ? { stream: true } : {}),
+    });
+
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+    };
+    if (apiKey) {
+      headers.Authorization = `Bearer ${apiKey}`;
+    }
+    if (providerId === "openrouter") {
+      headers["HTTP-Referer"] = "https://infiniteagent.site";
+      headers["X-Title"] = "Infinite";
+    }
+
+    let res = await fetch(url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(buildBody(true)),
+      signal: AbortSignal.timeout(45_000),
+    });
+
+    // Some OpenAI-compatible endpoints reject response_format: json_object — retry cleanly without it
+    if (!res.ok && res.status === 400 && opts.responseMimeType === "application/json") {
+      res = await fetch(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(buildBody(false)),
+        signal: AbortSignal.timeout(45_000),
+      });
+    }
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => "");
+      throw new Error(
+        `${providerId} API failed (${res.status}): ${errText || res.statusText}`
+      );
+    }
+
+    if (opts.onChunk && res.body) {
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let fullText = "";
+      let promptTokens = 0;
+      let outputTokens = 0;
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() ?? "";
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed.startsWith("data:")) continue;
+          const payload = trimmed.slice(5).trim();
+          if (!payload || payload === "[DONE]") continue;
+          try {
+            const evt = JSON.parse(payload) as {
+              choices?: Array<{ delta?: { content?: string } }>;
+              usage?: { prompt_tokens?: number; completion_tokens?: number };
+            };
+            const deltaText = evt.choices?.[0]?.delta?.content;
+            if (deltaText) {
+              fullText += deltaText;
+              opts.onChunk(deltaText);
+            }
+            if (evt.usage?.prompt_tokens) promptTokens = evt.usage.prompt_tokens;
+            if (evt.usage?.completion_tokens) {
+              outputTokens = evt.usage.completion_tokens;
+            }
+          } catch {
+            // ignore partial SSE framing
+          }
+        }
+      }
+
+      const finalText = fullText.trim();
+      if (!finalText) {
+        throw new Error(`${providerId} model "${model}" returned empty streamed text`);
+      }
+
+      return {
+        text: finalText,
+        model,
+        transport,
+        latencyMs: Date.now() - started,
+        usage: {
+          promptTokens,
+          outputTokens,
+          estimatedCostUsd: estimateGeminiCostUsd(model, promptTokens, outputTokens),
+        },
+      };
+    }
+
+    const raw = (await res.json()) as {
+      choices?: Array<{
+        message?: { content?: string | Array<{ text?: string }> };
+      }>;
+      usage?: { prompt_tokens?: number; completion_tokens?: number };
+      error?: { message?: string };
+    };
+    if (raw.error?.message) {
+      throw new Error(`${providerId} API error: ${raw.error.message}`);
+    }
+    const content = raw.choices?.[0]?.message?.content;
+    const text = (
+      typeof content === "string"
+        ? content
+        : Array.isArray(content)
+          ? content.map((p) => p.text || "").join("")
+          : ""
+    ).trim();
+    if (!text) {
+      throw new Error(`${providerId} model "${model}" returned empty text`);
+    }
+    const promptTokens = raw.usage?.prompt_tokens ?? 0;
+    const outputTokens = raw.usage?.completion_tokens ?? 0;
+    return {
+      text,
+      model,
+      transport,
+      latencyMs: Date.now() - started,
+      usage: {
+        promptTokens,
+        outputTokens,
+        estimatedCostUsd: estimateGeminiCostUsd(model, promptTokens, outputTokens),
+      },
     };
   }
 
@@ -491,6 +870,52 @@ export class GeminiClient {
     opts: GeminiGenerateOptions,
     tier: GeminiModelTier = "primary"
   ): Promise<GeminiGenerateResult> {
+    const modelSettings = getAgentModelSettings();
+    const activeProvider = (modelSettings.coreBrain.provider || "gemini").toLowerCase();
+    const providerMeta = resolveProviderMetaSync(
+      activeProvider,
+      modelSettings.coreBrain.baseUrl
+    );
+    const activeProviderKey = getRuntimeCoreBrainApiKey(activeProvider);
+    const isOllamaLocal =
+      activeProvider === "ollama" && Boolean(providerMeta.baseUrl);
+    const requestedExplicitGemini =
+      Boolean(opts.model) && /^gemini-/i.test(opts.model || "");
+
+    // Route directly to Anthropic or any OpenAI-compatible provider (OpenAI, Moonshot/Kimi, DeepSeek, Groq, OpenRouter, etc.)
+    if (!requestedExplicitGemini && providerMeta.protocol === "anthropic" && activeProviderKey) {
+      const targetModel = opts.model || modelSettings.coreBrain.model || "claude-sonnet-4-5";
+      return this.callAnthropicDirect(
+        targetModel,
+        opts,
+        activeProviderKey,
+        providerMeta.baseUrl || "https://api.anthropic.com"
+      );
+    }
+
+    if (
+      !requestedExplicitGemini &&
+      providerMeta.protocol === "openai-compatible" &&
+      (activeProviderKey || isOllamaLocal)
+    ) {
+      const targetModel = opts.model || modelSettings.coreBrain.model;
+      const baseUrl =
+        providerMeta.baseUrl ||
+        (activeProvider === "openai" ? "https://api.openai.com/v1" : "");
+      if (!baseUrl) {
+        throw new Error(
+          `Provider "${activeProvider}" requires an OpenAI-compatible API Base URL.`
+        );
+      }
+      return this.callOpenAICompatibleDirect(
+        activeProvider,
+        targetModel,
+        opts,
+        activeProviderKey,
+        baseUrl
+      );
+    }
+
     const orderedModels = opts.model
       ? [opts.model, this.fallbackModel]
       : tier === "advanced"

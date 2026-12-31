@@ -3,13 +3,18 @@
 > Built for **Fly.io Hack-mas 2026** · Autonomous multi-agent delivery with zero-key **Fly.io Sprites**, **320+ model providers**, and a human-in-the-loop **Approval Firewall**.
 
 <p align="center">
-  <a href="docs/assets/infinite-webapp-demo.mp4">
-    <img src="docs/assets/infinite-webapp-demo.gif" alt="Infinite WebApp Walkthrough — Chat, Live Voice Call, Goals & 48h Undo Points, Agents & Models, Approval Firewall, Box Proof Receipts & Budget, and Settings" width="100%" />
-  </a>
+  <video
+    src="https://github.com/abrarnasirjaffari/Infinite/raw/main/apps/website/public/videos/infinite-explainer.mp4"
+    poster="https://github.com/abrarnasirjaffari/Infinite/raw/main/apps/website/public/videos/infinite-explainer-poster.jpg"
+    controls
+    width="100%"
+  >
+    <a href="apps/website/public/videos/infinite-explainer.mp4">Watch the Infinite Explainer Video (MP4)</a>
+  </video>
 </p>
 
 <p align="center">
-  <em>Infinite Command Center: Chat &amp; Deepgram Live Voice Call, Goals &amp; 48h Undo Points, Agents &amp; Models (320+ providers), Approval Firewall, Box Proof &amp; Budget, and Fly.io Sprites Connectors · <a href="docs/assets/infinite-webapp-demo.mp4">Watch HD Walkthrough MP4</a></em>
+  <em>Infinite Explainer Video — Autonomous multi-agent delivery on zero-key Fly.io Sprites, 320+ model providers, and the Approval Firewall · <a href="apps/website/public/videos/infinite-explainer.mp4">Watch / Download Explainer MP4</a></em>
 </p>
 
 ---

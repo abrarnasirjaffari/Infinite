@@ -122,6 +122,15 @@ export function ApprovalsView({
       !activeItem.costSpikeTriggered
   );
 
+  const uniqueHistory = (() => {
+    const seen = new Set<string>();
+    return history.filter((item) => {
+      if (!item?.id || seen.has(item.id)) return false;
+      seen.add(item.id);
+      return true;
+    });
+  })();
+
   return (
     <div className="flex h-full min-w-0 flex-1 overflow-hidden">
       {/* Left 300px Approvals Queue */}
@@ -187,7 +196,7 @@ export function ApprovalsView({
         </span>
 
         <div className="flex flex-col gap-[4px]">
-          {history.map((item) => {
+          {uniqueHistory.map((item) => {
             const isSelected = activeItem?.id === item.id;
             const approved = item.status === "approved";
             return (
@@ -239,7 +248,7 @@ export function ApprovalsView({
                 Pending: {pending.title}
               </button>
             )}
-            {history.slice(0, 6).map((item) => (
+            {uniqueHistory.slice(0, 6).map((item) => (
               <button
                 key={item.id}
                 type="button"

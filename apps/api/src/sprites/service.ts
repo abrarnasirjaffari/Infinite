@@ -303,8 +303,48 @@ export class SpriteRuntimeService {
 
     const sdk = this.getSdkClient();
     const sprite = sdk.sprite(name);
+
+    // @fly/sprites passes execFile args in the WebSocket query string, which fails
+    // with `WebSocket error: TypeError` when `command` exceeds ~6-8KB URL limits.
+    // Stage long commands into a temporary script on the Sprite in safe base64 chunks.
+    if (command.length > 3500) {
+      const b64 = Buffer.from(command, "utf8").toString("base64");
+      const id = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+      const b64Path = `/tmp/inf_cmd_${id}.b64`;
+      const shPath = `/tmp/inf_cmd_${id}.sh`;
+      const CHUNK_SIZE = 2400;
+      for (let offset = 0; offset < b64.length; offset += CHUNK_SIZE) {
+        const chunk = b64.slice(offset, offset + CHUNK_SIZE);
+        const redir = offset === 0 ? ">" : ">>";
+        await sprite.execFile(
+          "sh",
+          ["-lc", `printf '%s' '${chunk}' ${redir} '${b64Path}'`],
+          { timeout: 30_000 }
+        );
+      }
+      const runRes = await sprite.execFile(
+        "sh",
+        [
+          "-lc",
+          `base64 -d '${b64Path}' > '${shPath}' && rm -f '${b64Path}' && sh -l '${shPath}'; rc=$?; rm -f '${shPath}' '${b64Path}'; exit $rc`,
+        ],
+        { timeout: 65_000 }
+      );
+      return {
+        stdout:
+          typeof runRes.stdout === "string"
+            ? runRes.stdout
+            : runRes.stdout.toString("utf8"),
+        stderr:
+          typeof runRes.stderr === "string"
+            ? runRes.stderr
+            : runRes.stderr.toString("utf8"),
+        exitCode: runRes.exitCode,
+      };
+    }
+
     const result = await sprite.execFile("sh", ["-lc", command], {
-      timeout: 45_000,
+      timeout: 65_000,
     });
     return {
       stdout:

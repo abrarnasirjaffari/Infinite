@@ -31,6 +31,7 @@ import {
   Clock,
   Copy,
   Cpu,
+  ExternalLink,
   FolderGit2,
   FolderOpen,
   FolderPlus,
@@ -52,6 +53,7 @@ import {
   X,
 } from "lucide-react";
 import { AppLogoOrb } from "../AppLogoOrb";
+import { MarkdownMessage } from "../MarkdownMessage";
 import { RoleBadge } from "../RoleBadge";
 import { TimeHorizonBar } from "../TimeHorizonBar";
 import {
@@ -59,7 +61,7 @@ import {
   getExecutionModeMeta,
   isInfraWorkerLabel,
 } from "@/lib/engineDisplay";
-import type { TaskProjectInput } from "@/lib/api";
+import { API_URL, type TaskProjectInput } from "@/lib/api";
 import type { SideChatSummary } from "@/lib/fallbackData";
 
 interface ChatViewProps {
@@ -106,6 +108,13 @@ interface ChatViewProps {
   onOpenPreview: () => void;
   onOpenBudget: () => void;
   onExtendHorizon?: (taskId: string, hours?: number) => Promise<void>;
+  onMintPrivateLaunchLink?: (
+    engine: WorkerCliEngine
+  ) => Promise<{
+    signedLaunchPath: string;
+    targetUrl: string;
+    sshFallbackCommand: string;
+  } | null>;
   onVoicePrompt: () => void;
   onLiveCall: () => void;
   voiceListening: boolean;
@@ -315,37 +324,7 @@ function isSafeHttpUrl(url: string | undefined): url is string {
   }
 }
 
-// XSS-safe renderer for crisp Muse-style short paragraphs + **bold** highlights
-function renderMuseText(text: string) {
-  const paragraphs = text.split(/\n{2,}/);
-  return paragraphs.map((para, pIdx) => {
-    const lines = para.split("\n");
-    return (
-      <p key={pIdx} className={pIdx > 0 ? "mt-[10px]" : undefined}>
-        {lines.map((line, lIdx) => {
-          const parts = line.split(/(\*\*[^*]+\*\*)/g);
-          return (
-            <span key={lIdx}>
-              {lIdx > 0 && <br />}
-              {parts.map((part, idx) =>
-                part.startsWith("**") && part.endsWith("**") && part.length > 4 ? (
-                  <strong
-                    key={idx}
-                    className="font-semibold text-[var(--ink-bubble-agent)]"
-                  >
-                    {part.slice(2, -2)}
-                  </strong>
-                ) : (
-                  <span key={idx}>{part}</span>
-                )
-              )}
-            </span>
-          );
-        })}
-      </p>
-    );
-  });
-}
+// Markdown rendering is handled by ../MarkdownMessage (XSS-safe React renderer)
 
 const FALLBACK_PLATFORMS: InstalledAgentPlatform[] = [
   {
@@ -471,6 +450,7 @@ export function ChatView({
   onOpenPreview,
   onOpenBudget,
   onExtendHorizon,
+  onMintPrivateLaunchLink,
   onVoicePrompt,
   onLiveCall,
   voiceListening,
@@ -1730,7 +1710,7 @@ export function ChatView({
                             Live Call
                           </div>
                         )}
-                        {renderMuseText(msg.text)}
+                        <MarkdownMessage text={msg.text} />
 
                         {/* Muse-style stacked dashed-border choice rows inside the bubble */}
                         {msg.options && msg.options.length > 0 && !approvalResolved && (
@@ -1813,7 +1793,7 @@ export function ChatView({
                 !threadMessages.some((m) => m.id === streamingMessage.messageId) && (
                   <div className="flex items-start">
                     <div className="max-w-[88%] break-words rounded-[20px] rounded-bl-[6px] bg-[var(--bg-agent-bubble)] px-[16px] py-[12px] text-[14.5px] leading-[1.52] text-[var(--ink-bubble-agent)] sm:max-w-[580px]">
-                      {renderMuseText(streamingMessage.text)}
+                      <MarkdownMessage text={streamingMessage.text} isStreaming />
                       <span
                         className="ml-1 inline-block h-[14px] w-[2px] animate-pulse bg-[var(--accent-blue)] align-middle"
                         aria-hidden="true"
@@ -2578,8 +2558,32 @@ export function ChatView({
                   </span>
                 )}
               </div>
-              <div className="text-[13.5px] font-semibold text-[var(--ink-primary)]">
-                Using: {activeEngineInfo.label}
+              <div className="flex items-center justify-between gap-[8px]">
+                <div className="text-[13.5px] font-semibold text-[var(--ink-primary)]">
+                  Using: {activeEngineInfo.label}
+                </div>
+                {onMintPrivateLaunchLink && activeEngineInfo.engine && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const link = await onMintPrivateLaunchLink(
+                        activeEngineInfo.engine as WorkerCliEngine
+                      );
+                      if (link?.signedLaunchPath) {
+                        window.open(
+                          `${API_URL}${link.signedLaunchPath}`,
+                          "_blank",
+                          "noopener,noreferrer"
+                        );
+                      }
+                    }}
+                    title={`Open private ${activeEngineInfo.label} workspace on Sprite`}
+                    className="inline-flex shrink-0 cursor-pointer items-center gap-[4px] rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-[8px] py-[2px] text-[10.5px] font-medium text-[var(--accent-blue)] transition-colors hover:border-[var(--accent-blue)] hover:bg-[var(--accent-blue)]/10"
+                  >
+                    <ExternalLink className="size-[10px]" />
+                    Open
+                  </button>
+                )}
               </div>
               {activeEngineInfo.selectionReason && (
                 <p className="text-[11.5px] leading-[1.4] text-[var(--ink-secondary)]">

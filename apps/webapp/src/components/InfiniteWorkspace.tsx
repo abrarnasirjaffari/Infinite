@@ -267,10 +267,16 @@ export function InfiniteWorkspace() {
         selectedTask.status === "stopped")
   );
 
-  // Aggregate real approval history across live tasks (zero fake history)
-  const mergedHistory: ApprovalRequest[] = selectedTask
+  // Aggregate real approval history across live tasks (deduplicated by ID, zero fake history)
+  const rawMergedHistory: ApprovalRequest[] = selectedTask
     ? selectedTask.approvalHistory
     : tasks.flatMap((t) => t.approvalHistory);
+  const seenApprovalIds = new Set<string>();
+  const mergedHistory: ApprovalRequest[] = rawMergedHistory.filter((item) => {
+    if (!item?.id || seenApprovalIds.has(item.id)) return false;
+    seenApprovalIds.add(item.id);
+    return true;
+  });
 
   function showToast(msg: string) {
     setToast(msg);
@@ -2241,6 +2247,7 @@ export function InfiniteWorkspace() {
             }}
             onOpenBudget={() => selectScreen("library")}
             onExtendHorizon={handleExtendHorizon}
+            onMintPrivateLaunchLink={handleMintPrivateLaunchLink}
             onVoicePrompt={handleVoicePrompt}
             onLiveCall={handleLiveCall}
             voiceListening={voiceListening && voicePanelMode !== "live_call"}
@@ -2281,6 +2288,7 @@ export function InfiniteWorkspace() {
             onExtendHorizon={handleExtendHorizon}
             onSwapStepAssignment={handleSwapStepAssignment}
             onSwapWorkerAssignment={handleSwapWorkerAssignment}
+            onMintPrivateLaunchLink={handleMintPrivateLaunchLink}
             onRunDoctor={handleRunDoctor}
             onSavePlaybook={handleSavePlaybook}
             onDeletePlaybook={handleDeletePlaybook}

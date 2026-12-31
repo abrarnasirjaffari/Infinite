@@ -3646,6 +3646,89 @@ app.post("/api/tasks/:id/message", async (req, res) => {
     });
     broadcast("task:update", task);
 
+    // Direct natural-language live session link request (works in BOTH Simple Chat & Project Chat):
+    // e.g. "give me the link for the current Antigravity session", "open OpenCode workspace", "link to whatever is running"
+    const wantsSessionLink =
+      /\b(link|url|open|access|view|watch|inspect|connect)\b/i.test(cleanMessage) &&
+      /\b(session|workspace|agent|running|currently|antigravity|opencode|open\s*code|claude\s*code|claude|codex|cursor|openclaw|hermes|sprite)\b/i.test(
+        cleanMessage
+      );
+    if (wantsSessionLink) {
+      const lower = cleanMessage.toLowerCase();
+      let requestedEngine: WorkerCliEngine | null = null;
+      if (/antigravity|anti[\s-]?gravity/.test(lower)) requestedEngine = "antigravity";
+      else if (/opencode|open[\s-]?code/.test(lower)) requestedEngine = "opencode";
+      else if (/claude/.test(lower)) requestedEngine = "claude-code";
+      else if (/codex/.test(lower)) requestedEngine = "codex";
+      else if (/cursor/.test(lower)) requestedEngine = "cursor";
+      else if (/openclaw|open[\s-]?claw/.test(lower)) requestedEngine = "openclaw";
+      else if (/hermes/.test(lower)) requestedEngine = "hermes";
+
+      // Find the currently running step on this task or across any active task
+      const activeTask =
+        task.checklist.some((s) => s.status === "in_progress")
+          ? task
+          : tasks.find(
+              (t) =>
+                t.status === "working" ||
+                t.status === "quality_fixing" ||
+                t.checklist.some((s) => s.status === "in_progress")
+            ) || task;
+      const activeStep =
+        activeTask.checklist.find((s) => s.status === "in_progress") ||
+        [...activeTask.checklist].reverse().find((s) => s.engine && s.status === "done") ||
+        activeTask.checklist.find((s) => s.engine);
+
+      const targetEngine: WorkerCliEngine =
+        requestedEngine ||
+        (activeStep?.engine as WorkerCliEngine | undefined) ||
+        getInstalledAgentsManifest().enabledEngines[0] ||
+        "antigravity";
+      const engineLabel = engineToDisplayName(targetEngine);
+      const session = await getAuthSessionFromRequest(req);
+      const apiOrigin =
+        process.env.PUBLIC_API_URL?.trim().replace(/\/+$/, "") ||
+        `${req.protocol}://${req.get("host") || `localhost:${port}`}`;
+
+      if (session.mode === "workos_live" && !session.authenticated) {
+        appendChatMessage(task, {
+          role: "assistant",
+          text: `**${engineLabel}** is ready on **${task.spriteName || spriteRuntime.spriteName}**${activeStep ? ` (${activeStep.status === "in_progress" ? "currently running" : "last active"}: **${activeStep.title}**)` : ""}.\n\nSign in with **WorkOS** first so I can mint your private, owner-only **${engineLabel}** session link.`,
+          source: "chat",
+        });
+      } else {
+        const ownerEmail =
+          session.user?.email || profile.email || "owner@infinite.local";
+        const link = mintPrivateAgentLaunchLink({
+          engine: targetEngine,
+          ownerEmail,
+          spriteName: task.spriteName || spriteRuntime.spriteName,
+        });
+        const fullLaunchUrl = `${apiOrigin}${link.signedLaunchPath}`;
+        const statusSummary = activeStep
+          ? activeStep.status === "in_progress"
+            ? `Currently running **${activeStep.title}** on **${activeTask.title}**`
+            : `Latest step: **${activeStep.title}** (${activeStep.status}) on **${activeTask.title}**`
+          : `Ready on persistent Sprite **${link.spriteName}**`;
+
+        appendChatMessage(task, {
+          role: "assistant",
+          text: `Here is your private **${engineLabel}** live session link.\n\n- **Status:** ${statusSummary}\n- **Workspace URL:** \`${link.targetUrl}\`\n- **Terminal fallback:** \`${link.sshFallbackCommand}\``,
+          source: "chat",
+          link: {
+            label: `Open private ${engineLabel} workspace`,
+            href: fullLaunchUrl,
+            suffix: "(owner-only · expires in 15m)",
+          },
+        });
+      }
+
+      broadcast("task:update", task);
+      persistTaskState(task);
+      res.json({ task });
+      return;
+    }
+
     // Standalone Direct Chat mode: fast conversational reply with no project/worker/firewall boilerplate
     if (task.projectContext?.mode === "chat") {
       await runStandaloneChatReply(task);

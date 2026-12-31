@@ -19,6 +19,7 @@ import {
   BookOpen,
   CheckCircle2,
   Clock,
+  ExternalLink,
   Lock,
   Plus,
   Shield,
@@ -29,6 +30,7 @@ import {
 } from "lucide-react";
 import { RoleBadge } from "../RoleBadge";
 import { TimeHorizonBar } from "../TimeHorizonBar";
+import { API_URL } from "@/lib/api";
 import {
   getExecutionModeMeta,
   isInfraWorkerLabel,
@@ -67,6 +69,13 @@ interface GoalsViewProps {
       thinkingEffort?: ThinkingEffort;
     }
   ) => Promise<void>;
+  onMintPrivateLaunchLink?: (
+    engine: WorkerCliEngine
+  ) => Promise<{
+    signedLaunchPath: string;
+    targetUrl: string;
+    sshFallbackCommand: string;
+  } | null>;
   onRunDoctor: () => Promise<void>;
   onSavePlaybook: (input: {
     name: string;
@@ -118,6 +127,7 @@ export function GoalsView({
   onExtendHorizon,
   onSwapStepAssignment,
   onSwapWorkerAssignment,
+  onMintPrivateLaunchLink,
   onRunDoctor,
   onSavePlaybook,
   onDeletePlaybook,
@@ -133,7 +143,21 @@ export function GoalsView({
   const [editingStepId, setEditingStepId] = useState<string | null>(null);
   const [editingWorkerId, setEditingWorkerId] = useState<string | null>(null);
   const [expandedDiffKey, setExpandedDiffKey] = useState<string | null>(null);
+  const [openingEngine, setOpeningEngine] = useState<WorkerCliEngine | null>(null);
   const platformsList = workerStatus?.installedPlatforms || [];
+
+  async function handleOpenLiveWorkspace(engine: WorkerCliEngine) {
+    if (!onMintPrivateLaunchLink || openingEngine) return;
+    setOpeningEngine(engine);
+    try {
+      const link = await onMintPrivateLaunchLink(engine);
+      if (link?.signedLaunchPath) {
+        window.open(`${API_URL}${link.signedLaunchPath}`, "_blank", "noopener,noreferrer");
+      }
+    } finally {
+      setOpeningEngine(null);
+    }
+  }
 
   const pbMarkdownBytes = utf8ByteLength(pbMarkdown);
 
@@ -432,6 +456,24 @@ export function GoalsView({
                                       {step.model ? ` · ${step.model}` : ""}
                                       {step.thinkingEffort ? ` (${step.thinkingEffort})` : ""}
                                     </button>
+                                    {onMintPrivateLaunchLink && step.engine && (
+                                      <button
+                                        type="button"
+                                        disabled={openingEngine === step.engine}
+                                        onClick={() =>
+                                          void handleOpenLiveWorkspace(
+                                            step.engine as WorkerCliEngine
+                                          )
+                                        }
+                                        title={`Open private ${step.worker} workspace on Sprite`}
+                                        className="inline-flex cursor-pointer items-center gap-[4px] rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-[8px] py-[1.5px] text-[11px] font-medium text-[var(--accent-blue)] transition-colors hover:border-[var(--accent-blue)] hover:bg-[var(--accent-blue)]/8 disabled:opacity-50"
+                                      >
+                                        <ExternalLink className="size-[10.5px]" />
+                                        {openingEngine === step.engine
+                                          ? "Opening…"
+                                          : `Open ${step.worker}`}
+                                      </button>
+                                    )}
                                     {modeMeta && (
                                       <span
                                         className={`inline-flex items-center gap-[4px] rounded-full border px-[7px] py-[1px] text-[10.5px] font-medium ${modeMeta.pillClass}`}

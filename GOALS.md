@@ -79,7 +79,7 @@ Because Hack-mas is hosted by Fly.io, the Fly.io Sprite experience must feel eff
   - [x] **Direct Access to Every Installed Agent on the Sprite:** Users can launch installed Sprite agents (**Antigravity, OpenCode, Claude Code, Codex, Cursor, OpenClaw, Hermes Agent, VS Code Web**) from the **Agents & Models** page or launcher.
   - [x] **Strictly Private (Owner-Only, Never Public):** Direct Sprite agent URLs are gated behind short-lived signed owner-only launch tokens (`/api/workers/launch-link` & `/api/workers/launch/:engine`).
   - [x] **Dockerfiles Created:** Added `apps/api/Dockerfile`, `apps/webapp/Dockerfile`, and `apps/website/Dockerfile`.
-  - [ ] **Public Fly.io Deploy & Live Deploy on Approve:** Deploy all 3 apps (`api`, `webapp`, `website`) live on Fly.io with HTTPS/WSS, WorkOS redirect URIs, and webhooks, and wire real live `fly deploy` execution on Approval Firewall sign-off.
+  - [ ] **Public Deploy on AWS / GCP & Live Deploy on Approve (Do Last):** Deploy all 3 apps (`api`, `webapp`, `website`) live on **AWS or GCP** (instead of Fly.io) with HTTPS/WSS, WorkOS redirect URIs, and webhooks, and wire real live deploy execution on Approval Firewall sign-off.
 
 ---
 
@@ -130,13 +130,15 @@ Because Hack-mas is hosted by Fly.io, the Fly.io Sprite experience must feel eff
 - [x] **Run ALL Build Steps Live on Fly.io Sprite (No Simulated Sleep Steps)** *(covered in Phase 1)*
 - [x] **Smart Time Budget, Live Timer & 48h+ Horizon Extend** — PM Brain estimates realistic per-step/total duration; add Time Window selector (`Auto / 1h / 12h / 48h / 48h+`) next to Budget; live Elapsed vs. Time Window bar in Right Inspector & `GoalsView`; 1-click `+24h Extend` (`POST /api/tasks/:id/extend-horizon`).
 - [x] **Live Sandboxed Sprite HTML Preview & Blood Browser Screenshots** — Upgrade `LivePreviewCanvas.tsx` to render real Sprite HTML via safe sandboxed `srcDoc` AND display live Blood Browser desktop (`1440×900`) & mobile (`390×844`) PNG screenshots from NOCA Quality Gate.
-- [ ] **Deploy Website, WebApp & Control Plane API Live on Fly.io (`infiniteagent.site`)** — Publicly deploy `apps/website`, `apps/webapp`, and `apps/api` to Fly.io using the purchased custom domain **`infiniteagent.site`** (e.g., `infiniteagent.site`, `app.infiniteagent.site`, `api.infiniteagent.site`), wire HTTPS URLs, WorkOS redirect URI, WSS `/ws` & `/ws/live-call`, and Telegram/Slack webhooks.
 - [ ] **Record 3-min Demo Video & Submit** *(In Progress — 45s motion-graphic intro done; 2m 15s remaining for live Infinite interface & working demo tomorrow)* — Deadline: **Jan 2, 2027 12:59 PM PKT** (only submit after explicit user approval).
 
 ### P1 — Polish & Reliability
 - [ ] **Box Token Health Badge, 1-Click Refresh & Real Live Deploy on Approve** — Live Box 60-min Developer Token health indicator + 1-click refresh in Settings/`LibraryView`, plus make **Approve** on deploy actually publish the Sprite build to a real shareable URL surfaced in Chat, Approvals, and Box Proof Receipt.
 - [ ] **Update GitHub README, Architecture Docs & Walkthrough Assets** — Sync `README.md` & `docs/architecture.md` to the real shipped codebase and refresh walkthrough GIF/MP4.
 - [ ] **Upgrade Website Hero Demo to 1 Motion-Graphic Explainer Video** — Replace the 3 temporary WebApp recordings in `HeroAppWalkthrough.tsx` with 1 crisp motion-graphic explainer video.
+
+### Final Step (Do Last) — Public Cloud Deployment
+- [ ] **Deploy Website, WebApp & Control Plane API Live on AWS or GCP (`infiniteagent.site`)** — Publicly deploy `apps/website`, `apps/webapp`, and `apps/api` to **AWS or GCP** (instead of Fly.io) using the purchased custom domain **`infiniteagent.site`** (e.g., `infiniteagent.site`, `app.infiniteagent.site`, `api.infiniteagent.site`), wire HTTPS URLs, WorkOS redirect URI, WSS `/ws` & `/ws/live-call`, and Telegram/Slack webhooks.
 
 ---
 
@@ -154,11 +156,15 @@ Because Hack-mas is hosted by Fly.io, the Fly.io Sprite experience must feel eff
    - **Per-user isolated API key storage** via `AsyncLocalStorage` (`runWithUserScope`) under `.infinite/users/<hash>/core-brain-secret.json` so public multi-user accounts on `infiniteagent.site` never share or overwrite keys.
    - **Agents & Models UI Redesign (`AgentsModelsView.tsx`):** OpenCode-style 2-column Provider & Model picker with official `models.dev` company SVGs (Core Brain + Agent CLIs), contextual **Thinking Level** selector (`Low · Med · High · XHigh · 2xHigh`), reduced text clutter, and fixed **Role Defaults** dropdowns (all 3 dropdowns per role working reliably).
    - *Minor morning polish:* Refine remaining Agents & Models visual details & optional dynamic custom role creation when ready.
-2. [ ] **Real Live Deploy on Approval Firewall Sign-Off:** Approving a deploy gate currently clears the Firewall and writes the Box Proof Receipt, but does not yet run a real `fly deploy` to publish the Sprite build to a live shareable URL surfaced in Chat, Approvals, and the Proof Receipt.
-3. [ ] **Live Public Hosting on Fly.io (`infiniteagent.site`):** `apps/api`, `apps/webapp`, and `apps/website` currently only run on `localhost`. Deploy all three live to Fly.io using their Dockerfiles, attach the purchased custom domain **`infiniteagent.site`**, and wire HTTPS/WSS URLs, WorkOS redirect URIs, and Telegram/Slack webhooks.
-4. [ ] **Live Model API Key Connection:** No local `GEMINI_API_KEY` (or Anthropic/OpenAI/Kimi key) is configured in `.env` or `.infinite/core-brain-secret.json` yet, so the brain falls back to `local_fallback` unless a key is entered in **Agents & Models** or synced via the Fly.io `infinite-gemini-brain` Sprite connector.
+2. [ ] **Real Live Deploy on Approval Firewall Sign-Off:** Approving a deploy gate currently clears the Firewall and writes the Box Proof Receipt, but does not yet publish the Sprite build to a live shareable URL surfaced in Chat, Approvals, and the Proof Receipt.
+3. [x] **Live Model API Key Connection & Live E2E Hardening:** `GEMINI_API_KEY` configured in `.env`, synced to all 5 Fly.io Sprite connectors (`pnpm sprite:sync-connectors`), and verified live via `pnpm brain:verify` (`transport=gemini_direct`, `gemini-4-neon` + `gemini-4-hydrogen` fallback passing). Verified end-to-end across Simple Chat, New Project, and GitHub Repo (`lukeed/clsx`) modes, plus shipped:
+   - XSS-safe full Markdown renderer (`MarkdownMessage.tsx`) in ChatView (clean bold, italic, lists, headings, code blocks, links — zero raw `*`).
+   - Chunked temp-script staging in `spriteRuntime.execCommand` (>3.5 KB) eliminating `@fly/sprites` WebSocket URL-length errors, plus Gemini model passthrough on the Zero-Key Sprite Connector.
+   - Automatic private Sprite workspace URLs for every installed/enabled agent, 1-click **Open Antigravity / Open OpenCode** buttons in `GoalsView` and `ChatView` Inspector, and natural-language chat session link requests (e.g. *"Give me the link for the current Antigravity session"*).
+   - Deduplicated `mergedHistory` / `ApprovalsView` approval records to prevent duplicate React key console errors.
+4. [ ] **Live Public Hosting on AWS or GCP (`infiniteagent.site`) — Do Last:** `apps/api`, `apps/webapp`, and `apps/website` currently only run on `localhost`. Deploy all three live to **AWS or GCP** (instead of Fly.io) using their Dockerfiles, attach the purchased custom domain **`infiniteagent.site`**, and wire HTTPS/WSS URLs, WorkOS redirect URIs, and Telegram/Slack webhooks.
 
 ### Next-Session Execution Plan (Complete Within 2 Days Max)
-1. **Close the 4 Production Gaps & Deploy Live** on **`infiniteagent.site`** (multi-provider Core Brain, live `fly deploy` on Approve, Fly.io hosting for website/webapp/API, and live model API key).
-2. **End-to-End Self-Testing** on the live deployment (onboarding → goal → multi-agent build → Approval Firewall → live URL).
-3. **Record Remaining 2m 15s Demo Video** (~1–2 hours) and finalize submission ahead of **Jan 2, 2027 12:59 PM PKT**.
+1. **Close Core Gaps & Polish Locally** (live model API key, real live deploy on Approve, docs/README sync, website hero video, and minor Agents & Models UI polish).
+2. **Record Remaining 2m 15s Demo Video** (~1–2 hours) and prepare submission ahead of **Jan 2, 2027 12:59 PM PKT**.
+3. **Final Deployment on AWS or GCP (`infiniteagent.site`) & End-to-End Self-Testing** (onboarding → goal → multi-agent build → Approval Firewall → live URL).

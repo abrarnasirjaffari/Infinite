@@ -188,6 +188,15 @@ export function getCliSpec(engine: WorkerCliEngine): CliSpec {
   return CLI_SPECS.find((s) => s.engine === engine) || CLI_SPECS[CLI_SPECS.length - 1];
 }
 
+function getAutomaticAgentServiceUrl(
+  engine: WorkerCliEngine,
+  spriteName: string
+): string {
+  const slug = (spriteName || "infinite-sprite-01").trim().toLowerCase();
+  const subPrefix = engine === "claude-code" ? "claude" : engine;
+  return `https://${subPrefix}-${slug}.sprites.app`;
+}
+
 export async function detectSpriteWorkerClis(
   forceRefresh = false
 ): Promise<WorkerCliAvailability[]> {
@@ -196,30 +205,46 @@ export async function detectSpriteWorkerClis(
   const serviceByBrand = new Map(
     manifest.services.map((s) => [s.id, s.url])
   );
+  const spriteName = manifest.spriteName || spriteRuntime.spriteName || "infinite-sprite-01";
 
   if (!forceRefresh && cachedClis && cachedClis.expiresAt > Date.now()) {
-    return cachedClis.items.map((item) => ({
-      ...item,
-      enabled: enabledSet.has(item.engine),
-      serviceUrl: item.brandId ? serviceByBrand.get(item.brandId) : undefined,
-    }));
+    return cachedClis.items.map((item) => {
+      const enabled = enabledSet.has(item.engine);
+      return {
+        ...item,
+        enabled,
+        serviceUrl:
+          (item.brandId ? serviceByBrand.get(item.brandId) : undefined) ||
+          (item.installed || enabled
+            ? getAutomaticAgentServiceUrl(item.engine, spriteName)
+            : undefined),
+      };
+    });
   }
 
   if (!spriteRuntime.isLive) {
-    return CLI_SPECS.map((spec) => ({
-      engine: spec.engine,
-      brandId: spec.brandId,
-      label: spec.label,
-      shortTag: spec.shortTag,
-      strengths: spec.strengths,
-      binary: spec.binary,
-      installCommand: spec.installCommand,
-      authMode: spec.authMode,
-      installed: spec.engine === "gemini" || spec.engine === "antigravity",
-      enabled: enabledSet.has(spec.engine),
-      serviceUrl: serviceByBrand.get(spec.brandId),
-      keysOutsideSprite: true,
-    }));
+    return CLI_SPECS.map((spec) => {
+      const installed = spec.engine === "gemini" || spec.engine === "antigravity";
+      const enabled = enabledSet.has(spec.engine);
+      return {
+        engine: spec.engine,
+        brandId: spec.brandId,
+        label: spec.label,
+        shortTag: spec.shortTag,
+        strengths: spec.strengths,
+        binary: spec.binary,
+        installCommand: spec.installCommand,
+        authMode: spec.authMode,
+        installed,
+        enabled,
+        serviceUrl:
+          serviceByBrand.get(spec.brandId) ||
+          (installed || enabled
+            ? getAutomaticAgentServiceUrl(spec.engine, spriteName)
+            : undefined),
+        keysOutsideSprite: true,
+      };
+    });
   }
 
   // Single fast probe inside infinite-sprite-01 checking all 8 worker CLI binaries
@@ -268,7 +293,11 @@ export async function detectSpriteWorkerClis(
         (spec.engine === "antigravity"
           ? "Zero-Key Sprite Bridge"
           : undefined),
-      serviceUrl: serviceByBrand.get(spec.brandId),
+      serviceUrl:
+        serviceByBrand.get(spec.brandId) ||
+        (installed || enabledSet.has(spec.engine)
+          ? getAutomaticAgentServiceUrl(spec.engine, spriteName)
+          : undefined),
       keysOutsideSprite: true,
     };
   });
@@ -744,10 +773,10 @@ export async function executeWorkerStepOnSprite(
           .catch(() => null);
 
         if (connector) {
-          const connectorModel =
-            engine === "gemini" && /gemini/i.test(effectiveModel)
-              ? effectiveModel
-              : geminiClient.primaryModel;
+          const normalizedGeminiModel = effectiveModel.replace(/^google\//i, "");
+          const connectorModel = /gemini/i.test(normalizedGeminiModel)
+            ? normalizedGeminiModel
+            : geminiClient.primaryModel;
           const thinkingLevel =
             effectiveEffort === "high"
               ? "MEDIUM"

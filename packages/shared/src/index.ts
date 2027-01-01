@@ -918,6 +918,7 @@ export interface ApprovalRequest {
   allowForTaskScope?: boolean;
   approvalScope?: ApprovalScope;
   targetUrl?: string;
+  publishedUrl?: string;
   connectorName: string;
   snapshotId: string;
   estimatedCostUsd: number;
@@ -1027,6 +1028,8 @@ export interface BoxProofReceipt {
   id: string;
   taskId: string;
   boxUrl: string;
+  publishedUrl?: string;
+  deploymentId?: string;
   boxFolderId?: string;
   storage?: "box_live" | "local_signed_vault";
   bundleHash?: string;
@@ -1100,6 +1103,9 @@ export interface AgentTask {
   spriteName: string;
   activeCheckpointId: string;
   previewUrl: string;
+  publishedUrl?: string;
+  publishedAt?: string;
+  deploymentId?: string;
   projectContext?: ProjectContext;
   agentPreferences?: TaskAgentPreferences;
   timeWindow?: TaskTimeWindowOption;

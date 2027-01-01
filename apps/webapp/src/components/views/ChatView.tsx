@@ -1858,6 +1858,17 @@ export function ChatView({
                         Preview
                       </button>
                     )}
+
+                    {isSafeHttpUrl(selectedTask.publishedUrl) && (
+                      <a
+                        href={selectedTask.publishedUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-success-soft)] px-[12px] py-[5px] text-[12px] font-semibold text-[var(--accent-green)] transition-opacity hover:opacity-85"
+                      >
+                        Open Live Site
+                      </a>
+                    )}
                   </div>
 
                   {showDetails && (

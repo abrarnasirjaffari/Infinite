@@ -13,6 +13,7 @@ import type {
 import {
   AlertTriangle,
   CheckCircle2,
+  ExternalLink,
   KeyRound,
   Lock,
   Mic,
@@ -335,10 +336,30 @@ export function ApprovalsView({
 
             <div className="flex flex-col gap-[12px] border-y border-[var(--border-subtle)] py-[16px] text-[14px]">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[var(--ink-secondary)]">Destination</span>
-                <span className="min-w-0 break-all font-medium text-[var(--ink-primary)]">
-                  {activeItem.targetUrl || activeItem.connectorName}
+                <span className="text-[var(--ink-secondary)]">
+                  {activeItem.publishedUrl ? "Live URL" : "Destination"}
                 </span>
+                {(() => {
+                  const destUrl = activeItem.publishedUrl || activeItem.targetUrl;
+                  if (destUrl && /^https?:\/\//i.test(destUrl)) {
+                    return (
+                      <a
+                        href={destUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex min-w-0 items-center gap-1.5 break-all font-medium text-[var(--accent-blue)] hover:underline"
+                      >
+                        <span>{destUrl}</span>
+                        <ExternalLink className="size-3.5 shrink-0" />
+                      </a>
+                    );
+                  }
+                  return (
+                    <span className="min-w-0 break-all font-medium text-[var(--ink-primary)]">
+                      {destUrl || activeItem.connectorName}
+                    </span>
+                  );
+                })()}
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[var(--ink-secondary)]">
@@ -426,17 +447,33 @@ export function ApprovalsView({
                 </button>
               </div>
             ) : (
-              <div
-                className={`inline-flex w-fit items-center gap-2 rounded-full px-4 py-2 text-[13px] font-semibold ${
-                  activeItem.status === "approved"
-                    ? "bg-[var(--bg-success-soft)] text-[var(--accent-green)]"
-                    : "bg-[var(--bg-danger-soft)] text-[var(--accent-red)]"
-                }`}
-              >
-                <CheckCircle2 className="size-4" />
-                {activeItem.status === "approved"
-                  ? `Approved (${activeItem.approvalScope === "for_task" ? "for task" : "once"}) via ${activeItem.decidedVia || "web"} (${activeItem.decidedAt || "today"})`
-                  : `Undone and rolled back to ${activeItem.snapshotId}`}
+              <div className="flex flex-wrap items-center gap-3">
+                <div
+                  className={`inline-flex w-fit items-center gap-2 rounded-full px-4 py-2 text-[13px] font-semibold ${
+                    activeItem.status === "approved"
+                      ? "bg-[var(--bg-success-soft)] text-[var(--accent-green)]"
+                      : "bg-[var(--bg-danger-soft)] text-[var(--accent-red)]"
+                  }`}
+                >
+                  <CheckCircle2 className="size-4" />
+                  {activeItem.status === "approved"
+                    ? `Approved (${activeItem.approvalScope === "for_task" ? "for task" : "once"}) via ${activeItem.decidedVia || "web"} (${activeItem.decidedAt || "today"})`
+                    : `Undone and rolled back to ${activeItem.snapshotId}`}
+                </div>
+                {activeItem.status === "approved" &&
+                  /^https?:\/\//i.test(
+                    activeItem.publishedUrl || task?.publishedUrl || ""
+                  ) && (
+                    <a
+                      href={activeItem.publishedUrl || task?.publishedUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent-blue)] px-4 py-2 text-[13px] font-semibold text-white transition-colors hover:bg-[var(--accent-blue-hover)]"
+                    >
+                      Open Live Site
+                      <ExternalLink className="size-3.5" />
+                    </a>
+                  )}
               </div>
             )}
           </div>

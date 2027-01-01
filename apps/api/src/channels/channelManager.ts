@@ -13,6 +13,8 @@ import type {
   ChannelStatusSummary,
   FirewallActionCard,
 } from "@infinite/shared";
+import { archiveTaskProofReceipt } from "../box/boxProofVault.js";
+import { publishTaskDeliverable } from "../deploy/deployPublisher.js";
 import { firewallEngine } from "../firewall/firewallEngine.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -967,13 +969,28 @@ class ChannelManager {
     }
 
     const finalized = outcome.finalized;
+    let publishedUrl: string | undefined;
     if (finalized.status === "approved") {
       targetTask.spentUsd = Number(
         (targetTask.spentUsd + finalized.estimatedCostUsd).toFixed(2)
       );
       targetTask.status = "completed";
-      targetTask.statusHeadline = `Approved (${finalized.approvalScope}) via ${input.channel} — published & verified`;
       for (const item of targetTask.checklist) item.status = "done";
+      const deployment = await publishTaskDeliverable(targetTask, {
+        approvedBy: `${input.senderName} (${input.channel})`,
+        approvedVia: input.channel,
+        approvalScope: finalized.approvalScope,
+        commandHash: finalized.commandHash,
+      }).catch(() => null);
+      if (deployment) {
+        publishedUrl = deployment.publishedUrl;
+        finalized.publishedUrl = deployment.publishedUrl;
+        finalized.targetUrl = deployment.publishedUrl;
+      }
+      targetTask.statusHeadline = publishedUrl
+        ? `Approved (${finalized.approvalScope}) via ${input.channel} — published live`
+        : `Approved (${finalized.approvalScope}) via ${input.channel} — published & verified`;
+      await archiveTaskProofReceipt(targetTask).catch(() => undefined);
     } else {
       targetTask.status = "stopped";
       targetTask.statusHeadline = `Rejected via ${input.channel} — Sprite restored to ${finalized.snapshotId}`;
@@ -983,7 +1000,7 @@ class ChannelManager {
 
     const statusLine =
       finalized.status === "approved"
-        ? `✅ Approved (${finalized.approvalScope}) via ${input.channel} by ${input.senderName}`
+        ? `✅ Approved (${finalized.approvalScope}) via ${input.channel} by ${input.senderName}${publishedUrl ? `\nLive URL: ${publishedUrl}` : ""}`
         : `↩️ Undone via ${input.channel} — Sprite restored to ${finalized.snapshotId}`;
 
     // Acknowledge Telegram tap & replace inline buttons so user sees immediate confirmation

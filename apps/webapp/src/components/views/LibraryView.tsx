@@ -284,6 +284,16 @@ export function LibraryView({
             <Archive className="size-[15px]" />
             {archiving ? "Archiving..." : "Archive Proof Bundle"}
           </button>
+          {isSafeExternalHttpUrl(receipt?.publishedUrl || task?.publishedUrl) && (
+            <a
+              href={receipt?.publishedUrl || task?.publishedUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center justify-center rounded-full bg-[var(--bg-success-soft)] px-[18px] py-[10px] text-[13.5px] font-semibold text-[var(--accent-green)] transition-opacity hover:opacity-85"
+            >
+              Open Live Site
+            </a>
+          )}
           {isSafeExternalHttpUrl(receipt?.boxUrl) && (
             <a
               href={receipt.boxUrl}
@@ -356,9 +366,20 @@ export function LibraryView({
                   <span className="text-[14px] font-medium text-[var(--ink-primary)]">
                     {row.label}
                   </span>
-                  <span className="text-[13px] text-[var(--accent-green)]">
-                    {row.result}
-                  </span>
+                  {isSafeExternalHttpUrl(row.result) ? (
+                    <a
+                      href={row.result}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="break-all text-[13px] font-medium text-[var(--accent-blue)] hover:underline"
+                    >
+                      {row.result}
+                    </a>
+                  ) : (
+                    <span className="text-[13px] text-[var(--accent-green)]">
+                      {row.result}
+                    </span>
+                  )}
                 </div>
               ))
             )}

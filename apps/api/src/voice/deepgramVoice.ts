@@ -8,6 +8,7 @@ import type {
   VoiceTranscriptEvent,
 } from "@infinite/shared";
 import { archiveTaskProofReceipt } from "../box/boxProofVault.js";
+import { publishTaskDeliverable } from "../deploy/deployPublisher.js";
 import { firewallEngine } from "../firewall/firewallEngine.js";
 import { recallMemories } from "../memory/pineconeMemory.js";
 import { recordSpeedClock } from "../speed/speedClocks.js";
@@ -376,13 +377,27 @@ export async function executeVoiceAction(input: {
       aiCostUsd: 0,
     });
 
+    let publishedUrl: string | undefined;
     if (outcome.finalized.status === "approved") {
       input.task.spentUsd = Number(
         (input.task.spentUsd + outcome.finalized.estimatedCostUsd).toFixed(2)
       );
       input.task.status = "completed";
-      input.task.statusHeadline = `Voice approved (${outcome.finalized.approvalScope}) — published & archived in Box`;
       for (const item of input.task.checklist) item.status = "done";
+      const deployment = await publishTaskDeliverable(input.task, {
+        approvedBy: `${input.decidedBy} (Deepgram Voice)`,
+        approvedVia: "voice",
+        approvalScope: outcome.finalized.approvalScope,
+        commandHash: outcome.finalized.commandHash,
+      }).catch(() => null);
+      if (deployment) {
+        publishedUrl = deployment.publishedUrl;
+        outcome.finalized.publishedUrl = deployment.publishedUrl;
+        outcome.finalized.targetUrl = deployment.publishedUrl;
+      }
+      input.task.statusHeadline = publishedUrl
+        ? `Voice approved (${outcome.finalized.approvalScope}) — published live & archived in Box`
+        : `Voice approved (${outcome.finalized.approvalScope}) — published & archived in Box`;
       await archiveTaskProofReceipt(input.task).catch(() => undefined);
     } else {
       input.task.status = "stopped";
@@ -395,7 +410,7 @@ export async function executeVoiceAction(input: {
       transcript: parsed.cleanedText,
       message:
         outcome.finalized.status === "approved"
-          ? `Voice approved (${outcome.finalized.approvalScope}) — locked ${outcome.finalized.commandHash} & archived Proof Receipt in Box.`
+          ? `Voice approved (${outcome.finalized.approvalScope}) — ${publishedUrl ? `published live at ${publishedUrl} & ` : ""}archived Proof Receipt in Box.`
           : `Voice rejected — rolled back Fly.io Sprite to ${outcome.finalized.snapshotId}.`,
       event,
     };

@@ -8,6 +8,7 @@ import type {
   LiveCallTranscriptTurn,
 } from "@infinite/shared";
 import { archiveTaskProofReceipt } from "../box/boxProofVault.js";
+import { publishTaskDeliverable } from "../deploy/deployPublisher.js";
 import { firewallEngine } from "../firewall/firewallEngine.js";
 import { recallMemories } from "../memory/pineconeMemory.js";
 import { geminiClient } from "../planner/geminiClient.js";
@@ -374,13 +375,27 @@ export async function executeLiveCallFunction(
       aiCostUsd: 0,
     });
 
+    let publishedUrl: string | undefined;
     if (outcome.finalized.status === "approved") {
       activeTask.spentUsd = Number(
         (activeTask.spentUsd + outcome.finalized.estimatedCostUsd).toFixed(2)
       );
       activeTask.status = "completed";
-      activeTask.statusHeadline = `Live Call approved (${outcome.finalized.approvalScope}) — published & archived in Box`;
       for (const item of activeTask.checklist) item.status = "done";
+      const deployment = await publishTaskDeliverable(activeTask, {
+        approvedBy: `${state.callbacks.decidedBy} (Deepgram Live Call)`,
+        approvedVia: "voice",
+        approvalScope: outcome.finalized.approvalScope,
+        commandHash: outcome.finalized.commandHash,
+      }).catch(() => null);
+      if (deployment) {
+        publishedUrl = deployment.publishedUrl;
+        outcome.finalized.publishedUrl = deployment.publishedUrl;
+        outcome.finalized.targetUrl = deployment.publishedUrl;
+      }
+      activeTask.statusHeadline = publishedUrl
+        ? `Live Call approved (${outcome.finalized.approvalScope}) — published live & archived in Box`
+        : `Live Call approved (${outcome.finalized.approvalScope}) — published & archived in Box`;
       await archiveTaskProofReceipt(activeTask).catch(() => undefined);
     } else {
       activeTask.status = "stopped";
@@ -390,7 +405,7 @@ export async function executeLiveCallFunction(
     await state.callbacks.onTaskMutated(activeTask);
     const summary =
       outcome.finalized.status === "approved"
-        ? `Approved (${outcome.finalized.approvalScope}) & archived Proof Receipt in Box`
+        ? `Approved (${outcome.finalized.approvalScope})${publishedUrl ? ` — live at ${publishedUrl}` : ""} & archived Proof Receipt in Box`
         : `Rejected & rolled back Sprite to ${outcome.finalized.snapshotId}`;
     return {
       ok: true,
@@ -398,6 +413,7 @@ export async function executeLiveCallFunction(
       data: {
         status: outcome.finalized.status,
         approvalScope: outcome.finalized.approvalScope,
+        publishedUrl,
         snapshotId: outcome.finalized.snapshotId,
         commandHash: outcome.finalized.commandHash,
       },

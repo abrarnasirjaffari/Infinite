@@ -656,6 +656,8 @@ export async function archiveTaskProofReceipt(
   const auditPayload = {
     schema: "infinite.noca.audit.v1",
     taskId: task.id,
+    publishedUrl: task.publishedUrl,
+    deploymentId: task.deploymentId,
     secretsScrubbed: true,
     zeroRawKeysInSprite: true,
     generatedAt: new Date().toISOString(),
@@ -667,6 +669,7 @@ export async function archiveTaskProofReceipt(
       approvalScope: a.approvalScope,
       commandPreview: scrubSecrets(a.commandPreview),
       commandHash: a.commandHash,
+      publishedUrl: a.publishedUrl,
       snapshotId: a.snapshotId,
       decidedBy: a.decidedBy,
       decidedVia: a.decidedVia,
@@ -738,6 +741,8 @@ export async function archiveTaskProofReceipt(
     taskId: task.id,
     boxUrl:
       boxSharedUrl || `https://app.box.com/s/infinite-${safeTaskId}-proof`,
+    publishedUrl: task.publishedUrl,
+    deploymentId: task.deploymentId,
     boxFolderId,
     storage: liveBoxMode ? "box_live" : "local_signed_vault",
     bundleHash,
@@ -748,6 +753,15 @@ export async function archiveTaskProofReceipt(
     checkpointsSaved: task.checkpoints.length,
     artifacts: uploadedArtifacts,
     items: [
+      ...(task.publishedUrl
+        ? [
+            {
+              label: "Live published URL",
+              result: task.publishedUrl,
+              passed: true,
+            },
+          ]
+        : []),
       {
         label: "Final deliverable build archived",
         result: `${uploadedArtifacts[0]?.name || "deliverable"} (${uploadedArtifacts[0]?.sizeBytes || 0} B)`,

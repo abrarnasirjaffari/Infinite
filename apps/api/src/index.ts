@@ -145,6 +145,12 @@ import {
   archiveTaskProofReceipt,
   triggerVerifiedBudgetEmergencyStop,
 } from "./box/boxProofVault.js";
+import {
+  getDeploymentManifest,
+  publishTaskDeliverable,
+  resolveDeployedAsset,
+  resolvePublicApiOrigin,
+} from "./deploy/deployPublisher.js";
 import { getDeepgramVoiceStatus } from "./voice/deepgramVoice.js";
 import { attachLiveCallSession } from "./voice/liveCallAgent.js";
 import { posthogTelemetry } from "./telemetry/posthog.js";
@@ -2649,6 +2655,45 @@ app.get("/api/browser/screenshot/:taskId/:filename", async (req, res) => {
   res.send(buf);
 });
 
+app.get("/live-apps/:deployId", (req, res) => {
+  const deployId = req.params.deployId;
+  const manifest = getDeploymentManifest(deployId);
+  if (!manifest) {
+    res.status(404).type("text/plain").send("Published app not found.");
+    return;
+  }
+  res.redirect(302, `/live-apps/${encodeURIComponent(deployId)}/`);
+});
+
+app.get("/live-apps/:deployId/*", (req, res) => {
+  const deployId = req.params.deployId;
+  const rawParam = (req.params as unknown as Record<string, unknown>)[0];
+  const rawRest = Array.isArray(rawParam)
+    ? rawParam.join("/")
+    : typeof rawParam === "string"
+      ? rawParam
+      : "";
+  const asset = resolveDeployedAsset(deployId, rawRest);
+  if (!asset) {
+    res.status(404).type("text/plain").send("Published asset not found.");
+    return;
+  }
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  res.setHeader("Cache-Control", "public, max-age=60");
+  res.type(asset.contentType);
+  res.sendFile(asset.filePath);
+});
+
+app.get("/api/deployments/:deployId", (req, res) => {
+  const manifest = getDeploymentManifest(req.params.deployId);
+  if (!manifest) {
+    res.status(404).json({ error: "Deployment not found." });
+    return;
+  }
+  res.json({ ok: true, deployment: manifest });
+});
+
 app.get("/api/tasks/:id/preview", async (req, res) => {
   const taskId = req.params.id;
   const safeId = taskId
@@ -4109,37 +4154,47 @@ async function handleFirewallApprovalDecision(
     .then(() => broadcast("telemetry:update", posthogTelemetry.getSummary()))
     .catch(() => undefined);
 
+  let publishedDeployment: Awaited<ReturnType<typeof publishTaskDeliverable>> | null = null;
   if (finalized.status === "approved") {
     task.spentUsd = Number(
       (task.spentUsd + finalized.estimatedCostUsd).toFixed(2)
     );
     task.status = "completed";
-    task.statusHeadline =
-      finalized.approvalScope === "for_task"
-        ? "Approved for task & published — Proof Receipt saved in Box"
-        : "Published & verified — Proof Receipt saved in Box";
     for (const item of task.checklist) item.status = "done";
 
-    // Archive complete immutable Proof Bundle (deliverable, Blood Browser PNGs, test logs, scrubbed audit)
+    // Publish the real Sprite deliverable to a shareable public URL for this user
+    publishedDeployment = await publishTaskDeliverable(task, {
+      apiOrigin: resolvePublicApiOrigin(req),
+      approvedBy: approverLabel,
+      approvedVia: via,
+      approvalScope: finalized.approvalScope,
+      commandHash: finalized.commandHash,
+    });
+    finalized.publishedUrl = publishedDeployment.publishedUrl;
+    finalized.targetUrl = publishedDeployment.publishedUrl;
+
+    task.statusHeadline =
+      finalized.approvalScope === "for_task"
+        ? `Approved for task & published live (${publishedDeployment.deployId}) — Proof Receipt saved in Box`
+        : `Published live (${publishedDeployment.deployId}) — Proof Receipt saved in Box`;
+
+    // Archive complete immutable Proof Bundle (deliverable, Blood Browser PNGs, test logs, live URL, scrubbed audit)
     const archivedReceipt = await archiveTaskProofReceipt(task);
     appendChatMessage(task, {
       role: "assistant",
-      text: `Done. Published live (**$${task.spentUsd.toFixed(2)}** of $${task.budgetCapUsd.toFixed(0)} cap).`,
-      link: archivedReceipt.boxUrl
-        ? {
-            label: "Open Box Proof",
-            href: archivedReceipt.boxUrl,
-            action: "open_box",
-            suffix: `— ${archivedReceipt.artifacts?.length || 0} verified files, 0 raw keys.`,
-          }
-        : undefined,
+      text: `Done. Published live (**$${task.spentUsd.toFixed(2)}** of $${task.budgetCapUsd.toFixed(0)} cap) — ${publishedDeployment.fileCount} file${publishedDeployment.fileCount === 1 ? "" : "s"} from **${publishedDeployment.spriteName}**.\n\n- **Live URL:** ${publishedDeployment.publishedUrl}${archivedReceipt.boxUrl ? `\n- **Box Proof Receipt:** [Open Box Proof](${archivedReceipt.boxUrl}) (${archivedReceipt.artifacts?.length || 0} verified files, 0 raw keys)` : ""}`,
+      link: {
+        label: "Open Live Site",
+        href: publishedDeployment.publishedUrl,
+        suffix: `— verified & archived in Box (${archivedReceipt.id}).`,
+      },
     });
     task.logs.push({
       id: `l_${Date.now()}`,
       timestamp: tsNow(),
-      actor: "Box Vault",
+      actor: "Live Deploy",
       level: "success",
-      message: `Published live (${finalized.commandHash}) & archived immutable Proof Receipt (${archivedReceipt.id} · ${archivedReceipt.bundleHash} · ${archivedReceipt.artifacts?.length || 0} artifacts)`,
+      message: `Published live to ${publishedDeployment.publishedUrl} (${publishedDeployment.fileCount} files, ${publishedDeployment.mode}) · locked ${finalized.commandHash} · Box Proof Receipt ${archivedReceipt.id}`,
     });
   } else {
     task.status = "stopped";
@@ -4163,6 +4218,7 @@ async function handleFirewallApprovalDecision(
   broadcast("task:update", task);
   res.json({
     task,
+    deployment: publishedDeployment,
     finalized,
     grantCreated: outcome.grantCreated,
     restoredLive: outcome.restoredLive,

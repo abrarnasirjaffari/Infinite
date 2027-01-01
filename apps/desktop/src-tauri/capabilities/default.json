@@ -5,6 +5,9 @@
   "windows": ["main"],
   "remote": {
     "urls": [
+      "https://app.infiniteagent.site/*",
+      "https://infiniteagent.site/*",
+      "https://*.infiniteagent.site/*",
       "http://localhost:3001/*",
       "http://127.0.0.1:3001/*",
       "https://*.fly.dev/*"

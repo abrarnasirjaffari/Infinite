@@ -12,24 +12,41 @@ import {
 import { SiteFooter } from "@/components/SiteFooter";
 import { GITHUB_URL, SiteHeader, WEBAPP_URL } from "@/components/SiteHeader";
 
+const RELEASE_BASE = `${GITHUB_URL}/releases/latest/download`;
+
 const PLATFORMS = [
   {
     name: "macOS",
     desc: "Thin Tauri v2 (Apple Silicon & Intel) · Menu-bar tray + native OS Approval Firewall & 80% budget alerts",
-    file: "Infinite-0.1.0-universal.dmg · apps/desktop",
+    file: "Infinite_0.1.0_universal.dmg · Apple Silicon & Intel",
     cta: "Download for macOS",
+    href: `${RELEASE_BASE}/Infinite_0.1.0_universal.dmg`,
+    secondary: {
+      label: "View release notes",
+      href: `${GITHUB_URL}/releases/latest`,
+    },
   },
   {
     name: "Windows",
     desc: "Thin Tauri v2 (Windows 10/11 x64) · System tray status + Windows toast alerts + Emergency Stop",
-    file: "Infinite-0.1.0-setup.exe · apps/desktop",
+    file: "Infinite_0.1.0_x64-setup.exe · Windows 10/11 x64",
     cta: "Download for Windows",
+    href: `${RELEASE_BASE}/Infinite_0.1.0_x64-setup.exe`,
+    secondary: {
+      label: "Or download .msi installer",
+      href: `${RELEASE_BASE}/Infinite_0.1.0_x64_en-US.msi`,
+    },
   },
   {
     name: "Linux",
     desc: "Thin Tauri v2 (AppImage & .deb) · Freedesktop system tray + native approval notification bridge",
-    file: "Infinite-0.1.0-x86_64.AppImage · apps/desktop",
+    file: "Infinite_0.1.0_amd64.AppImage · x86_64",
     cta: "Download for Linux",
+    href: `${RELEASE_BASE}/Infinite_0.1.0_amd64.AppImage`,
+    secondary: {
+      label: "Or download .deb package",
+      href: `${RELEASE_BASE}/Infinite_0.1.0_amd64.deb`,
+    },
   },
 ] as const;
 
@@ -122,22 +139,30 @@ export default function DownloadPage() {
               <code className="font-mono text-[11.5px] font-medium text-[#4a4842]">
                 {os.file}
               </code>
-              <motion.a
-                href={`${GITHUB_URL}/releases`}
-                target="_blank"
-                rel="noreferrer"
-                whileHover={prefersReduced ? undefined : { y: -1 }}
-                whileTap={prefersReduced ? undefined : { scale: 0.97 }}
-                onClick={() => {
-                  setDownloading(os.name);
-                  setTimeout(() => setDownloading(null), 2500);
-                }}
-                className="mt-auto inline-flex items-center justify-center rounded-full bg-[#23221d] px-[18px] py-[10px] text-[13.5px] font-medium text-[#f7f6f2] transition-colors hover:bg-[#34322b]"
-              >
-                {downloading === os.name
-                  ? `Opening ${os.name} release...`
-                  : os.cta}
-              </motion.a>
+              <div className="mt-auto flex flex-col items-start gap-2 pt-1">
+                <motion.a
+                  href={os.href}
+                  whileHover={prefersReduced ? undefined : { y: -1 }}
+                  whileTap={prefersReduced ? undefined : { scale: 0.97 }}
+                  onClick={() => {
+                    setDownloading(os.name);
+                    setTimeout(() => setDownloading(null), 2500);
+                  }}
+                  className="inline-flex items-center justify-center rounded-full bg-[#23221d] px-[18px] py-[10px] text-[13.5px] font-medium text-[#f7f6f2] transition-colors hover:bg-[#34322b]"
+                >
+                  {downloading === os.name
+                    ? `Downloading ${os.name} package...`
+                    : os.cta}
+                </motion.a>
+                <a
+                  href={os.secondary.href}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-[12px] font-medium text-[#59574f] underline decoration-[#c7c3b7] underline-offset-4 transition-colors hover:text-[#1c1b18]"
+                >
+                  {os.secondary.label}
+                </a>
+              </div>
             </StaggerCard>
           ))}
         </section>

@@ -152,33 +152,47 @@
       </p>
 
       <div class="url-row">
-        <input id="webapp-url" type="url" value="http://localhost:3001" aria-label="Infinite WebApp URL" />
+        <input id="webapp-url" type="url" value="https://app.infiniteagent.site" aria-label="Infinite WebApp URL" />
         <button id="connect-btn" class="primary" type="button">Launch</button>
       </div>
 
       <div class="actions">
+        <button id="use-cloud-btn" class="secondary" type="button">
+          Hosted Cloud
+        </button>
+        <button id="use-local-btn" class="secondary" type="button">
+          Local Dev (:3001)
+        </button>
         <button id="test-alert-btn" class="secondary" type="button">
           Test OS Approval Alert
         </button>
       </div>
 
-      <div id="status" class="status">Checking http://localhost:3001 ...</div>
+      <div id="status" class="status">Connecting to https://app.infiniteagent.site ...</div>
     </main>
 
     <script>
+      const DEFAULT_CLOUD_URL = "https://app.infiniteagent.site";
+      const LOCAL_DEV_URL = "http://localhost:3001";
+
       function isAllowedDesktopWebAppUrl(raw) {
         try {
           const parsed = new URL(raw);
           if (parsed.username || parsed.password) return false;
           const host = parsed.hostname.toLowerCase();
           if (
+            parsed.protocol === "https:" &&
+            (host === "infiniteagent.site" ||
+              host.endsWith(".infiniteagent.site") ||
+              host.endsWith(".fly.dev"))
+          ) {
+            return true;
+          }
+          if (
             parsed.protocol === "http:" &&
             (host === "localhost" || host === "127.0.0.1") &&
             (parsed.port === "3001" || parsed.port === "3000")
           ) {
-            return true;
-          }
-          if (parsed.protocol === "https:" && host.endsWith(".fly.dev")) {
             return true;
           }
           return false;
@@ -192,8 +206,9 @@
       const saved = localStorage.getItem("infinite_desktop_webapp_url");
       if (saved && isAllowedDesktopWebAppUrl(saved)) {
         input.value = saved;
-      } else if (saved) {
-        localStorage.removeItem("infinite_desktop_webapp_url");
+      } else {
+        if (saved) localStorage.removeItem("infinite_desktop_webapp_url");
+        input.value = DEFAULT_CLOUD_URL;
       }
 
       async function tryConnect(auto) {
@@ -201,22 +216,30 @@
         if (!target) return;
         if (!isAllowedDesktopWebAppUrl(target)) {
           statusEl.textContent =
-            "Blocked untrusted WebApp URL. Allowed: http://localhost:3001 or https://*.fly.dev.";
+            "Blocked untrusted WebApp URL. Allowed: https://app.infiniteagent.site, https://*.fly.dev, or http://localhost:3001.";
           return;
         }
         localStorage.setItem("infinite_desktop_webapp_url", target);
         statusEl.textContent = "Connecting to " + target + " ...";
         try {
-          await fetch(target, { mode: "no-cors" });
+          await fetch(target, { mode: "no-cors", cache: "no-store" });
           window.location.href = target;
         } catch {
           statusEl.textContent = auto
-            ? "WebApp not running at " + target + " yet. Start it with `pnpm dev:webapp` and click Launch."
-            : "Could not reach " + target + ". Make sure `pnpm dev:webapp` is running.";
+            ? "Could not reach " + target + ". Check your internet connection or switch to Local Dev (:3001)."
+            : "Could not reach " + target + ". Verify the server is reachable and try again.";
         }
       }
 
       document.getElementById("connect-btn").addEventListener("click", () => tryConnect(false));
+      document.getElementById("use-cloud-btn").addEventListener("click", () => {
+        input.value = DEFAULT_CLOUD_URL;
+        tryConnect(false);
+      });
+      document.getElementById("use-local-btn").addEventListener("click", () => {
+        input.value = LOCAL_DEV_URL;
+        tryConnect(false);
+      });
       document.getElementById("test-alert-btn").addEventListener("click", async () => {
         if (window.__TAURI__ && window.__TAURI__.core) {
           await window.__TAURI__.core.invoke("send_approval_alert", {

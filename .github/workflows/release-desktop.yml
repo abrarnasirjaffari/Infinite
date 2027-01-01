@@ -1,0 +1,89 @@
+name: Release Infinite Desktop
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: false
+        default: "v0.1.0"
+
+jobs:
+  publish-tauri:
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: "macos-latest"
+            args: "--target universal-apple-darwin"
+          - platform: "ubuntu-22.04"
+            args: ""
+          - platform: "windows-latest"
+            args: ""
+
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./apps/desktop/src-tauri -> target"
+
+      - name: Install Linux dependencies
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libssl-dev \
+            libgtk-3-dev \
+            libxdo-dev
+
+      - name: Install desktop dependencies
+        run: pnpm --filter @infinite/desktop install --frozen-lockfile
+
+      - name: Build and upload Tauri bundles
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: apps/desktop
+          tagName: v__VERSION__
+          releaseName: "Infinite Desktop v__VERSION__"
+          releaseBody: |
+            ## Infinite Desktop v__VERSION__
+
+            Thin native Tauri v2 desktop wrapper for **Infinite** (`https://app.infiniteagent.site`) with menu-bar/system tray status, 80% budget warnings, WorkOS AuthKit sign-in, and native OS Approval Firewall alerts.
+
+            ### Downloads
+            - **macOS (Apple Silicon & Intel):** `Infinite___VERSION___universal.dmg`
+            - **Windows (x64):** `Infinite___VERSION___x64-setup.exe` or `Infinite___VERSION___x64_en-US.msi`
+            - **Linux (x64):** `Infinite___VERSION___amd64.AppImage` or `Infinite___VERSION___amd64.deb`
+          releaseDraft: false
+          prerelease: false
+          args: ${{ matrix.args }}

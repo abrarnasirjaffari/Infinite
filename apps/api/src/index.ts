@@ -2655,6 +2655,28 @@ app.get("/api/browser/screenshot/:taskId/:filename", async (req, res) => {
   res.send(buf);
 });
 
+function sendLiveAppAsset(
+  res: express.Response,
+  deployId: string,
+  relPath: string
+): void {
+  const asset = resolveDeployedAsset(deployId, relPath);
+  if (!asset) {
+    res.status(404).type("text/plain").send("Published asset not found.");
+    return;
+  }
+  res.removeHeader("X-Frame-Options");
+  res.setHeader(
+    "Content-Security-Policy",
+    "default-src 'self' https: data: blob: 'unsafe-inline' 'unsafe-eval'; img-src 'self' https: data: blob:; font-src 'self' https: data:; connect-src 'self' https: wss:; frame-ancestors 'self' https://app.infiniteagent.site https://infiniteagent.site http://localhost:3001 http://localhost:3000"
+  );
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  res.setHeader("Cache-Control", "public, max-age=60");
+  res.type(asset.contentType);
+  res.sendFile(asset.filePath);
+}
+
 app.get("/live-apps/:deployId", (req, res) => {
   const deployId = req.params.deployId;
   const manifest = getDeploymentManifest(deployId);
@@ -2662,7 +2684,11 @@ app.get("/live-apps/:deployId", (req, res) => {
     res.status(404).type("text/plain").send("Published app not found.");
     return;
   }
-  res.redirect(302, `/live-apps/${encodeURIComponent(deployId)}/`);
+  if (!req.path.endsWith("/")) {
+    res.redirect(302, `/live-apps/${encodeURIComponent(deployId)}/`);
+    return;
+  }
+  sendLiveAppAsset(res, deployId, "");
 });
 
 app.get("/live-apps/:deployId/*", (req, res) => {
@@ -2673,16 +2699,7 @@ app.get("/live-apps/:deployId/*", (req, res) => {
     : typeof rawParam === "string"
       ? rawParam
       : "";
-  const asset = resolveDeployedAsset(deployId, rawRest);
-  if (!asset) {
-    res.status(404).type("text/plain").send("Published asset not found.");
-    return;
-  }
-  res.setHeader("X-Content-Type-Options", "nosniff");
-  res.setHeader("Referrer-Policy", "no-referrer");
-  res.setHeader("Cache-Control", "public, max-age=60");
-  res.type(asset.contentType);
-  res.sendFile(asset.filePath);
+  sendLiveAppAsset(res, deployId, rawRest);
 });
 
 app.get("/api/deployments/:deployId", (req, res) => {

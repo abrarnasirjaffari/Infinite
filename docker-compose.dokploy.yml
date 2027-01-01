@@ -51,11 +51,13 @@ services:
       - SLACK_SIGNING_SECRET=${SLACK_SIGNING_SECRET:-}
       - SLACK_CHANNEL_ID=${SLACK_CHANNEL_ID:-}
       - NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL:-https://api.infiniteagent.site}
+      - PUBLIC_API_URL=${NEXT_PUBLIC_API_URL:-https://api.infiniteagent.site}
       - NEXT_PUBLIC_WEBAPP_URL=${NEXT_PUBLIC_WEBAPP_URL:-https://app.infiniteagent.site}
       - NEXT_PUBLIC_WEBSITE_URL=${NEXT_PUBLIC_WEBSITE_URL:-https://infiniteagent.site}
     volumes:
       - infinite_state:/app/.infinite/state
       - infinite_proof_vault:/app/.infinite/proof-vault
+      - infinite_deployments:/app/.infinite/deployments
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
       interval: 30s
@@ -142,6 +144,7 @@ services:
 volumes:
   infinite_state:
   infinite_proof_vault:
+  infinite_deployments:
 
 networks:
   dokploy-network:

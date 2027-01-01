@@ -253,7 +253,12 @@ function ProviderLogo({
   const [failed, setFailed] = useState(false);
   const logoSlug = providerId === "gemini" ? "google" : providerId;
 
-  if (failed || providerId === "custom") {
+  if (
+    failed ||
+    providerId === "custom" ||
+    providerId === "openclaw" ||
+    providerId === "hermes"
+  ) {
     return (
       <span
         style={{ width: size + 6, height: size + 6 }}

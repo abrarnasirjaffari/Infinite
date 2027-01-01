@@ -16,6 +16,7 @@ import type {
 import { archiveTaskProofReceipt } from "../box/boxProofVault.js";
 import { publishTaskDeliverable } from "../deploy/deployPublisher.js";
 import { firewallEngine } from "../firewall/firewallEngine.js";
+import { canCurrentScopeInheritServerEnv } from "../workers/modelConfig.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WORKSPACE_ROOT = path.resolve(__dirname, "../../../..");
@@ -315,22 +316,27 @@ class ChannelManager {
   }
 
   private get telegramToken(): string {
+    if (!canCurrentScopeInheritServerEnv()) return "";
     return (process.env.TELEGRAM_BOT_TOKEN || "").trim();
   }
 
   private get telegramDefaultChatId(): string {
+    if (!canCurrentScopeInheritServerEnv()) return "";
     return (process.env.TELEGRAM_CHAT_ID || "").trim();
   }
 
   private get slackToken(): string {
+    if (!canCurrentScopeInheritServerEnv()) return "";
     return (process.env.SLACK_BOT_TOKEN || "").trim();
   }
 
   private get slackDefaultChannelId(): string {
+    if (!canCurrentScopeInheritServerEnv()) return "";
     return (process.env.SLACK_CHANNEL_ID || "").trim();
   }
 
   private get deepgramKey(): string {
+    if (!canCurrentScopeInheritServerEnv()) return "";
     return (process.env.DEEPGRAM_API_KEY || "").trim();
   }
 
@@ -448,6 +454,36 @@ class ChannelManager {
   }
 
   getStatus(): ChannelStatusSummary {
+    if (!canCurrentScopeInheritServerEnv()) {
+      return {
+        telegram: {
+          configured: false,
+          enabled: false,
+          mode: "pairing_sandbox",
+          botHandle: "@InfiniteAgentBot",
+          defaultChatId: undefined,
+          pairedCount: 0,
+          webhookPath: "/api/channels/telegram/webhook",
+        },
+        slack: {
+          configured: false,
+          enabled: false,
+          mode: "pairing_sandbox",
+          channelName: "#launches",
+          defaultChannelId: undefined,
+          signingSecretConfigured: false,
+          pairedCount: 0,
+          eventsPath: "/api/channels/slack/events",
+          interactionsPath: "/api/channels/slack/interactions",
+        },
+        deepgramVoiceNotesReady: false,
+        activePairingCodes: [],
+        pairedTargets: [],
+        progressMessages: [],
+        recentEvents: [],
+        checkedAt: new Date().toISOString(),
+      };
+    }
     this.seedEnvTargetsIfPresent();
     this.pruneExpiredCodes();
     const tgPaired = this.pairedTargets.filter(

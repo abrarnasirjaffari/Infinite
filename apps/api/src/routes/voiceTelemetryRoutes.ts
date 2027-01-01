@@ -1,5 +1,6 @@
 import { Router } from "express";
 import type { AgentTask } from "@infinite/shared";
+import { findOwnedTask, getTasksForCurrentScope } from "../store.js";
 import { getAuthSessionFromRequest, requireOwnerRole } from "../auth/workos.js";
 import { firewallEngine } from "../firewall/firewallEngine.js";
 import {
@@ -56,7 +57,8 @@ export function createVoiceTelemetryRouter(
       ? `${session.user.firstName}${session.user.lastName ? " " + session.user.lastName : ""}`
       : "Workspace Owner";
     const taskId = typeof req.body?.taskId === "string" ? req.body.taskId : "";
-    const task = tasks.find((t) => t.id === taskId) || tasks[0];
+    const scopedTasks = getTasksForCurrentScope();
+    const task = findOwnedTask(taskId) || scopedTasks[0];
 
     const audioBase64 =
       typeof req.body?.audioBase64 === "string"
@@ -139,7 +141,7 @@ export function createVoiceTelemetryRouter(
       await persistTaskState(task, { mirrorToSprite: true }).catch(
         () => undefined
       );
-      broadcast("firewall:update", firewallEngine.getStatus(tasks));
+      broadcast("firewall:update", firewallEngine.getStatus(getTasksForCurrentScope()));
       broadcast("task:update", task);
     }
 
@@ -162,7 +164,7 @@ export function createVoiceTelemetryRouter(
     const decidedBy = session.user
       ? `${session.user.firstName}${session.user.lastName ? " " + session.user.lastName : ""}`
       : "Workspace Owner";
-    const task = tasks.find((t) => t.id === String(req.body?.taskId || ""));
+    const task = findOwnedTask(String(req.body?.taskId || ""));
     if (!task) {
       res.status(404).json({ error: "Task not found." });
       return;
@@ -207,7 +209,7 @@ export function createVoiceTelemetryRouter(
       () => undefined
     );
     const voiceStatus = getDeepgramVoiceStatus();
-    broadcast("firewall:update", firewallEngine.getStatus(tasks));
+    broadcast("firewall:update", firewallEngine.getStatus(getTasksForCurrentScope()));
     broadcast("voice:update", voiceStatus);
     broadcast("task:update", task);
     res.json({ ...executed, task, voiceStatus });

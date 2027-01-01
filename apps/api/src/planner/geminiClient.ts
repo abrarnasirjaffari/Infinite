@@ -2,6 +2,7 @@ import type { BrainStatusInfo } from "@infinite/shared";
 import { spriteRuntime } from "../sprites/service.js";
 import {
   getAgentModelSettings,
+  getCurrentUserScope,
   getRuntimeCoreBrainApiKey,
 } from "../workers/modelConfig.js";
 import { resolveProviderMetaSync } from "./providerCatalog.js";
@@ -68,11 +69,14 @@ const DEFAULT_PRIMARY_MODEL = "gemini-helium";
 const DEFAULT_ADVANCED_MODEL = "gemini-4-neon";
 const DEFAULT_FALLBACK_MODEL = "gemini-4-hydrogen";
 
-let cachedConnector: {
-  gatewayUrl: string;
-  name: string;
-  expiresAt: number;
-} | null = null;
+const cachedConnectorByScope = new Map<
+  string,
+  {
+    gatewayUrl: string;
+    name: string;
+    expiresAt: number;
+  }
+>();
 
 function estimateGeminiCostUsd(
   model: string,
@@ -203,10 +207,7 @@ export class GeminiClient {
   }
 
   private get directApiKey(): string {
-    return (
-      getRuntimeCoreBrainApiKey("gemini") ||
-      (process.env.GEMINI_API_KEY || "").trim()
-    );
+    return getRuntimeCoreBrainApiKey("gemini");
   }
 
   private get preferSpriteConnector(): boolean {
@@ -219,14 +220,16 @@ export class GeminiClient {
     forceRefresh = false
   ): Promise<{ gatewayUrl: string; name: string } | null> {
     if (!spriteRuntime.isLive) return null;
+    const scopeKey = getCurrentUserScope();
+    const existing = cachedConnectorByScope.get(scopeKey);
     if (
       !forceRefresh &&
-      cachedConnector &&
-      cachedConnector.expiresAt > Date.now()
+      existing &&
+      existing.expiresAt > Date.now()
     ) {
       return {
-        gatewayUrl: cachedConnector.gatewayUrl,
-        name: cachedConnector.name,
+        gatewayUrl: existing.gatewayUrl,
+        name: existing.name,
       };
     }
 
@@ -240,15 +243,16 @@ export class GeminiClient {
 
     if (!match) return null;
 
-    cachedConnector = {
+    const fresh = {
       gatewayUrl: match.gatewayUrl.replace(/\/+$/, ""),
       name: match.name,
       expiresAt: Date.now() + 5 * 60 * 1000,
     };
+    cachedConnectorByScope.set(scopeKey, fresh);
 
     return {
-      gatewayUrl: cachedConnector.gatewayUrl,
-      name: cachedConnector.name,
+      gatewayUrl: fresh.gatewayUrl,
+      name: fresh.name,
     };
   }
 

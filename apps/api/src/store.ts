@@ -6,6 +6,13 @@ import type {
   TaskTimeWindowOption,
 } from "@infinite/shared";
 import { resolveTimeBudgetForTask } from "./resilience/stateStore.js";
+import {
+  canScopeInheritServerEnv,
+  getCurrentUserScope,
+  getCurrentUserScopeContext,
+  type UserScopeContext,
+} from "./workers/modelConfig.js";
+import { spriteRuntime } from "./sprites/service.js";
 
 const now = () =>
   new Date().toLocaleTimeString("en-US", {
@@ -68,6 +75,39 @@ export const profile: AgentProfile = {
 // Starts 100% fresh — zero pre-seeded demo tasks or fake chats.
 export const tasks: AgentTask[] = [];
 
+export function getTaskOwnerScope(task: AgentTask): string {
+  const raw = typeof task.ownerScope === "string" ? task.ownerScope.trim() : "";
+  return raw || "default";
+}
+
+export function isTaskOwnedByScope(
+  task: AgentTask,
+  ctx: UserScopeContext = getCurrentUserScopeContext()
+): boolean {
+  if (ctx.scopeId === "anonymous") return false;
+  const taskScope = getTaskOwnerScope(task);
+  if (taskScope === ctx.scopeId) return true;
+  if (taskScope === "default" && canScopeInheritServerEnv(ctx)) return true;
+  return false;
+}
+
+export function getTasksForCurrentScope(): AgentTask[] {
+  const ctx = getCurrentUserScopeContext();
+  return tasks.filter((t) => isTaskOwnedByScope(t, ctx));
+}
+
+export function findOwnedTask(id: string | null | undefined): AgentTask | undefined {
+  if (!id) return undefined;
+  const ctx = getCurrentUserScopeContext();
+  return tasks.find((t) => t.id === id && isTaskOwnedByScope(t, ctx));
+}
+
+export function findOwnedTaskIndex(id: string | null | undefined): number {
+  if (!id) return -1;
+  const ctx = getCurrentUserScopeContext();
+  return tasks.findIndex((t) => t.id === id && isTaskOwnedByScope(t, ctx));
+}
+
 export function createNewTask(
   instruction: string,
   budgetCapUsd: number,
@@ -92,10 +132,11 @@ export function createNewTask(
     1,
     Math.min(Number.isFinite(budgetCapUsd) ? budgetCapUsd : 15, 500)
   );
-  const spriteName = process.env.SPRITE_NAME || "infinite-sprite-01";
+  const spriteName = spriteRuntime.spriteName;
 
   const task: AgentTask = {
     id,
+    ownerScope: getCurrentUserScope(),
     title: shortTitle,
     instruction: cleanInstruction,
     status: isStandaloneChat ? "working" : "planning",

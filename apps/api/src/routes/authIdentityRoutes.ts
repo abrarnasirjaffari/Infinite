@@ -11,11 +11,14 @@ import {
   getAuthSessionFromRequest,
   getPermissions,
   getPermissionsVersion,
+  hasStaleSessionCookie,
   requireOwnerRole,
+  revokeAllWorkOSSessions,
   updatePermissionMode,
   verifyWorkOSCredentials,
   WorkOSAuthError,
 } from "../auth/workos.js";
+import { findOwnedTask, getTasksForCurrentScope } from "../store.js";
 import { firewallEngine } from "../firewall/firewallEngine.js";
 import { agentIdentityRuntime } from "../identity/agentIdentityRuntime.js";
 import {
@@ -27,16 +30,38 @@ import {
 export interface AuthIdentityRouterDeps {
   tasks: AgentTask[];
   broadcast: (event: string, payload: unknown) => void;
+  disconnectAllClients?: (reason?: string) => number;
 }
 
 export function createAuthIdentityRouter(deps: AuthIdentityRouterDeps): Router {
   const router = Router();
-  const { tasks, broadcast } = deps;
+  const { tasks, broadcast, disconnectAllClients } = deps;
 
   // === WorkOS AuthKit, Scoped Permissions & Dedicated Agent Identity ===
 
   router.get("/api/auth/session", (req, res) => {
+    if (hasStaleSessionCookie(req)) {
+      clearWorkOSSessionCookie(res);
+    }
     res.json(getAuthSessionFromRequest(req));
+  });
+
+  router.post("/api/auth/revoke-all-sessions", (req, res) => {
+    const auth = requireOwnerRole(req, "revoke all active Infinite sessions");
+    if (!auth.ok) {
+      res.status(auth.status).json({ error: auth.error });
+      return;
+    }
+    const result = revokeAllWorkOSSessions();
+    const disconnectedSockets = disconnectAllClients
+      ? disconnectAllClients("All sessions revoked by workspace owner")
+      : 0;
+    clearWorkOSSessionCookie(res);
+    res.json({
+      ok: true,
+      ...result,
+      disconnectedSockets,
+    });
   });
 
   router.get("/api/auth/verify", async (_req, res) => {
@@ -269,7 +294,8 @@ export function createAuthIdentityRouter(deps: AuthIdentityRouterDeps): Router {
       typeof req.body?.taskId === "string"
         ? req.body.taskId.trim()
         : tasks[0]?.id || "";
-    const task = tasks.find((t) => t.id === taskId) || tasks[0];
+    const scopedTasks = getTasksForCurrentScope();
+    const task = findOwnedTask(taskId) || scopedTasks[0];
     if (!task) {
       res.status(404).json({ error: "No task available." });
       return;
@@ -321,7 +347,7 @@ export function createAuthIdentityRouter(deps: AuthIdentityRouterDeps): Router {
       res.status(403).json(result);
       return;
     }
-    broadcast("firewall:update", firewallEngine.getStatus(tasks));
+    broadcast("firewall:update", firewallEngine.getStatus(getTasksForCurrentScope()));
     broadcast("task:update", task);
     res.json({ ...result, task });
   });
@@ -402,7 +428,8 @@ export function createAuthIdentityRouter(deps: AuthIdentityRouterDeps): Router {
       typeof req.body?.taskId === "string"
         ? req.body.taskId.trim()
         : tasks[0]?.id || "";
-    const task = tasks.find((t) => t.id === taskId) || tasks[0];
+    const scopedTasks = getTasksForCurrentScope();
+    const task = findOwnedTask(taskId) || scopedTasks[0];
     if (!task) {
       res.status(404).json({ error: "No task available." });
       return;
@@ -429,7 +456,7 @@ export function createAuthIdentityRouter(deps: AuthIdentityRouterDeps): Router {
     }
     const identity = agentIdentityRuntime.getFullIdentity();
     broadcast("agent:identity", identity);
-    broadcast("firewall:update", firewallEngine.getStatus(tasks));
+    broadcast("firewall:update", firewallEngine.getStatus(getTasksForCurrentScope()));
     broadcast("task:update", task);
     res.status(201).json({ ...result, task, identity });
   });

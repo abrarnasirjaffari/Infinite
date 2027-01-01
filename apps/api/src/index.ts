@@ -6,7 +6,14 @@ import dotenv from "dotenv";
 import express from "express";
 import cors from "cors";
 import { WebSocketServer, WebSocket } from "ws";
-import { createNewTask, profile, tasks } from "./store.js";
+import {
+  createNewTask,
+  findOwnedTask,
+  findOwnedTaskIndex,
+  getTasksForCurrentScope,
+  profile,
+  tasks,
+} from "./store.js";
 import { spriteRuntime } from "./sprites/service.js";
 import {
   buildConnectorsPromptContext,
@@ -67,10 +74,12 @@ import {
   normalizeWorkerEngine,
 } from "./workers/cliRunner.js";
 import {
+  canScopeInheritServerEnv,
   CURATED_CORE_BRAIN_MODELS,
   CURATED_ENGINE_MODELS,
   detectSpriteModelsForEngine,
   getAgentModelSettings,
+  getCurrentUserScope,
   isValidCoreBrainProvider,
   isValidThinkingEffort,
   mintPrivateAgentLaunchLink,
@@ -80,6 +89,7 @@ import {
   updateAgentAdapterSettings,
   updateCoreBrainConfig,
   verifyPrivateAgentLaunchToken,
+  type UserScopeContext,
 } from "./workers/modelConfig.js";
 import { getProviderCatalog } from "./planner/providerCatalog.js";
 import {
@@ -247,6 +257,22 @@ const pairingRateLimit = createRateLimiter({
   label: "channel_pairing",
 });
 
+function resolveScopeContextFromRequest(req: express.Request): UserScopeContext {
+  const session = getAuthSessionFromRequest(req);
+  const scopeId =
+    session.authenticated && session.user?.id
+      ? `user:${session.user.id}`
+      : session.authenticated && session.user?.email
+        ? `email:${session.user.email.toLowerCase()}`
+        : session.workosConfigured
+          ? "anonymous"
+          : "default";
+  return {
+    scopeId,
+    email: session.user?.email?.toLowerCase(),
+  };
+}
+
 app.use((req, res, next) => {
   if (req.originalUrl && /%00|\0/i.test(req.originalUrl)) {
     res.status(400).json({ error: "Null bytes are not allowed in request URL." });
@@ -267,14 +293,8 @@ app.use((req, res, next) => {
   if (req.query && typeof req.query === "object") {
     stripPrototypePollutionKeys(req.query);
   }
-  const session = getAuthSessionFromRequest(req);
-  const scopeId =
-    session.authenticated && session.user?.id
-      ? `user:${session.user.id}`
-      : session.authenticated && session.user?.email
-        ? `email:${session.user.email.toLowerCase()}`
-        : "default";
-  runWithUserScope(scopeId, () => next());
+  const scopeCtx = resolveScopeContextFromRequest(req);
+  runWithUserScope(scopeCtx.scopeId, () => next(), { email: scopeCtx.email });
 });
 app.use("/api/auth/login", sensitiveAuthRateLimit);
 app.use("/api/auth/callback", sensitiveAuthRateLimit);
@@ -313,10 +333,69 @@ server.on("upgrade", (req, socket, head) => {
   }
 });
 
+const wsClientScopes = new WeakMap<WebSocket, UserScopeContext>();
+
+wss.on("connection", (ws, req) => {
+  const scopeCtx = resolveScopeContextFromRequest(
+    req as unknown as express.Request
+  );
+  if (scopeCtx.scopeId === "anonymous") {
+    ws.close(4401, "Session expired — please sign in again.");
+    return;
+  }
+  wsClientScopes.set(ws, scopeCtx);
+});
+
+function disconnectAllClients(reason = "Session revoked"): number {
+  let count = 0;
+  for (const client of wss.clients) {
+    try {
+      client.close(4401, reason);
+      count += 1;
+    } catch {
+      // ignore closed socket
+    }
+  }
+  for (const client of liveCallWss.clients) {
+    try {
+      client.close(4401, reason);
+      count += 1;
+    } catch {
+      // ignore closed socket
+    }
+  }
+  return count;
+}
+
+function inferBroadcastTargetScope(payload: unknown): string {
+  if (payload && typeof payload === "object") {
+    const record = payload as Record<string, unknown>;
+    if (typeof record.ownerScope === "string" && record.ownerScope.trim()) {
+      return record.ownerScope.trim();
+    }
+    if (
+      record.task &&
+      typeof record.task === "object" &&
+      typeof (record.task as Record<string, unknown>).ownerScope === "string"
+    ) {
+      return String((record.task as Record<string, unknown>).ownerScope).trim();
+    }
+  }
+  return getCurrentUserScope();
+}
+
 function broadcast(event: string, payload: unknown) {
+  const targetScope = inferBroadcastTargetScope(payload);
+  if (targetScope === "anonymous") return;
   const data = JSON.stringify({ event, payload, ts: Date.now() });
   for (const client of wss.clients) {
-    if (client.readyState === WebSocket.OPEN) {
+    if (client.readyState !== WebSocket.OPEN) continue;
+    const clientCtx = wsClientScopes.get(client);
+    if (!clientCtx || clientCtx.scopeId === "anonymous") continue;
+    const allowed =
+      clientCtx.scopeId === targetScope ||
+      (targetScope === "default" && canScopeInheritServerEnv(clientCtx));
+    if (allowed) {
       client.send(data);
     }
   }
@@ -1041,7 +1120,7 @@ async function runTaskMilestonesFromIndex(
       message: intercepted.reason,
     });
     await persistTaskState(task, { mirrorToSprite: true });
-    broadcast("firewall:update", firewallEngine.getStatus(tasks));
+    broadcast("firewall:update", firewallEngine.getStatus(getTasksForCurrentScope()));
     broadcast("task:update", task);
     return;
   }
@@ -1061,7 +1140,7 @@ async function runTaskMilestonesFromIndex(
       message: intercepted.reason,
     });
     await persistTaskState(task, { mirrorToSprite: true });
-    broadcast("firewall:update", firewallEngine.getStatus(tasks));
+    broadcast("firewall:update", firewallEngine.getStatus(getTasksForCurrentScope()));
     broadcast("task:update", task);
     return;
   }
@@ -1149,7 +1228,7 @@ async function runTaskMilestonesFromIndex(
     .then(() => broadcast("channels:update", channelManager.getStatus()))
     .catch(() => undefined);
   broadcast("firewall:card", intercepted.approval.channelCard);
-  broadcast("firewall:update", firewallEngine.getStatus(tasks));
+  broadcast("firewall:update", firewallEngine.getStatus(getTasksForCurrentScope()));
   broadcast("task:update", task);
 }
 
@@ -1582,7 +1661,7 @@ app.get("/api/profile", async (_req, res) => {
 
 // === Modular Domain Routers (Sprite, Fly Auth, WorkOS Auth, Dedicated Agent Identity) ===
 app.use(createSpriteFlyRouter({ tasks, broadcast }));
-app.use(createAuthIdentityRouter({ tasks, broadcast }));
+app.use(createAuthIdentityRouter({ tasks, broadcast, disconnectAllClients }));
 
 // === Gemini PM Brain Planner & Fast Flash-Lite Decision Endpoints ===
 
@@ -1942,7 +2021,7 @@ app.get("/api/workers/launch/:engine", (req, res) => {
 });
 
 app.put("/api/tasks/:id/steps/:stepId/assignment", (req, res) => {
-  const task = tasks.find((t) => t.id === req.params.id);
+  const task = findOwnedTask(req.params.id);
   if (!task) {
     res.status(404).json({ error: "Task not found." });
     return;
@@ -1994,7 +2073,7 @@ app.put("/api/tasks/:id/steps/:stepId/assignment", (req, res) => {
 });
 
 app.put("/api/tasks/:id/workers/:workerId/assignment", (req, res) => {
-  const task = tasks.find((t) => t.id === req.params.id);
+  const task = findOwnedTask(req.params.id);
   if (!task) {
     res.status(404).json({ error: "Task not found." });
     return;
@@ -2096,7 +2175,7 @@ app.post("/api/workers/run-step", async (req, res) => {
     return;
   }
   const taskId = rawTaskId.trim();
-  const task = tasks.find((t) => t.id === taskId);
+  const task = findOwnedTask(taskId);
   const stepTitle = stepTitleCheck.value!;
   const rawRole = req.body?.executiveRole === undefined ? "CTO" : req.body.executiveRole;
   if (
@@ -2269,7 +2348,7 @@ app.delete("/api/playbooks/:slug", async (req, res) => {
 });
 
 app.post("/api/tasks/:id/command", async (req, res) => {
-  const task = tasks.find((t) => t.id === req.params.id);
+  const task = findOwnedTask(req.params.id);
   if (!task) {
     res.status(404).json({ error: "Task not found." });
     return;
@@ -2319,8 +2398,9 @@ app.post("/api/tasks/:id/command", async (req, res) => {
 // === NOCA 3-Role Quality Gate & Hermes Bug-Fix Lessons (Pinecone + Sprite) ===
 
 app.post("/api/quality/run", async (req, res) => {
-  const taskId = String(req.body?.taskId || tasks[0]?.id || "task_manual");
-  const task = tasks.find((t) => t.id === taskId);
+  const scopedTasks = getTasksForCurrentScope();
+  const taskId = String(req.body?.taskId || scopedTasks[0]?.id || "task_manual");
+  const task = findOwnedTask(taskId);
   try {
     const report = await runQualityGateLoop({
       taskId,
@@ -2815,6 +2895,11 @@ app.get("/api/tasks/:id/preview", async (req, res) => {
     res.status(400).json({ error: "Invalid task ID." });
     return;
   }
+  const ownedTask = findOwnedTask(taskId);
+  if (!ownedTask) {
+    res.status(404).json({ error: "Task not found." });
+    return;
+  }
 
   const workspaceDir = `/home/sprite/workspace/tasks/${safeId}`;
   res.setHeader("X-Content-Type-Options", "nosniff");
@@ -3009,8 +3094,9 @@ app.delete("/api/channels/paired/:id", (req, res) => {
 });
 
 app.post("/api/channels/test-dispatch", async (req, res) => {
-  const taskId = String(req.body?.taskId || tasks[0]?.id || "");
-  const task = tasks.find((t) => t.id === taskId) || tasks[0];
+  const scopedTasks = getTasksForCurrentScope();
+  const taskId = String(req.body?.taskId || scopedTasks[0]?.id || "");
+  const task = findOwnedTask(taskId) || scopedTasks[0];
   if (!task) {
     res.status(404).json({ error: "No task available to dispatch." });
     return;
@@ -3076,7 +3162,7 @@ async function processInboundChannelText(input: {
         tasks,
         onTaskUpdated: (t) => {
           broadcast("task:update", t);
-          broadcast("firewall:update", firewallEngine.getStatus(tasks));
+          broadcast("firewall:update", firewallEngine.getStatus(getTasksForCurrentScope()));
         },
       });
       broadcast("channels:update", channelManager.getStatus());
@@ -3147,7 +3233,7 @@ app.post("/api/channels/telegram/webhook", async (req, res) => {
       onTaskUpdated: (t) => {
         void persistTaskState(t, { mirrorToSprite: true }).catch(() => undefined);
         broadcast("task:update", t);
-        broadcast("firewall:update", firewallEngine.getStatus(tasks));
+        broadcast("firewall:update", firewallEngine.getStatus(getTasksForCurrentScope()));
       },
     });
     broadcast("channels:update", channelManager.getStatus());
@@ -3187,7 +3273,7 @@ app.post("/api/channels/telegram/webhook", async (req, res) => {
         tasks,
         onTaskUpdated: (t) => {
           broadcast("task:update", t);
-          broadcast("firewall:update", firewallEngine.getStatus(tasks));
+          broadcast("firewall:update", firewallEngine.getStatus(getTasksForCurrentScope()));
         },
       });
       broadcast("channels:update", channelManager.getStatus());
@@ -3297,7 +3383,7 @@ app.post("/api/channels/slack/interactions", async (req, res) => {
     onTaskUpdated: (t) => {
       void persistTaskState(t, { mirrorToSprite: true }).catch(() => undefined);
       broadcast("task:update", t);
-      broadcast("firewall:update", firewallEngine.getStatus(tasks));
+      broadcast("firewall:update", firewallEngine.getStatus(getTasksForCurrentScope()));
     },
   });
   broadcast("channels:update", channelManager.getStatus());
@@ -3319,10 +3405,11 @@ app.use(
 // === Task Control Plane Endpoints ===
 
 app.get("/api/tasks", (_req, res) => {
-  for (const t of tasks) {
+  const scopedTasks = getTasksForCurrentScope();
+  for (const t of scopedTasks) {
     if (t.pendingApproval) firewallEngine.hydrateApprovalLock(t.pendingApproval);
   }
-  res.json({ tasks });
+  res.json({ tasks: scopedTasks });
 });
 
 const MAX_PROMPT_LENGTH = 4000;
@@ -3543,10 +3630,13 @@ app.post("/api/tasks", (req, res) => {
   pruneTimedCache(taskIdempotencyCache, TASK_IDEMPOTENCY_TTL_MS);
   pruneTimedCache(recentTaskFingerprintCache, BURST_DEDUP_WINDOW_MS);
 
-  const idempotencyKey = getIdempotencyKey(req);
+  const rawIdempotencyKey = getIdempotencyKey(req);
+  const idempotencyKey = rawIdempotencyKey
+    ? `${getCurrentUserScope()}:${rawIdempotencyKey}`
+    : null;
   if (idempotencyKey) {
     const cached = taskIdempotencyCache.get(idempotencyKey);
-    const existing = cached ? tasks.find((t) => t.id === cached.taskId) : null;
+    const existing = cached ? findOwnedTask(cached.taskId) : null;
     if (existing) {
       res.status(200).json({ task: existing, deduplicated: true });
       return;
@@ -3554,6 +3644,7 @@ app.post("/api/tasks", (req, res) => {
   }
 
   const taskFingerprint = fingerprintSubmission([
+    getCurrentUserScope(),
     instruction,
     String(Number.isFinite(budgetCapUsd) ? budgetCapUsd : 15),
     initialProjectMode,
@@ -3566,7 +3657,7 @@ app.post("/api/tasks", (req, res) => {
   ]);
   const recentDup = recentTaskFingerprintCache.get(taskFingerprint);
   if (recentDup) {
-    const existing = tasks.find((t) => t.id === recentDup.taskId);
+    const existing = findOwnedTask(recentDup.taskId);
     if (existing) {
       if (idempotencyKey) {
         taskIdempotencyCache.set(idempotencyKey, {
@@ -3617,7 +3708,7 @@ app.post("/api/tasks", (req, res) => {
 });
 
 app.patch("/api/tasks/:id", async (req, res) => {
-  const task = tasks.find((t) => t.id === req.params.id);
+  const task = findOwnedTask(req.params.id);
   if (!task) {
     res.status(404).json({ error: "Chat not found." });
     return;
@@ -3719,7 +3810,7 @@ app.patch("/api/tasks/:id", async (req, res) => {
 });
 
 app.delete("/api/tasks/:id", (req, res) => {
-  const idx = tasks.findIndex((t) => t.id === req.params.id);
+  const idx = findOwnedTaskIndex(req.params.id);
   if (idx === -1) {
     res.status(404).json({ error: "Chat not found." });
     return;
@@ -3735,7 +3826,7 @@ app.delete("/api/tasks/:id", (req, res) => {
 });
 
 app.post("/api/tasks/:id/message", async (req, res) => {
-  const task = tasks.find((t) => t.id === req.params.id);
+  const task = findOwnedTask(req.params.id);
   if (!task) {
     res.status(404).json({ error: "Task not found." });
     return;
@@ -3830,7 +3921,7 @@ app.post("/api/tasks/:id/message", async (req, res) => {
       const activeTask =
         task.checklist.some((s) => s.status === "in_progress")
           ? task
-          : tasks.find(
+          : getTasksForCurrentScope().find(
               (t) =>
                 t.status === "working" ||
                 t.status === "quality_fixing" ||
@@ -4033,10 +4124,11 @@ app.post("/api/tasks/:id/message", async (req, res) => {
 // === Approval Firewall Engine Endpoints ===
 
 app.get("/api/firewall/status", (_req, res) => {
-  for (const t of tasks) {
+  const scopedTasks = getTasksForCurrentScope();
+  for (const t of scopedTasks) {
     if (t.pendingApproval) firewallEngine.hydrateApprovalLock(t.pendingApproval);
   }
-  res.json(firewallEngine.getStatus(tasks));
+  res.json(firewallEngine.getStatus(scopedTasks));
 });
 
 app.put("/api/firewall/policies/:type", (req, res) => {
@@ -4060,7 +4152,7 @@ app.put("/api/firewall/policies/:type", (req, res) => {
     res.status(404).json({ error: "Firewall policy not found." });
     return;
   }
-  const status = firewallEngine.getStatus(tasks);
+  const status = firewallEngine.getStatus(getTasksForCurrentScope());
   broadcast("firewall:update", status);
   res.json({ policy: updated, firewall: status });
 });
@@ -4070,7 +4162,7 @@ app.post("/api/firewall/intercept", async (req, res) => {
     typeof req.body?.taskId === "string"
       ? req.body.taskId.trim()
       : tasks[0]?.id || "";
-  const task = tasks.find((t) => t.id === taskId);
+  const task = findOwnedTask(taskId);
   if (!task) {
     res.status(404).json({ error: "Task not found." });
     return;
@@ -4158,7 +4250,7 @@ app.post("/api/firewall/intercept", async (req, res) => {
     broadcast("task:update", task);
   }
 
-  const status = firewallEngine.getStatus(tasks);
+  const status = firewallEngine.getStatus(getTasksForCurrentScope());
   broadcast("firewall:update", status);
   res.status(result.verdict === "blocked_policy" ? 403 : 200).json({
     ...result,
@@ -4176,7 +4268,7 @@ app.delete("/api/firewall/grants/:taskId", (req, res) => {
   const grantId =
     typeof req.query.grantId === "string" ? req.query.grantId : undefined;
   const removed = firewallEngine.revokeTaskGrants(req.params.taskId, grantId);
-  const status = firewallEngine.getStatus(tasks);
+  const status = firewallEngine.getStatus(getTasksForCurrentScope());
   broadcast("firewall:update", status);
   res.json({ ok: true, removed, firewall: status });
 });
@@ -4201,7 +4293,7 @@ async function handleFirewallApprovalDecision(
     return;
   }
 
-  const task = tasks.find((t) => t.id === taskId);
+  const task = findOwnedTask(taskId);
   if (!task) {
     res.status(404).json({ error: "Task not found." });
     return;
@@ -4248,11 +4340,11 @@ async function handleFirewallApprovalDecision(
   });
 
   if (!outcome.ok) {
-    broadcast("firewall:update", firewallEngine.getStatus(tasks));
+    broadcast("firewall:update", firewallEngine.getStatus(getTasksForCurrentScope()));
     res.status(outcome.status).json({
       error: outcome.error,
       code: outcome.code,
-      firewall: firewallEngine.getStatus(tasks),
+      firewall: firewallEngine.getStatus(getTasksForCurrentScope()),
     });
     return;
   }
@@ -4340,7 +4432,7 @@ async function handleFirewallApprovalDecision(
   }
 
   await persistTaskState(task, { mirrorToSprite: true }).catch(() => undefined);
-  const firewallStatus = firewallEngine.getStatus(tasks);
+  const firewallStatus = firewallEngine.getStatus(getTasksForCurrentScope());
   broadcast("firewall:update", firewallStatus);
   broadcast("task:update", task);
   res.json({
@@ -4367,7 +4459,7 @@ app.post("/api/tasks/:id/approval", async (req, res) => {
 });
 
 app.post("/api/tasks/:id/restore", async (req, res) => {
-  const task = tasks.find((t) => t.id === req.params.id);
+  const task = findOwnedTask(req.params.id);
   const checkpointId = String(req.body?.checkpointId ?? "").trim();
   if (!task) {
     res.status(404).json({ error: "Task not found." });
@@ -4398,7 +4490,7 @@ app.post("/api/tasks/:id/restore", async (req, res) => {
 });
 
 app.post("/api/tasks/:id/stop", async (req, res) => {
-  const task = tasks.find((t) => t.id === req.params.id);
+  const task = findOwnedTask(req.params.id);
   if (!task) {
     res.status(404).json({ error: "Task not found." });
     return;
@@ -4454,7 +4546,10 @@ heartbeatWatchdog = new HeartbeatWatchdog({
   intervalMs: 60_000,
   stallThresholdMs: 3 * 60_000,
   getTasks: () => tasks,
-  resumeTask: (t, startIdx) => runTaskMilestonesFromIndex(t, startIdx),
+  resumeTask: (t, startIdx) =>
+    runWithUserScope(t.ownerScope || "default", () =>
+      runTaskMilestonesFromIndex(t, startIdx)
+    ),
   onEvent: (_evt, summary) => {
     broadcast("resilience:watchdog", summary);
   },
@@ -4471,39 +4566,48 @@ liveCallWss.on("connection", (ws, req) => {
     rawTaskId && SAFE_ID_SEGMENT_RE.test(rawTaskId) && !rawTaskId.includes("..")
       ? rawTaskId
       : null;
-  const session = getAuthSessionFromRequest(req as unknown as express.Request);
+  const expressReq = req as unknown as express.Request;
+  const session = getAuthSessionFromRequest(expressReq);
+  const scopeCtx = resolveScopeContextFromRequest(expressReq);
   const decidedBy = session.user
     ? `${session.user.firstName}${session.user.lastName ? " " + session.user.lastName : ""}`
     : "Workspace Owner";
 
+  const inCallScope = <T>(fn: () => T): T =>
+    runWithUserScope(scopeCtx.scopeId, fn, { email: scopeCtx.email });
+
   attachLiveCallSession(ws, initialTaskId, {
-    getTasks: () => tasks,
-    getTaskById: (id) => (id ? tasks.find((t) => t.id === id) : undefined),
+    getTasks: () => inCallScope(() => getTasksForCurrentScope()),
+    getTaskById: (id) => inCallScope(() => findOwnedTask(id)),
     decidedBy,
-    onStartGoal: (instruction, budgetCapUsd) => {
-      const created = createNewTask(instruction, budgetCapUsd);
-      created.spriteName = spriteRuntime.spriteName;
-      broadcast("task:created", created);
-      void runGeminiPmBrainLoop(created);
-      return created;
-    },
-    onTaskMutated: async (task) => {
-      await persistTaskState(task, { mirrorToSprite: true }).catch(() => undefined);
-      broadcast("firewall:update", firewallEngine.getStatus(tasks));
-      broadcast("task:update", task);
-    },
-    onAppendCallTurn: async (task, role, content) => {
-      appendChatMessage(task, {
-        role,
-        text: content,
-        source: "live_call",
-      });
-      await persistTaskState(task, { mirrorToSprite: false }).catch(() => undefined);
-      broadcast("task:update", task);
-    },
-    onVoiceStatusChanged: () => {
-      broadcast("voice:update", getDeepgramVoiceStatus());
-    },
+    onStartGoal: (instruction, budgetCapUsd) =>
+      inCallScope(() => {
+        const created = createNewTask(instruction, budgetCapUsd);
+        created.spriteName = spriteRuntime.spriteName;
+        broadcast("task:created", created);
+        void runGeminiPmBrainLoop(created);
+        return created;
+      }),
+    onTaskMutated: async (task) =>
+      inCallScope(async () => {
+        await persistTaskState(task, { mirrorToSprite: true }).catch(() => undefined);
+        broadcast("firewall:update", firewallEngine.getStatus(getTasksForCurrentScope()));
+        broadcast("task:update", task);
+      }),
+    onAppendCallTurn: async (task, role, content) =>
+      inCallScope(async () => {
+        appendChatMessage(task, {
+          role,
+          text: content,
+          source: "live_call",
+        });
+        await persistTaskState(task, { mirrorToSprite: false }).catch(() => undefined);
+        broadcast("task:update", task);
+      }),
+    onVoiceStatusChanged: () =>
+      inCallScope(() => {
+        broadcast("voice:update", getDeepgramVoiceStatus());
+      }),
   });
 });
 

@@ -23,35 +23,110 @@ const USERS_STATE_DIR = path.join(LOCAL_STATE_DIR, "users");
 const CONFIG_PATH = path.join(LOCAL_STATE_DIR, "agent-models.json");
 const SECRET_PATH = path.join(LOCAL_STATE_DIR, "core-brain-secret.json");
 
-const userScopeStorage = new AsyncLocalStorage<string>();
+export interface UserScopeContext {
+  scopeId: string;
+  email?: string;
+}
 
-export function runWithUserScope<T>(userScopeId: string | undefined, fn: () => T): T {
+const userScopeStorage = new AsyncLocalStorage<UserScopeContext>();
+
+function getConfiguredOwnerEmails(): Set<string> {
+  const raw = [
+    process.env.INFINITE_OWNER_EMAILS || "",
+    process.env.WORKOS_OWNER_EMAILS || "",
+    process.env.INFINITE_OWNER_EMAIL || "",
+  ]
+    .join(",")
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  return new Set(raw);
+}
+
+export function runWithUserScope<T>(
+  userScopeId: string | undefined,
+  fn: () => T,
+  options?: { email?: string }
+): T {
   const clean = (userScopeId || "default").trim() || "default";
-  return userScopeStorage.run(clean, fn);
+  const email = options?.email?.trim().toLowerCase() || undefined;
+  return userScopeStorage.run({ scopeId: clean, email }, fn);
 }
 
 export function getCurrentUserScope(): string {
-  return userScopeStorage.getStore() || "default";
+  return userScopeStorage.getStore()?.scopeId || "default";
+}
+
+export function getCurrentUserScopeContext(): UserScopeContext {
+  return userScopeStorage.getStore() || { scopeId: "default" };
+}
+
+/**
+ * Strictly controls whether the active request scope may inherit server-level
+ * process.env secrets (GEMINI_API_KEY, ANTHROPIC_API_KEY, OPENAI_API_KEY,
+ * SPRITES_TOKEN, etc.) and legacy "default" workspace data.
+ *
+ * - "default" (local dev / CLI scripts when WorkOS is not enabled): allowed
+ * - "anonymous" (unauthenticated request when WorkOS IS enabled): NEVER allowed
+ * - Authenticated WorkOS user: ONLY allowed if their email is explicitly listed
+ *   in INFINITE_OWNER_EMAILS / WORKOS_OWNER_EMAILS. Every other user starts
+ *   100% isolated and must supply their own API keys & Fly.io Sprite token.
+ */
+export function canScopeInheritServerEnv(ctx?: UserScopeContext): boolean {
+  const active = ctx || getCurrentUserScopeContext();
+  if (active.scopeId === "default") return true;
+  if (active.scopeId === "anonymous") return false;
+  const ownerEmails = getConfiguredOwnerEmails();
+  if (ownerEmails.size === 0) return false;
+  if (active.email && ownerEmails.has(active.email.toLowerCase())) {
+    return true;
+  }
+  if (active.scopeId.startsWith("email:")) {
+    const scopeEmail = active.scopeId.slice("email:".length).toLowerCase();
+    if (ownerEmails.has(scopeEmail)) return true;
+  }
+  return false;
+}
+
+export function canCurrentScopeInheritServerEnv(): boolean {
+  return canScopeInheritServerEnv(getCurrentUserScopeContext());
+}
+
+export function getUserScopeHash(scopeId = getCurrentUserScope()): string {
+  return crypto.createHash("sha256").update(scopeId).digest("hex").slice(0, 24);
 }
 
 function getScopedPaths(scopeId = getCurrentUserScope()): {
   isDefault: boolean;
+  isAnonymous: boolean;
   scopeKey: string;
   configPath: string;
   secretPath: string;
 } {
+  if (scopeId === "anonymous") {
+    const dir = path.join(USERS_STATE_DIR, "_anonymous_readonly");
+    return {
+      isDefault: false,
+      isAnonymous: true,
+      scopeKey: "anonymous",
+      configPath: path.join(dir, "agent-models.json"),
+      secretPath: path.join(dir, "core-brain-secret.json"),
+    };
+  }
   if (!scopeId || scopeId === "default") {
     return {
       isDefault: true,
+      isAnonymous: false,
       scopeKey: "default",
       configPath: CONFIG_PATH,
       secretPath: SECRET_PATH,
     };
   }
-  const hash = crypto.createHash("sha256").update(scopeId).digest("hex").slice(0, 24);
+  const hash = getUserScopeHash(scopeId);
   const dir = path.join(USERS_STATE_DIR, hash);
   return {
     isDefault: false,
+    isAnonymous: false,
     scopeKey: hash,
     configPath: path.join(dir, "agent-models.json"),
     secretPath: path.join(dir, "core-brain-secret.json"),
@@ -256,6 +331,7 @@ function writeFileAtomic(targetPath: string, content: string, mode?: number): vo
 export function getRuntimeCoreBrainApiKey(provider: CoreBrainProvider = "gemini"): string {
   const normalized = (provider || "gemini").trim().toLowerCase();
   const scoped = getScopedPaths();
+  if (scoped.isAnonymous) return "";
   let scopeMap = cachedRuntimeApiKeysByScope.get(scoped.scopeKey);
   if (!scopeMap) {
     scopeMap = new Map<string, string>();
@@ -278,7 +354,11 @@ export function getRuntimeCoreBrainApiKey(provider: CoreBrainProvider = "gemini"
     if (matched) return matched;
   }
 
-  // Only fall back to server process.env keys if no per-user key is set
+  // SECURITY: Never leak server process.env API keys to non-owner users!
+  if (!canCurrentScopeInheritServerEnv()) {
+    return "";
+  }
+
   const meta = resolveProviderMetaSync(normalized);
   for (const envName of meta.envVars) {
     const val = (process.env[envName] || "").trim();
@@ -292,8 +372,10 @@ export function getRuntimeCoreBrainApiKey(provider: CoreBrainProvider = "gemini"
 
 function buildDefaultSettings(): AgentModelSettings {
   const now = new Date().toISOString();
-  const envGeminiKey = (process.env.GEMINI_API_KEY || "").trim();
-  const diskSecret = readSecretFromDisk();
+  const allowServerEnv = canCurrentScopeInheritServerEnv();
+  const envGeminiKey = allowServerEnv ? (process.env.GEMINI_API_KEY || "").trim() : "";
+  const scoped = getScopedPaths();
+  const diskSecret = scoped.isAnonymous ? null : readSecretFromDisk(scoped.secretPath);
   const activeProvider: CoreBrainProvider = diskSecret?.provider || "gemini";
   const activeKey = diskSecret?.apiKey || (activeProvider === "gemini" ? envGeminiKey : "");
 

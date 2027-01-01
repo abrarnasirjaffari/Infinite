@@ -24,6 +24,7 @@ import {
   extendTaskHorizon,
   persistTaskState,
 } from "../resilience/stateStore.js";
+import { findOwnedTask, getTasksForCurrentScope } from "../store.js";
 import type { HeartbeatWatchdog } from "../resilience/watchdog.js";
 
 export interface ProofBudgetResilienceRouterDeps {
@@ -56,7 +57,7 @@ export function createProofBudgetResilienceRouter(
 
   router.get("/api/resilience/status", (_req, res) => {
     const wd = getWatchdog();
-    res.json(buildResilienceStatusSummary(tasks, wd?.getStatus()));
+    res.json(buildResilienceStatusSummary(getTasksForCurrentScope(), wd?.getStatus()));
   });
 
   router.get("/api/resilience/watchdog", (_req, res) => {
@@ -87,7 +88,7 @@ export function createProofBudgetResilienceRouter(
   });
 
   router.post("/api/tasks/:id/checkpoint-state", async (req, res) => {
-    const task = tasks.find((t) => t.id === req.params.id);
+    const task = findOwnedTask(req.params.id);
     if (!task) {
       res.status(404).json({ error: "Task not found." });
       return;
@@ -105,7 +106,7 @@ export function createProofBudgetResilienceRouter(
   });
 
   router.post("/api/tasks/:id/recover", async (req, res) => {
-    const task = tasks.find((t) => t.id === req.params.id);
+    const task = findOwnedTask(req.params.id);
     if (!task) {
       res.status(404).json({ error: "Task not found." });
       return;
@@ -120,7 +121,7 @@ export function createProofBudgetResilienceRouter(
   });
 
   router.post("/api/tasks/:id/extend-horizon", async (req, res) => {
-    const task = tasks.find((t) => t.id === req.params.id);
+    const task = findOwnedTask(req.params.id);
     if (!task) {
       res.status(404).json({ error: "Task not found." });
       return;
@@ -195,7 +196,7 @@ export function createProofBudgetResilienceRouter(
   });
 
   router.post("/api/proof/archive/:taskId", async (req, res) => {
-    const task = tasks.find((t) => t.id === req.params.taskId);
+    const task = findOwnedTask(req.params.taskId);
     if (!task) {
       res.status(404).json({ error: "Task not found." });
       return;
@@ -244,7 +245,7 @@ export function createProofBudgetResilienceRouter(
   });
 
   router.put("/api/budget/:taskId/cap", async (req, res) => {
-    const task = tasks.find((t) => t.id === req.params.taskId);
+    const task = findOwnedTask(req.params.taskId);
     if (!task) {
       res.status(404).json({ error: "Task not found." });
       return;
@@ -264,7 +265,7 @@ export function createProofBudgetResilienceRouter(
   });
 
   router.post("/api/budget/:taskId/emergency-stop", async (req, res) => {
-    const task = tasks.find((t) => t.id === req.params.taskId);
+    const task = findOwnedTask(req.params.taskId);
     if (!task) {
       res.status(404).json({ error: "Task not found." });
       return;

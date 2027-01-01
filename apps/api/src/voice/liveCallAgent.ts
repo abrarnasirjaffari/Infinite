@@ -14,6 +14,7 @@ import { recallMemories } from "../memory/pineconeMemory.js";
 import { geminiClient } from "../planner/geminiClient.js";
 import { recordSpeedClock } from "../speed/speedClocks.js";
 import { executeInstantCommand } from "../workers/instantCommands.js";
+import { canCurrentScopeInheritServerEnv } from "../workers/modelConfig.js";
 
 export const DEEPGRAM_VOICE_AGENT_URL =
   "wss://agent.deepgram.com/v1/agent/converse";
@@ -28,6 +29,7 @@ export function getActiveLiveCallCount(): number {
 }
 
 export function isDeepgramVoiceAgentConfigured(): boolean {
+  if (!canCurrentScopeInheritServerEnv()) return false;
   return (process.env.DEEPGRAM_API_KEY || "").trim().length > 0;
 }
 
@@ -632,7 +634,9 @@ export function attachLiveCallSession(
     setPhase("fallback", "Deepgram key unavailable — text fallback active");
   };
 
-  const apiKey = (process.env.DEEPGRAM_API_KEY || "").trim();
+  const apiKey = canCurrentScopeInheritServerEnv()
+    ? (process.env.DEEPGRAM_API_KEY || "").trim()
+    : "";
 
   sendToBrowser({
     type: "session_info",

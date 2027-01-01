@@ -1098,6 +1098,7 @@ export interface ChatStreamDeltaEvent {
 
 export interface AgentTask {
   id: string;
+  ownerScope?: string;
   title: string;
   instruction: string;
   status: TaskStatus;

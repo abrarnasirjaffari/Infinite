@@ -14,6 +14,11 @@ import {
   type SpriteManifest,
 } from "./connectors.js";
 import { getPersistedSpritesToken } from "./flyAuth.js";
+import {
+  canCurrentScopeInheritServerEnv,
+  getCurrentUserScope,
+  getUserScopeHash,
+} from "../workers/modelConfig.js";
 
 interface RawSpriteResponse {
   id?: string;
@@ -92,7 +97,7 @@ export class SpriteRuntimeService {
   readonly manifest: SpriteManifest;
   readonly baseUrl: string;
   readonly apiVersion: string;
-  readonly spriteName: string;
+  private readonly defaultSpriteName: string;
   readonly labels: string[];
 
   private localCheckpoints: SpriteCheckpoint[] = [
@@ -121,7 +126,7 @@ export class SpriteRuntimeService {
     ).replace(/\/+$/, "");
     this.apiVersion =
       process.env.SPRITES_API_VERSION || this.manifest.apiVersion || "2026-12-01";
-    this.spriteName = (
+    this.defaultSpriteName = (
       process.env.FLY_SPRITE_NAME ||
       process.env.FLY_SPRITE_APP ||
       this.manifest.sprite ||
@@ -134,9 +139,23 @@ export class SpriteRuntimeService {
       envLabels && envLabels.length > 0 ? envLabels : this.manifest.labels;
   }
 
+  get spriteName(): string {
+    const persisted = getPersistedSpritesToken();
+    if (persisted?.spriteName) return persisted.spriteName;
+    if (canCurrentScopeInheritServerEnv()) {
+      return this.defaultSpriteName;
+    }
+    const scope = getCurrentUserScope();
+    if (scope === "anonymous") return "infinite-sprite-unauthenticated";
+    return `infinite-sprite-${getUserScopeHash(scope).slice(0, 8)}`;
+  }
+
   get token(): string {
+    const scope = getCurrentUserScope();
+    if (scope === "anonymous") return "";
     const persisted = getPersistedSpritesToken();
     if (persisted?.token) return persisted.token;
+    if (!canCurrentScopeInheritServerEnv()) return "";
     return (process.env.SPRITES_TOKEN || "").trim();
   }
 

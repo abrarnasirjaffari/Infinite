@@ -4,6 +4,12 @@ import type {
   PineconeMemoryStatus,
 } from "@infinite/shared";
 import { spriteRuntime } from "../sprites/service.js";
+import {
+  canCurrentScopeInheritServerEnv,
+  getCurrentUserScope,
+  getRuntimeCoreBrainApiKey,
+  getUserScopeHash,
+} from "../workers/modelConfig.js";
 
 const DEFAULT_INDEX_NAME = "infinite-memory";
 const EMBEDDING_MODEL = "gemini-embedding-001";
@@ -15,10 +21,27 @@ const SPRITE_MEMORY_FILE = "/home/sprite/workspace/.infinite/memory.json";
 let cachedHost: string | null = null;
 let seededToPinecone = false;
 
-// Starts empty — user & task memories are added live and synced to Pinecone.
-const memoryStore = new Map<string, MemoryEntry>();
+// Starts empty — user & task memories are added live and synced to Pinecone, isolated per user.
+const memoryStoreByScope = new Map<string, Map<string, MemoryEntry>>();
+
+function getScopedMemoryStore(): Map<string, MemoryEntry> {
+  const scope = getCurrentUserScope();
+  const key = canCurrentScopeInheritServerEnv() ? "default" : scope;
+  let store = memoryStoreByScope.get(key);
+  if (!store) {
+    store = new Map<string, MemoryEntry>();
+    memoryStoreByScope.set(key, store);
+  }
+  return store;
+}
+
+function getScopedMemoryNamespace(): string {
+  if (canCurrentScopeInheritServerEnv()) return DEFAULT_NAMESPACE;
+  return `${DEFAULT_NAMESPACE}-${getUserScopeHash().slice(0, 12)}`;
+}
 
 function getPineconeApiKey(): string {
+  if (!canCurrentScopeInheritServerEnv()) return "";
   return (process.env.PINECONE_API_KEY || "").trim();
 }
 
@@ -27,7 +50,7 @@ export function getPineconeIndexName(): string {
 }
 
 function getGeminiApiKey(): string {
-  return (process.env.GEMINI_API_KEY || "").trim();
+  return getRuntimeCoreBrainApiKey("gemini");
 }
 
 function pineconeControlHeaders(): Record<string, string> {
@@ -169,7 +192,7 @@ async function upsertEntryToPinecone(entry: MemoryEntry): Promise<boolean> {
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        namespace: DEFAULT_NAMESPACE,
+        namespace: getScopedMemoryNamespace(),
         vectors: [
           {
             id: entry.id,
@@ -206,7 +229,7 @@ async function deleteEntryFromPinecone(id: string): Promise<boolean> {
       },
       body: JSON.stringify({
         ids: [id],
-        namespace: DEFAULT_NAMESPACE,
+        namespace: getScopedMemoryNamespace(),
       }),
       signal: AbortSignal.timeout(8000),
     });
@@ -218,7 +241,7 @@ async function deleteEntryFromPinecone(id: string): Promise<boolean> {
 
 async function mirrorMemoryToSprite(): Promise<void> {
   if (!spriteRuntime.isLive) return;
-  const payload = JSON.stringify(Array.from(memoryStore.values()));
+  const payload = JSON.stringify(Array.from(getScopedMemoryStore().values()));
   const b64 = Buffer.from(payload, "utf8").toString("base64");
   await spriteRuntime
     .execCommand(
@@ -231,7 +254,7 @@ export async function syncStarterMemoriesToPinecone(): Promise<number> {
   if (seededToPinecone || !getPineconeApiKey()) return 0;
   seededToPinecone = true;
   let count = 0;
-  for (const entry of memoryStore.values()) {
+  for (const entry of getScopedMemoryStore().values()) {
     const ok = await upsertEntryToPinecone(entry);
     if (ok) {
       entry.storage = "pinecone";
@@ -242,7 +265,7 @@ export async function syncStarterMemoriesToPinecone(): Promise<number> {
 }
 
 export function listMemories(category?: MemoryCategory): MemoryEntry[] {
-  const all = Array.from(memoryStore.values());
+  const all = Array.from(getScopedMemoryStore().values());
   const filtered = category ? all.filter((m) => m.category === category) : all;
   return filtered.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
@@ -285,7 +308,7 @@ export async function createMemory(input: {
   const synced = await upsertEntryToPinecone(entry);
   if (synced) entry.storage = "pinecone";
 
-  memoryStore.set(entry.id, entry);
+  getScopedMemoryStore().set(entry.id, entry);
   void mirrorMemoryToSprite();
   return entry;
 }
@@ -299,7 +322,7 @@ export async function updateMemory(
     tags?: string[];
   }
 ): Promise<MemoryEntry | null> {
-  const existing = memoryStore.get(id);
+  const existing = getScopedMemoryStore().get(id);
   if (!existing) return null;
 
   const updated: MemoryEntry = {
@@ -316,13 +339,13 @@ export async function updateMemory(
   const synced = await upsertEntryToPinecone(updated);
   if (synced) updated.storage = "pinecone";
 
-  memoryStore.set(id, updated);
+  getScopedMemoryStore().set(id, updated);
   void mirrorMemoryToSprite();
   return updated;
 }
 
 export async function deleteMemory(id: string): Promise<boolean> {
-  const existedLocally = memoryStore.delete(id);
+  const existedLocally = getScopedMemoryStore().delete(id);
   const deletedRemote = await deleteEntryFromPinecone(id);
   if (existedLocally) void mirrorMemoryToSprite();
   return existedLocally || deletedRemote;
@@ -344,7 +367,7 @@ export async function recallMemories(
       const vector = await embedMemoryText(query);
       if (vector) {
         const body: Record<string, unknown> = {
-          namespace: DEFAULT_NAMESPACE,
+          namespace: getScopedMemoryNamespace(),
           vector,
           topK,
           includeMetadata: true,
@@ -430,9 +453,9 @@ export async function getPineconeMemoryStatus(): Promise<PineconeMemoryStatus> {
       indexName,
       dimension: VECTOR_DIMENSION,
       metric: VECTOR_METRIC,
-      namespace: DEFAULT_NAMESPACE,
+      namespace: getScopedMemoryNamespace(),
       totalVectors: 0,
-      localEntryCount: memoryStore.size,
+      localEntryCount: getScopedMemoryStore().size,
       embeddingModel: EMBEDDING_MODEL,
       keysOutsideSprite: true,
       checkedAt,
@@ -448,9 +471,9 @@ export async function getPineconeMemoryStatus(): Promise<PineconeMemoryStatus> {
         indexName,
         dimension: VECTOR_DIMENSION,
         metric: VECTOR_METRIC,
-        namespace: DEFAULT_NAMESPACE,
+        namespace: getScopedMemoryNamespace(),
         totalVectors: 0,
-        localEntryCount: memoryStore.size,
+        localEntryCount: getScopedMemoryStore().size,
         embeddingModel: EMBEDDING_MODEL,
         keysOutsideSprite: true,
         checkedAt,
@@ -480,9 +503,9 @@ export async function getPineconeMemoryStatus(): Promise<PineconeMemoryStatus> {
       host,
       dimension: VECTOR_DIMENSION,
       metric: VECTOR_METRIC,
-      namespace: DEFAULT_NAMESPACE,
+      namespace: getScopedMemoryNamespace(),
       totalVectors,
-      localEntryCount: memoryStore.size,
+      localEntryCount: getScopedMemoryStore().size,
       embeddingModel: EMBEDDING_MODEL,
       keysOutsideSprite: true,
       checkedAt,
@@ -493,9 +516,9 @@ export async function getPineconeMemoryStatus(): Promise<PineconeMemoryStatus> {
       indexName,
       dimension: VECTOR_DIMENSION,
       metric: VECTOR_METRIC,
-      namespace: DEFAULT_NAMESPACE,
+      namespace: getScopedMemoryNamespace(),
       totalVectors: 0,
-      localEntryCount: memoryStore.size,
+      localEntryCount: getScopedMemoryStore().size,
       embeddingModel: EMBEDDING_MODEL,
       keysOutsideSprite: true,
       checkedAt,

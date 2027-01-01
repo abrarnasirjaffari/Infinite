@@ -71,6 +71,7 @@ export function savePersistedSpritesToken(
 }
 
 export function getPersistedSpritesToken(): PersistedSpritesSecret | null {
+  if (getCurrentUserScope() === "anonymous") return null;
   const scoped = getScopedSpritesSecretPath();
   const cached = cachedSpritesTokenByScope.get(scoped.scopeKey);
   if (cached?.token) return cached;

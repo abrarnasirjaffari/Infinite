@@ -5,16 +5,38 @@ import {
   ensurePineconeIndex,
 } from "../memory/pineconeMemory.js";
 import { spriteRuntime } from "../sprites/service.js";
+import {
+  canCurrentScopeInheritServerEnv,
+  getCurrentUserScope,
+  getUserScopeHash,
+} from "../workers/modelConfig.js";
 
 const SPRITE_LESSONS_FILE = "/home/sprite/workspace/.infinite/lessons.json";
 const PINECONE_NAMESPACE = "infinite-bugfix-lessons";
 
-// Starts empty — lessons are learned from real NOCA Quality Gate fix loops.
-const lessons = new Map<string, BugFixLesson>();
+// Starts empty — lessons are learned from real NOCA Quality Gate fix loops, scoped per user.
+const lessonsByScope = new Map<string, Map<string, BugFixLesson>>();
+
+function getScopedLessons(): Map<string, BugFixLesson> {
+  const scope = getCurrentUserScope();
+  const key = canCurrentScopeInheritServerEnv() ? "default" : scope;
+  let map = lessonsByScope.get(key);
+  if (!map) {
+    map = new Map<string, BugFixLesson>();
+    lessonsByScope.set(key, map);
+  }
+  return map;
+}
+
+function getScopedLessonNamespace(): string {
+  if (canCurrentScopeInheritServerEnv()) return PINECONE_NAMESPACE;
+  return `${PINECONE_NAMESPACE}-${getUserScopeHash().slice(0, 12)}`;
+}
 
 let cachedPineconeHost: string | null = null;
 
 function pineconeApiKey(): string {
+  if (!canCurrentScopeInheritServerEnv()) return "";
   return (process.env.PINECONE_API_KEY || "").trim();
 }
 
@@ -49,7 +71,7 @@ async function upsertLessonToPinecone(lesson: BugFixLesson): Promise<boolean> {
         "Api-Key": pineconeApiKey(),
       },
       body: JSON.stringify({
-        namespace: PINECONE_NAMESPACE,
+        namespace: getScopedLessonNamespace(),
         vectors: [
           {
             id: lesson.id,
@@ -75,7 +97,7 @@ async function upsertLessonToPinecone(lesson: BugFixLesson): Promise<boolean> {
 
 async function mirrorLessonsToSprite(): Promise<void> {
   if (!spriteRuntime.isLive) return;
-  const payload = JSON.stringify(Array.from(lessons.values()), null, 2);
+  const payload = JSON.stringify(Array.from(getScopedLessons().values()), null, 2);
   const b64 = Buffer.from(payload, "utf8").toString("base64");
   await spriteRuntime
     .execCommand(
@@ -85,7 +107,8 @@ async function mirrorLessonsToSprite(): Promise<void> {
 }
 
 export function listLessons(): BugFixLesson[] {
-  return Array.from(lessons.values()).sort((a, b) =>
+  if (getCurrentUserScope() === "anonymous") return [];
+  return Array.from(getScopedLessons().values()).sort((a, b) =>
     b.createdAt.localeCompare(a.createdAt)
   );
 }
@@ -139,7 +162,7 @@ export async function saveBugFixLesson(input: {
     taskId: lesson.taskId,
   }).catch(() => undefined);
 
-  lessons.set(lesson.id, lesson);
+  getScopedLessons().set(lesson.id, lesson);
   await mirrorLessonsToSprite();
   return lesson;
 }
@@ -153,6 +176,7 @@ export async function updateBugFixLesson(
     tags?: string[];
   }
 ): Promise<BugFixLesson | null> {
+  const lessons = getScopedLessons();
   const existing = lessons.get(id);
   if (!existing) return null;
   const updated: BugFixLesson = {
@@ -172,6 +196,7 @@ export async function updateBugFixLesson(
 }
 
 export async function deleteBugFixLesson(id: string): Promise<boolean> {
+  const lessons = getScopedLessons();
   if (!lessons.has(id)) return false;
   lessons.delete(id);
   await mirrorLessonsToSprite();
@@ -199,7 +224,7 @@ export async function recallBugFixLessons(
             "Api-Key": pineconeApiKey(),
           },
           body: JSON.stringify({
-            namespace: PINECONE_NAMESPACE,
+            namespace: getScopedLessonNamespace(),
             vector,
             topK,
             includeMetadata: true,
@@ -241,7 +266,7 @@ export async function recallBugFixLessons(
     .split(/\s+/)
     .filter((w) => w.length > 2);
 
-  const scored = Array.from(lessons.values()).map((lesson) => {
+  const scored = Array.from(getScopedLessons().values()).map((lesson) => {
     const haystack =
       `${lesson.title} ${lesson.defectPattern} ${lesson.fixApplied} ${lesson.tags.join(" ")}`.toLowerCase();
     let score = 0;

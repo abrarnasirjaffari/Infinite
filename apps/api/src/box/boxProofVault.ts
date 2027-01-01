@@ -20,6 +20,7 @@ import {
   listActiveStepLocks,
   releaseAllTaskLocksInstant,
 } from "../workers/stepLock.js";
+import { canCurrentScopeInheritServerEnv } from "../workers/modelConfig.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WORKSPACE_ROOT = path.resolve(__dirname, "../../../..");
@@ -63,6 +64,18 @@ let lastResolvedAuthMode: "ccg_auto_refresh" | "developer_token" | "unconfigured
   "unconfigured";
 
 function getBoxConfig() {
+  if (!canCurrentScopeInheritServerEnv()) {
+    return {
+      token: "",
+      clientId: "",
+      clientSecret: "",
+      enterpriseId: "",
+      userId: "",
+      rootFolderId: "0",
+      hasCcg: false,
+      configured: false,
+    };
+  }
   const token = (process.env.BOX_ACCESS_TOKEN || "").trim();
   const clientId = (process.env.BOX_CLIENT_ID || "").trim();
   const clientSecret = (process.env.BOX_CLIENT_SECRET || "").trim();

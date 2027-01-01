@@ -11,6 +11,11 @@ import type {
   WorkOSRole,
   WorkOSUser,
 } from "@infinite/shared";
+import {
+  canCurrentScopeInheritServerEnv,
+  getCurrentUserScope,
+  getUserScopeHash,
+} from "../workers/modelConfig.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WORKSPACE_ROOT = path.resolve(__dirname, "../../../..");
@@ -24,6 +29,65 @@ const SESSION_COOKIE = "infinite_wos_session";
 const PKCE_COOKIE = "infinite_wos_pkce";
 const PKCE_TTL_MS = 30 * 60 * 1000;
 const VALID_ROLES = new Set<WorkOSRole>(["viewer", "operator", "owner"]);
+const SESSION_EPOCH_PATH = path.join(
+  WORKSPACE_ROOT,
+  ".infinite",
+  "session-epoch.json"
+);
+// Bumped to 2 for multi-tenant isolation rollout — invalidates all legacy cookies immediately.
+const MIN_SESSION_EPOCH = 2;
+
+let activeSessionEpoch = MIN_SESSION_EPOCH;
+
+function loadSessionEpoch(): number {
+  const envEpoch = Number(process.env.WORKOS_SESSION_EPOCH || "");
+  let epoch =
+    Number.isFinite(envEpoch) && envEpoch >= MIN_SESSION_EPOCH
+      ? Math.floor(envEpoch)
+      : MIN_SESSION_EPOCH;
+  try {
+    if (fs.existsSync(SESSION_EPOCH_PATH)) {
+      const parsed = JSON.parse(
+        fs.readFileSync(SESSION_EPOCH_PATH, "utf8")
+      ) as { epoch?: unknown };
+      if (
+        typeof parsed?.epoch === "number" &&
+        Number.isFinite(parsed.epoch) &&
+        parsed.epoch > epoch
+      ) {
+        epoch = Math.floor(parsed.epoch);
+      }
+    }
+  } catch {
+    // ignore corrupt epoch file
+  }
+  activeSessionEpoch = epoch;
+  return epoch;
+}
+
+export function getActiveSessionEpoch(): number {
+  return activeSessionEpoch;
+}
+
+export function revokeAllWorkOSSessions(): { epoch: number; revokedAt: string } {
+  activeSessionEpoch += 1;
+  const revokedAt = new Date().toISOString();
+  try {
+    fs.mkdirSync(path.dirname(SESSION_EPOCH_PATH), { recursive: true });
+    const tmp = `${SESSION_EPOCH_PATH}.tmp.${process.pid}.${Date.now()}`;
+    fs.writeFileSync(
+      tmp,
+      JSON.stringify({ epoch: activeSessionEpoch, revokedAt }, null, 2),
+      "utf8"
+    );
+    fs.renameSync(tmp, SESSION_EPOCH_PATH);
+  } catch {
+    // non-fatal on read-only fs
+  }
+  return { epoch: activeSessionEpoch, revokedAt };
+}
+
+loadSessionEpoch();
 
 export class WorkOSAuthError extends Error {
   status: number;
@@ -174,56 +238,93 @@ const defaultPermissions: ScopedPermissionRule[] = [
   },
 ];
 
-let permissionRules: ScopedPermissionRule[] = defaultPermissions.map((p) => ({
-  ...p,
-}));
-let permissionsVersion = 1;
+const USERS_STATE_DIR = path.join(WORKSPACE_ROOT, ".infinite", "users");
 
-function loadPersistedPermissions() {
-  try {
-    if (!fs.existsSync(PERMISSIONS_STATE_PATH)) return;
-    const raw = fs.readFileSync(PERMISSIONS_STATE_PATH, "utf8");
-    const parsed = JSON.parse(raw) as {
-      version?: number;
-      modes?: Record<string, PermissionMode>;
+interface ScopedPermissionsState {
+  rules: ScopedPermissionRule[];
+  version: number;
+}
+
+const permissionsByScope = new Map<string, ScopedPermissionsState>();
+
+function getScopedPermissionsFilePath(scopeKey: string): string {
+  if (scopeKey === "default") return PERMISSIONS_STATE_PATH;
+  return path.join(USERS_STATE_DIR, scopeKey, "permissions.json");
+}
+
+function getPermissionsScopeKey(): string {
+  const scope = getCurrentUserScope();
+  if (scope === "anonymous") return "anonymous";
+  if (canCurrentScopeInheritServerEnv()) return "default";
+  return getUserScopeHash(scope);
+}
+
+function getOrLoadScopedPermissions(): ScopedPermissionsState {
+  const scopeKey = getPermissionsScopeKey();
+  if (scopeKey === "anonymous") {
+    return {
+      rules: defaultPermissions.map((p) => ({ ...p })),
+      version: 1,
     };
-    if (parsed?.modes && typeof parsed.modes === "object") {
-      for (const rule of permissionRules) {
-        const saved = parsed.modes[rule.id];
-        if (saved === "allowed" || saved === "ask_first" || saved === "off") {
-          rule.mode = saved;
+  }
+  const existing = permissionsByScope.get(scopeKey);
+  if (existing) return existing;
+
+  const state: ScopedPermissionsState = {
+    rules: defaultPermissions.map((p) => ({ ...p })),
+    version: 1,
+  };
+  const filePath = getScopedPermissionsFilePath(scopeKey);
+  try {
+    if (fs.existsSync(filePath)) {
+      const raw = fs.readFileSync(filePath, "utf8");
+      const parsed = JSON.parse(raw) as {
+        version?: number;
+        modes?: Record<string, PermissionMode>;
+      };
+      if (parsed?.modes && typeof parsed.modes === "object") {
+        for (const rule of state.rules) {
+          const saved = parsed.modes[rule.id];
+          if (saved === "allowed" || saved === "ask_first" || saved === "off") {
+            rule.mode = saved;
+          }
         }
       }
-    }
-    if (typeof parsed?.version === "number" && Number.isFinite(parsed.version)) {
-      permissionsVersion = Math.max(1, Math.floor(parsed.version));
+      if (typeof parsed?.version === "number" && Number.isFinite(parsed.version)) {
+        state.version = Math.max(1, Math.floor(parsed.version));
+      }
     }
   } catch {
     // ignore corrupt permissions cache; fall back to safe defaults
   }
+  permissionsByScope.set(scopeKey, state);
+  return state;
 }
 
-function persistPermissionsAtomic() {
+function persistScopedPermissionsAtomic(
+  scopeKey: string,
+  state: ScopedPermissionsState
+) {
+  if (scopeKey === "anonymous") return;
   try {
-    const dir = path.dirname(PERMISSIONS_STATE_PATH);
+    const filePath = getScopedPermissionsFilePath(scopeKey);
+    const dir = path.dirname(filePath);
     fs.mkdirSync(dir, { recursive: true });
     const modes: Record<string, PermissionMode> = {};
-    for (const rule of permissionRules) {
+    for (const rule of state.rules) {
       modes[rule.id] = rule.mode;
     }
-    const tmp = `${PERMISSIONS_STATE_PATH}.tmp.${process.pid}.${Date.now()}`;
+    const tmp = `${filePath}.tmp.${process.pid}.${Date.now()}`;
     fs.writeFileSync(
       tmp,
-      JSON.stringify({ version: permissionsVersion, modes }, null, 2),
+      JSON.stringify({ version: state.version, modes }, null, 2),
       "utf8"
     );
-    fs.renameSync(tmp, PERMISSIONS_STATE_PATH);
+    fs.renameSync(tmp, filePath);
   } catch {
     // non-fatal on read-only fs
   }
 }
-
-loadPersistedPermissions();
 
 const devFallbackUser: WorkOSUser = {
   id: "user_local_owner",
@@ -274,6 +375,7 @@ function signSessionPayload(user: WorkOSUser, secret: string): string {
   const payload = Buffer.from(
     JSON.stringify({
       user,
+      epoch: activeSessionEpoch,
       iat: Date.now(),
       exp: Date.now() + 7 * 24 * 60 * 60 * 1000,
     }),
@@ -307,11 +409,17 @@ function verifySessionToken(
   try {
     const parsed = JSON.parse(
       Buffer.from(payload, "base64url").toString("utf8")
-    ) as { user?: Partial<WorkOSUser>; exp?: unknown };
+    ) as { user?: Partial<WorkOSUser>; exp?: unknown; epoch?: unknown };
     if (typeof parsed.exp !== "number" || !Number.isFinite(parsed.exp)) {
       return null;
     }
     if (Date.now() > parsed.exp) return null;
+    if (
+      typeof parsed.epoch !== "number" ||
+      parsed.epoch < activeSessionEpoch
+    ) {
+      return null;
+    }
     const u = parsed.user;
     if (
       !u ||
@@ -371,23 +479,26 @@ function pruneExpiredPkce() {
 }
 
 export function getPermissions(): ScopedPermissionRule[] {
-  return permissionRules.map((p) => ({ ...p }));
+  return getOrLoadScopedPermissions().rules.map((p) => ({ ...p }));
 }
 
 export function getPermissionsVersion(): number {
-  return permissionsVersion;
+  return getOrLoadScopedPermissions().version;
 }
 
 export function updatePermissionMode(
   id: string,
   mode: PermissionMode
 ): { rule: ScopedPermissionRule; version: number } | null {
-  const rule = permissionRules.find((p) => p.id === id);
+  const scopeKey = getPermissionsScopeKey();
+  if (scopeKey === "anonymous") return null;
+  const state = getOrLoadScopedPermissions();
+  const rule = state.rules.find((p) => p.id === id);
   if (!rule) return null;
   rule.mode = mode;
-  permissionsVersion += 1;
-  persistPermissionsAtomic();
-  return { rule: { ...rule }, version: permissionsVersion };
+  state.version += 1;
+  persistScopedPermissionsAtomic(scopeKey, state);
+  return { rule: { ...rule }, version: state.version };
 }
 
 export function roleAllows(
@@ -693,6 +804,14 @@ export async function completeWorkOSCallback(
     user,
     returnTo: sanitizeReturnToUrl(pkceEntry.returnTo, cfg.webappUrl),
   };
+}
+
+export function hasStaleSessionCookie(req: Request): boolean {
+  const cfg = getWorkOSConfig();
+  const cookies = parseCookies(req);
+  const rawToken = cookies[SESSION_COOKIE];
+  if (!rawToken) return false;
+  return verifySessionToken(rawToken, cfg.cookieSecret) === null;
 }
 
 export function clearWorkOSSessionCookie(res: Response) {

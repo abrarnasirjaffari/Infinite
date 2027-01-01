@@ -20,6 +20,7 @@ import {
   startFlyAgentAuth,
   verifyAndConnectSpritesToken,
 } from "../sprites/flyAuth.js";
+import { findOwnedTask } from "../store.js";
 import { spriteRuntime } from "../sprites/service.js";
 import { getWorkerRuntimeStatus } from "../workers/cliRunner.js";
 
@@ -109,7 +110,7 @@ export function createSpriteFlyRouter(deps: SpriteFlyRouterDeps): Router {
           ? req.body.taskId.trim()
           : undefined;
       if (taskId) {
-        const task = tasks.find((t) => t.id === taskId);
+        const task = findOwnedTask(taskId);
         if (task) {
           task.checkpoints.unshift(checkpoint);
           task.activeCheckpointId = checkpoint.id;

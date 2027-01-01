@@ -5,6 +5,10 @@ import type {
   WorkerCliEngine,
 } from "@infinite/shared";
 import { spriteRuntime } from "../sprites/service.js";
+import {
+  canCurrentScopeInheritServerEnv,
+  getCurrentUserScope,
+} from "../workers/modelConfig.js";
 
 const SPRITE_SKILLS_ROOT = "/home/sprite/workspace/.infinite/skills";
 
@@ -152,12 +156,35 @@ preferred_engine: gemini
   ],
 ]);
 
+const customPlaybooksByScope = new Map<string, Map<string, TeachPlaybook>>();
+
+function getScopedCustomPlaybooks(): Map<string, TeachPlaybook> {
+  const scope = getCurrentUserScope();
+  const key = canCurrentScopeInheritServerEnv() ? "default" : scope;
+  let map = customPlaybooksByScope.get(key);
+  if (!map) {
+    map = new Map<string, TeachPlaybook>();
+    customPlaybooksByScope.set(key, map);
+  }
+  return map;
+}
+
+function getMergedPlaybooks(): Map<string, TeachPlaybook> {
+  const merged = new Map<string, TeachPlaybook>(playbooks);
+  if (getCurrentUserScope() !== "anonymous") {
+    for (const [slug, pb] of getScopedCustomPlaybooks()) {
+      merged.set(slug, pb);
+    }
+  }
+  return merged;
+}
+
 export function listPlaybooks(): TeachPlaybook[] {
-  return Array.from(playbooks.values());
+  return Array.from(getMergedPlaybooks().values());
 }
 
 export function getPlaybook(slug: string): TeachPlaybook | null {
-  return playbooks.get(slug) ?? null;
+  return getMergedPlaybooks().get(slug) ?? null;
 }
 
 export function matchPlaybookForGoal(
@@ -168,7 +195,7 @@ export function matchPlaybookForGoal(
   let best: TeachPlaybook | null = null;
   let bestScore = 0;
 
-  for (const pb of playbooks.values()) {
+  for (const pb of getMergedPlaybooks().values()) {
     let score = 0;
     for (const trig of pb.triggers) {
       if (lower.includes(trig.toLowerCase())) score += 2;
@@ -221,7 +248,7 @@ export async function syncAllPlaybooksToSprite(): Promise<{
 
   // Batch all valid SKILL.md writes safely
   const commands: string[] = [`mkdir -p '${SPRITE_SKILLS_ROOT}'`];
-  for (const pb of playbooks.values()) {
+  for (const pb of getMergedPlaybooks().values()) {
     if (!SAFE_PLAYBOOK_SLUG_RE.test(pb.slug)) continue;
     if (Buffer.byteLength(pb.markdown, "utf8") > MAX_PLAYBOOK_MARKDOWN_BYTES) {
       continue;
@@ -341,7 +368,7 @@ export async function savePlaybook(input: {
     updatedAt: new Date().toISOString(),
   };
 
-  playbooks.set(slug, playbook);
+  getScopedCustomPlaybooks().set(slug, playbook);
   const syncedToSprite = await syncPlaybookToSprite(playbook).catch(
     () => false
   );
@@ -350,9 +377,10 @@ export async function savePlaybook(input: {
 
 export async function deletePlaybook(slug: string): Promise<boolean> {
   if (!SAFE_PLAYBOOK_SLUG_RE.test(slug)) return false;
-  const existing = playbooks.get(slug);
+  const scoped = getScopedCustomPlaybooks();
+  const existing = scoped.get(slug);
   if (!existing || existing.builtIn) return false;
-  playbooks.delete(slug);
+  scoped.delete(slug);
   if (spriteRuntime.isLive) {
     const dir = path.posix.resolve(SPRITE_SKILLS_ROOT, slug);
     if (dir.startsWith(`${SPRITE_SKILLS_ROOT}/`)) {

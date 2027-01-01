@@ -20,6 +20,7 @@ import {
   getActiveLiveCallCount,
 } from "./liveCallAgent.js";
 import { executeInstantCommand } from "../workers/instantCommands.js";
+import { canCurrentScopeInheritServerEnv } from "../workers/modelConfig.js";
 
 const DEEPGRAM_LISTEN_URL =
   "https://api.deepgram.com/v1/listen?model=nova-3&smart_format=true&punctuate=true&utterances=true";
@@ -37,6 +38,7 @@ function tsNow(): string {
 }
 
 function getDeepgramKey(): string {
+  if (!canCurrentScopeInheritServerEnv()) return "";
   return (process.env.DEEPGRAM_API_KEY || "").trim();
 }
 

@@ -63,6 +63,18 @@ services:
       retries: 3
       start_period: 20s
     restart: unless-stopped
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=dokploy-network"
+      - "traefik.http.routers.infinite-api-http.rule=Host(`api.infiniteagent.site`)"
+      - "traefik.http.routers.infinite-api-http.entrypoints=web"
+      - "traefik.http.routers.infinite-api-http.middlewares=infinite-https-redirect"
+      - "traefik.http.routers.infinite-api.rule=Host(`api.infiniteagent.site`)"
+      - "traefik.http.routers.infinite-api.entrypoints=websecure"
+      - "traefik.http.routers.infinite-api.tls.certresolver=letsencrypt"
+      - "traefik.http.services.infinite-api.loadbalancer.server.port=4000"
+      - "traefik.http.middlewares.infinite-https-redirect.redirectscheme.scheme=https"
+      - "traefik.http.middlewares.infinite-https-redirect.redirectscheme.permanent=true"
     networks:
       - dokploy-network
 
@@ -85,6 +97,16 @@ services:
       api:
         condition: service_healthy
     restart: unless-stopped
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=dokploy-network"
+      - "traefik.http.routers.infinite-webapp-http.rule=Host(`app.infiniteagent.site`)"
+      - "traefik.http.routers.infinite-webapp-http.entrypoints=web"
+      - "traefik.http.routers.infinite-webapp-http.middlewares=infinite-https-redirect"
+      - "traefik.http.routers.infinite-webapp.rule=Host(`app.infiniteagent.site`)"
+      - "traefik.http.routers.infinite-webapp.entrypoints=websecure"
+      - "traefik.http.routers.infinite-webapp.tls.certresolver=letsencrypt"
+      - "traefik.http.services.infinite-webapp.loadbalancer.server.port=3001"
     networks:
       - dokploy-network
 
@@ -104,6 +126,16 @@ services:
       - NEXT_PUBLIC_WEBAPP_URL=${NEXT_PUBLIC_WEBAPP_URL:-https://app.infiniteagent.site}
       - NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL:-https://api.infiniteagent.site}
     restart: unless-stopped
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=dokploy-network"
+      - "traefik.http.routers.infinite-website-http.rule=Host(`infiniteagent.site`)"
+      - "traefik.http.routers.infinite-website-http.entrypoints=web"
+      - "traefik.http.routers.infinite-website-http.middlewares=infinite-https-redirect"
+      - "traefik.http.routers.infinite-website.rule=Host(`infiniteagent.site`)"
+      - "traefik.http.routers.infinite-website.entrypoints=websecure"
+      - "traefik.http.routers.infinite-website.tls.certresolver=letsencrypt"
+      - "traefik.http.services.infinite-website.loadbalancer.server.port=3000"
     networks:
       - dokploy-network
 

@@ -807,7 +807,7 @@ export async function executeWorkerStepOnSprite(
             contents: [{ role: "user", parts: [{ text: multiFilePrompt }] }],
             generationConfig: {
               temperature: 0.2,
-              maxOutputTokens: 8192,
+              maxOutputTokens: 16384,
               thinkingConfig: { thinkingLevel },
             },
           });
@@ -820,11 +820,22 @@ export async function executeWorkerStepOnSprite(
           const writerScriptB64 = Buffer.from(
             `const fs = require('fs');
 const path = require('path');
-const respFile = process.argv[1];
-const fallbackRel = process.argv[2];
-const stepTitle = process.argv[3] || 'Completed milestone';
-const raw = JSON.parse(fs.readFileSync(respFile, 'utf8'));
-try { fs.unlinkSync(respFile); } catch {}
+const respFile = process.argv[2];
+const fallbackRel = process.argv[3] || 'index.html';
+const stepTitle = process.argv[4] || 'Completed milestone';
+let raw = {};
+try {
+  raw = JSON.parse(fs.readFileSync(respFile, 'utf8'));
+} catch (err) {
+  console.error('Failed to parse Gemini connector response:', err && err.message ? err.message : err);
+  process.exit(1);
+} finally {
+  try { fs.unlinkSync(respFile); } catch {}
+}
+if (raw && raw.error) {
+  console.error('Gemini connector error:', JSON.stringify(raw.error).slice(0, 400));
+  process.exit(1);
+}
 const parts = (raw.candidates && raw.candidates[0] && raw.candidates[0].content && raw.candidates[0].content.parts) || [];
 let txt = parts.filter(p => !p.thought).map(p => p.text || '').join('').trim();
 const written = [];
@@ -879,7 +890,7 @@ console.log(JSON.stringify({ summary: summary.slice(0, 320), files: written }));
           const generateScript = [
             `cd '${ws.workspaceDir}'`,
             `mkdir -p artifacts`,
-            `printf '%s' '${payloadB64}' | base64 -d | curl -sS --max-time 55 -X POST -H 'Content-Type: application/json' --data-binary @- '${gatewayEndpoint}' > '${respFile}'`,
+            `printf '%s' '${payloadB64}' | base64 -d | curl -sS --max-time 110 -X POST -H 'Content-Type: application/json' --data-binary @- '${gatewayEndpoint}' > '${respFile}'`,
             `printf '%s' '${writerScriptB64}' | base64 -d > '${writerPath}'`,
             `node '${writerPath}' '${respFile}' '${artifactRelPath}' "${safeTitleArg}"; rc=$?; rm -f '${writerPath}'; exit $rc`,
           ].join(" && ");

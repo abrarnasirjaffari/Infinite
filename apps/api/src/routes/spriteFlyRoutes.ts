@@ -399,7 +399,7 @@ export function createSpriteFlyRouter(deps: SpriteFlyRouterDeps): Router {
         agents,
         spriteName: req.body?.spriteName,
       });
-      void getWorkerRuntimeStatus(false)
+      void getWorkerRuntimeStatus(true)
         .then((workers) => broadcast("workers:update", workers))
         .catch(() => undefined);
       res.json(result);

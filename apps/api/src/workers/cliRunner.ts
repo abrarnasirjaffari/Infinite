@@ -160,8 +160,10 @@ export const CLI_SPECS: CliSpec[] = [
   },
 ];
 
-let cachedClis: { items: WorkerCliAvailability[]; expiresAt: number } | null =
-  null;
+const cachedClisBySprite = new Map<
+  string,
+  { items: WorkerCliAvailability[]; expiresAt: number }
+>();
 const recentRuns: WorkerRunRecord[] = [];
 const MAX_RECENT_RUNS = 40;
 
@@ -207,8 +209,9 @@ export async function detectSpriteWorkerClis(
   );
   const spriteName = manifest.spriteName || spriteRuntime.spriteName || "infinite-sprite-01";
 
-  if (!forceRefresh && cachedClis && cachedClis.expiresAt > Date.now()) {
-    return cachedClis.items.map((item) => {
+  const cachedForSprite = cachedClisBySprite.get(spriteName);
+  if (!forceRefresh && cachedForSprite && cachedForSprite.expiresAt > Date.now()) {
+    return cachedForSprite.items.map((item) => {
       const enabled = enabledSet.has(item.engine);
       return {
         ...item,
@@ -247,20 +250,22 @@ export async function detectSpriteWorkerClis(
     });
   }
 
-  // Single fast probe inside infinite-sprite-01 checking all 8 worker CLI binaries
-  const probeScript = CLI_SPECS.map((s) => {
-    const bins = [s.binary, ...(s.altBinaries || [])];
-    const check = bins
-      .map(
-        (b) =>
-          `if command -v ${b} >/dev/null 2>&1; then found=${b}; fi`
-      )
-      .join("; ");
-    return `found=""; ${check}; if [ -n "$found" ]; then v=$($found --version 2>/dev/null | head -n 1 | tr '|' ' '); printf '%s|1|%s\\n' '${s.engine}' "$v"; else printf '%s|0|\\n' '${s.engine}'; fi`;
-  }).join("; ");
+  // Single fast probe inside the user's Sprite checking all 8 worker CLI binaries
+  const probeScript =
+    'export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:/usr/local/bin:$PATH"; ' +
+    CLI_SPECS.map((s) => {
+      const bins = [s.binary, ...(s.altBinaries || [])];
+      const check = bins
+        .map(
+          (b) =>
+            `if command -v ${b} >/dev/null 2>&1; then found=${b}; fi`
+        )
+        .join("; ");
+      return `found=""; ${check}; if [ -n "$found" ]; then v=$($found --version 2>/dev/null | head -n 1 | tr '|' ' '); printf '%s|1|%s\\n' '${s.engine}' "$v"; else printf '%s|0|\\n' '${s.engine}'; fi`;
+    }).join("; ");
 
   const res = await spriteRuntime
-    .execCommand(probeScript)
+    .execCommand(probeScript, spriteName)
     .catch(() => ({ stdout: "", stderr: "", exitCode: 1 }));
 
   const detected = new Map<string, { installed: boolean; version?: string }>();
@@ -302,10 +307,10 @@ export async function detectSpriteWorkerClis(
     };
   });
 
-  cachedClis = {
+  cachedClisBySprite.set(spriteName, {
     items,
     expiresAt: Date.now() + 3 * 60 * 1000,
-  };
+  });
   return items;
 }
 

@@ -1036,7 +1036,7 @@ function OnboardingFlowInner() {
             spriteName: connectedSprite,
           }),
         },
-        25_000
+        120_000
       );
       const data = (await res.json().catch(() => null)) as {
         checkpointId?: string;

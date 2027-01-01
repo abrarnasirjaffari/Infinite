@@ -14,7 +14,11 @@
       { "include": "package-registries" },
       { "include": "os-packages" },
       { "include": "source-hosting" },
-      { "domain": "api.sprites.dev", "action": "allow" }
+      { "domain": "api.sprites.dev", "action": "allow" },
+      { "domain": "hermesagent.com", "action": "allow" },
+      { "domain": "antigravity.google", "action": "allow" },
+      { "domain": "cursor.com", "action": "allow" },
+      { "domain": "code-server.dev", "action": "allow" }
     ]
   },
   "forbiddenSpriteEnvVars": [

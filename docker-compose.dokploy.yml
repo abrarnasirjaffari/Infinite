@@ -1,0 +1,116 @@
+# Production Docker Compose for Dokploy on GCP
+# Domains to bind in Dokploy -> Domains tab:
+#   - website -> infiniteagent.site (port 3000, HTTPS)
+#   - webapp  -> app.infiniteagent.site (port 3001, HTTPS)
+#   - api     -> api.infiniteagent.site (port 4000, HTTPS + WebSockets)
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    expose:
+      - "4000"
+    environment:
+      - NODE_ENV=production
+      - PORT=4000
+      - SPRITES_TOKEN=${SPRITES_TOKEN}
+      - SPRITES_API_BASE_URL=${SPRITES_API_BASE_URL:-https://api.sprites.dev}
+      - SPRITES_API_VERSION=${SPRITES_API_VERSION:-2026-12-01}
+      - FLY_SPRITE_NAME=${FLY_SPRITE_NAME:-infinite-sprite-01}
+      - FLY_SPRITE_LABELS=${FLY_SPRITE_LABELS:-infinite,agent}
+      - FLY_API_TOKEN=${FLY_API_TOKEN:-}
+      - FLY_SPRITE_URL=${FLY_SPRITE_URL:-}
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - GEMINI_PRIMARY_MODEL=${GEMINI_PRIMARY_MODEL:-gemini-helium}
+      - GEMINI_ADVANCED_MODEL=${GEMINI_ADVANCED_MODEL:-gemini-4-neon}
+      - GEMINI_FALLBACK_MODEL=${GEMINI_FALLBACK_MODEL:-gemini-4-hydrogen}
+      - GEMINI_TRANSPORT=${GEMINI_TRANSPORT:-}
+      - WORKOS_API_KEY=${WORKOS_API_KEY:-}
+      - WORKOS_CLIENT_ID=${WORKOS_CLIENT_ID:-}
+      - WORKOS_REDIRECT_URI=${WORKOS_REDIRECT_URI:-https://app.infiniteagent.site/auth/callback}
+      - WORKOS_COOKIE_PASSWORD=${WORKOS_COOKIE_PASSWORD:-}
+      - AGENTMAIL_ADDRESS=${AGENTMAIL_ADDRESS:-infinite@agentmail.to}
+      - AGENTMAIL_API_KEY=${AGENTMAIL_API_KEY:-}
+      - GITHUB_APP_BOT_HANDLE=${GITHUB_APP_BOT_HANDLE:-infinite[bot]}
+      - GITHUB_APP_ID=${GITHUB_APP_ID:-}
+      - X_AGENT_HANDLE=${X_AGENT_HANDLE:-@InfiniteAgentAI}
+      - X_API_TOKEN=${X_API_TOKEN:-}
+      - BOX_ACCESS_TOKEN=${BOX_ACCESS_TOKEN:-}
+      - BOX_CLIENT_ID=${BOX_CLIENT_ID:-}
+      - BOX_CLIENT_SECRET=${BOX_CLIENT_SECRET:-}
+      - BOX_USER_ID=${BOX_USER_ID:-}
+      - BOX_ENTERPRISE_ID=${BOX_ENTERPRISE_ID:-}
+      - BOX_PROOF_FOLDER_ID=${BOX_PROOF_FOLDER_ID:-}
+      - PINECONE_API_KEY=${PINECONE_API_KEY:-}
+      - PINECONE_INDEX=${PINECONE_INDEX:-infinite-memory}
+      - DEEPGRAM_API_KEY=${DEEPGRAM_API_KEY:-}
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
+      - TELEGRAM_CHAT_ID=${TELEGRAM_CHAT_ID:-}
+      - SLACK_BOT_TOKEN=${SLACK_BOT_TOKEN:-}
+      - SLACK_SIGNING_SECRET=${SLACK_SIGNING_SECRET:-}
+      - SLACK_CHANNEL_ID=${SLACK_CHANNEL_ID:-}
+      - NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL:-https://api.infiniteagent.site}
+      - NEXT_PUBLIC_WEBAPP_URL=${NEXT_PUBLIC_WEBAPP_URL:-https://app.infiniteagent.site}
+      - NEXT_PUBLIC_WEBSITE_URL=${NEXT_PUBLIC_WEBSITE_URL:-https://infiniteagent.site}
+    volumes:
+      - infinite_state:/app/.infinite/state
+      - infinite_proof_vault:/app/.infinite/proof-vault
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped
+    networks:
+      - dokploy-network
+
+  webapp:
+    build:
+      context: .
+      dockerfile: apps/webapp/Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-https://api.infiniteagent.site}
+    expose:
+      - "3001"
+    environment:
+      - NODE_ENV=production
+      - PORT=3001
+      - HOSTNAME=0.0.0.0
+      - NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL:-https://api.infiniteagent.site}
+      - NEXT_PUBLIC_POSTHOG_KEY=${NEXT_PUBLIC_POSTHOG_KEY:-}
+      - NEXT_PUBLIC_POSTHOG_HOST=${NEXT_PUBLIC_POSTHOG_HOST:-https://us.i.posthog.com}
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - dokploy-network
+
+  website:
+    build:
+      context: .
+      dockerfile: apps/website/Dockerfile
+      args:
+        NEXT_PUBLIC_WEBAPP_URL: ${NEXT_PUBLIC_WEBAPP_URL:-https://app.infiniteagent.site}
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-https://api.infiniteagent.site}
+    expose:
+      - "3000"
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - HOSTNAME=0.0.0.0
+      - NEXT_PUBLIC_WEBAPP_URL=${NEXT_PUBLIC_WEBAPP_URL:-https://app.infiniteagent.site}
+      - NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL:-https://api.infiniteagent.site}
+    restart: unless-stopped
+    networks:
+      - dokploy-network
+
+volumes:
+  infinite_state:
+  infinite_proof_vault:
+
+networks:
+  dokploy-network:
+    external: true

@@ -16,6 +16,8 @@
       { "include": "source-hosting" },
       { "domain": "api.sprites.dev", "action": "allow" },
       { "domain": "hermesagent.com", "action": "allow" },
+      { "domain": "hermes-assets.nousresearch.com", "action": "allow" },
+      { "domain": "release-assets.githubusercontent.com", "action": "allow" },
       { "domain": "antigravity.google", "action": "allow" },
       { "domain": "cursor.com", "action": "allow" },
       { "domain": "code-server.dev", "action": "allow" }

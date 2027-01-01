@@ -155,7 +155,8 @@ const CATALOG: Record<
     engine: "hermes",
     subPrefix: "hermes",
     binaries: ["hermes"],
-    installCmd: "curl -fsSL https://hermesagent.com/install.sh | bash",
+    installCmd:
+      "curl -fsSL https://hermesagent.com/install.sh | bash -s -- --non-interactive --skip-browser --no-gateway-service",
     note: "Wakes on click · $0 idle",
   },
   codex: {

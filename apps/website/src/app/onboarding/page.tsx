@@ -7,15 +7,12 @@ import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import {
   ArrowLeft,
   ArrowRight,
-  Bell,
   Check,
-  CheckCircle2,
   ChevronDown,
   Copy,
   ExternalLink,
   KeyRound,
   RefreshCw,
-  Sparkles,
   Terminal,
 } from "lucide-react";
 import { AgentBrandTile, type AgentBrandId } from "@/components/AgentIcons";
@@ -529,8 +526,6 @@ function OnboardingFlowInner() {
   const [startingClaim, setStartingClaim] = useState(false);
   const [pollingClaim, setPollingClaim] = useState(false);
   const [connectedSprite, setConnectedSprite] = useState("infinite-sprite-01");
-  const [spriteConnectorsCount, setSpriteConnectorsCount] = useState(0);
-  const [spriteMode, setSpriteMode] = useState<"live" | "offline" | "local_fallback">("offline");
   const [step1Notice, setStep1Notice] = useState<string | null>(null);
   const [step1Error, setStep1Error] = useState<string | null>(null);
   const [codeCopied, setCodeCopied] = useState(false);
@@ -559,8 +554,6 @@ function OnboardingFlowInner() {
   const [coreProvider, setCoreProvider] = useState("gemini");
   const [coreModel, setCoreModel] = useState("gemini-4-neon");
   const [coreApiKey, setCoreApiKey] = useState("");
-  const [existingKeyConfigured, setExistingKeyConfigured] = useState(false);
-  const [existingKeyHint, setExistingKeyHint] = useState<string | null>(null);
   const [savingModel, setSavingModel] = useState(false);
   const [step3Error, setStep3Error] = useState<string | null>(null);
 
@@ -645,21 +638,10 @@ function OnboardingFlowInner() {
 
       if (sprite && typeof sprite === "object") {
         const sp = sprite as {
-          mode?: string;
           spriteName?: string;
-          connectors?: unknown[];
         };
         if (typeof sp.spriteName === "string" && sp.spriteName.trim()) {
           setConnectedSprite(sp.spriteName.trim());
-        }
-        if (Array.isArray(sp.connectors)) {
-          setSpriteConnectorsCount(sp.connectors.length);
-        }
-        if (sp.mode === "live") {
-          setSpriteMode("live");
-          setStep1Done(true);
-        } else if (sp.mode === "local_fallback") {
-          setSpriteMode("local_fallback");
         }
       }
 
@@ -676,11 +658,6 @@ function OnboardingFlowInner() {
         ).coreBrain;
         if (cb?.provider) setCoreProvider(cb.provider);
         if (cb?.model) setCoreModel(cb.model);
-        if (cb?.apiKeyConfigured) {
-          setExistingKeyConfigured(true);
-          setExistingKeyHint(cb.apiKeyHint || null);
-          setStep3Done(true);
-        }
       }
 
       if (
@@ -771,7 +748,6 @@ function OnboardingFlowInner() {
         if (res.ok && data) {
           if (data.status === "connected") {
             setConnectedSprite(data.spriteName || "infinite-sprite-01");
-            setSpriteMode(claim.mode === "fly_live" ? "live" : "local_fallback");
             setStep1Done(true);
             setStep1Notice(data.message || "Connected to Fly.io.");
             setStep(2);
@@ -831,7 +807,6 @@ function OnboardingFlowInner() {
       } | null;
       if (res.ok && data?.status === "connected") {
         setConnectedSprite(data.spriteName || "infinite-sprite-01");
-        setSpriteMode("live");
         setStep1Done(true);
         setStep1Notice(data.message || "Connected live to Fly.io Sprites.");
         setStep(2);
@@ -943,10 +918,6 @@ function OnboardingFlowInner() {
             `Could not save model settings (HTTP ${res.status}). Retry or skip for now.`
         );
         return;
-      }
-      if (data?.coreBrain?.apiKeyConfigured || coreApiKey.trim()) {
-        setExistingKeyConfigured(true);
-        if (data?.coreBrain?.apiKeyHint) setExistingKeyHint(data.coreBrain.apiKeyHint);
       }
       setStep3Done(true);
       setStep(4);
@@ -1178,36 +1149,6 @@ function OnboardingFlowInner() {
 
               {/* Focused White Card */}
               <div className={`flex w-full flex-col gap-5 p-6 sm:p-7 ${CARD_SURFACE}`}>
-                {/* Live Connected State */}
-                {step1Done && (
-                  <div className="flex items-center justify-between gap-3 rounded-[12px] border border-[#bbf7d0] bg-[#ecfdf3] px-4 py-3">
-                    <div className="flex items-center gap-2.5">
-                      <CheckCircle2
-                        className="size-4 shrink-0 text-[#16803c]"
-                        aria-hidden="true"
-                      />
-                      <div className="flex flex-col">
-                        <span className="text-[13.5px] font-semibold text-[#14532d]">
-                          {connectedSprite} connected
-                        </span>
-                        <span className="font-mono text-[11px] text-[#166534]">
-                          {spriteMode === "live"
-                            ? `Live Sprite${spriteConnectorsCount > 0 ? ` · ${spriteConnectorsCount} connectors` : ""}`
-                            : "Workspace ready"}
-                        </span>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setStep(2)}
-                      className={`inline-flex min-h-[36px] shrink-0 cursor-pointer items-center gap-1 rounded-full bg-[#1c1b18] px-4 text-[12.5px] font-medium text-[#f7f6f2] transition-colors duration-100 hover:bg-[#32302a] active:scale-[0.98] ${FOCUS_RING}`}
-                    >
-                      Continue
-                      <ArrowRight className="size-3.5" aria-hidden="true" />
-                    </button>
-                  </div>
-                )}
-
                 {!showTokenInput ? (
                   <div className="flex flex-col gap-4">
                     <form
@@ -1587,17 +1528,6 @@ function OnboardingFlowInner() {
               </div>
 
               <div className={`flex w-full flex-col gap-5 p-6 sm:p-7 ${CARD_SURFACE}`}>
-                {existingKeyConfigured && (
-                  <div className="flex items-center gap-2.5 rounded-[12px] border border-[#bbf7d0] bg-[#ecfdf3] px-4 py-3 text-[13px] text-[#166534]">
-                    <CheckCircle2 className="size-4 shrink-0 text-[#16803c]" aria-hidden="true" />
-                    <span>
-                      API key already saved
-                      {existingKeyHint ? ` (${existingKeyHint})` : ""}. Leave
-                      blank to keep it.
-                    </span>
-                  </div>
-                )}
-
                 {/* Searchable Provider Combobox */}
                 <SearchableCombobox
                   id="onboarding-provider"
@@ -1634,11 +1564,7 @@ function OnboardingFlowInner() {
                     autoComplete="off"
                     value={coreApiKey}
                     onChange={(e) => setCoreApiKey(e.target.value)}
-                    placeholder={
-                      existingKeyConfigured
-                        ? "Leave blank to keep saved key"
-                        : "Add now or configure later in Settings"
-                    }
+                    placeholder="Add now or configure later in Settings"
                     className={`h-[44px] w-full rounded-[12px] border border-[#dcd8cc] bg-[#f7f6f2] px-4 text-[14px] text-[#1c1b18] placeholder:text-[#8c897e] transition-colors duration-100 focus:border-[#1c1b18] focus:bg-white ${FOCUS_RING}`}
                   />
                 </label>
@@ -1687,9 +1613,6 @@ function OnboardingFlowInner() {
               className="flex w-full max-w-[520px] flex-col items-center gap-6"
             >
               <div className="flex flex-col items-center gap-3 text-center">
-                <div className="flex size-12 items-center justify-center rounded-[14px] border border-[#e5e2d9] bg-white shadow-[0_2px_10px_rgba(28,27,24,0.05)]">
-                  <Bell className="size-5 text-[#1c1b18]" aria-hidden="true" />
-                </div>
                 <h1 className="text-[28px] font-normal leading-[1.15] tracking-[-0.026em] text-[#1c1b18] sm:text-[34px]">
                   Approve runs from anywhere
                 </h1>
@@ -1837,9 +1760,6 @@ function OnboardingFlowInner() {
               className="flex w-full max-w-[580px] flex-col items-center gap-6"
             >
               <div className="flex flex-col items-center gap-3 text-center">
-                <div className="flex size-12 items-center justify-center rounded-[14px] bg-[#141413] text-[#4ade80] shadow-[0_8px_24px_-8px_rgba(28,27,24,0.35)]">
-                  <Sparkles className="size-5" aria-hidden="true" />
-                </div>
                 <h1 className="text-[28px] font-normal leading-[1.15] tracking-[-0.026em] text-[#1c1b18] sm:text-[34px]">
                   You&apos;re ready to ship
                 </h1>

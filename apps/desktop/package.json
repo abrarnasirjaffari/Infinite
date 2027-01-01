@@ -4,6 +4,7 @@
   "private": true,
   "description": "Thin Tauri v2 desktop wrapper for Infinite WebApp with system tray status and native OS Approval Firewall & 80% budget notifications",
   "scripts": {
+    "tauri": "tauri",
     "dev": "tauri dev",
     "build": "tauri build",
     "check": "cargo check --manifest-path src-tauri/Cargo.toml"

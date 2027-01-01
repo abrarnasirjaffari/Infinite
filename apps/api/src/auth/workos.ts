@@ -21,7 +21,8 @@ const PERMISSIONS_STATE_PATH = path.join(
 );
 
 const SESSION_COOKIE = "infinite_wos_session";
-const PKCE_TTL_MS = 10 * 60 * 1000;
+const PKCE_COOKIE = "infinite_wos_pkce";
+const PKCE_TTL_MS = 30 * 60 * 1000;
 const VALID_ROLES = new Set<WorkOSRole>(["viewer", "operator", "owner"]);
 
 export class WorkOSAuthError extends Error {
@@ -467,12 +468,84 @@ export function requireOwnerRole(
   return { ok: true, session };
 }
 
+function signPkcePayload(
+  entry: { state: string; codeVerifier: string; returnTo: string },
+  secret: string
+): string {
+  const payload = Buffer.from(
+    JSON.stringify({
+      ...entry,
+      exp: Date.now() + PKCE_TTL_MS,
+    }),
+    "utf8"
+  ).toString("base64url");
+  const sig = crypto
+    .createHmac("sha256", secret)
+    .update(`pkce:${payload}`)
+    .digest("base64url");
+  return `${payload}.${sig}`;
+}
+
+function verifyPkceCookie(
+  token: string | undefined,
+  expectedState: string,
+  secret: string
+): PendingPkceEntry | null {
+  if (!token || token.length > 4096) return null;
+  const parts = token.split(".");
+  if (parts.length !== 2) return null;
+  const [payload, sig] = parts;
+  if (!payload || !sig) return null;
+  const expected = crypto
+    .createHmac("sha256", secret)
+    .update(`pkce:${payload}`)
+    .digest("base64url");
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expected);
+  if (sigBuf.length !== expBuf.length) return null;
+  if (!crypto.timingSafeEqual(sigBuf, expBuf)) return null;
+  try {
+    const parsed = JSON.parse(
+      Buffer.from(payload, "base64url").toString("utf8")
+    ) as {
+      state?: unknown;
+      codeVerifier?: unknown;
+      returnTo?: unknown;
+      exp?: unknown;
+    };
+    if (
+      typeof parsed.exp !== "number" ||
+      !Number.isFinite(parsed.exp) ||
+      Date.now() > parsed.exp
+    ) {
+      return null;
+    }
+    if (
+      typeof parsed.state !== "string" ||
+      parsed.state !== expectedState ||
+      typeof parsed.codeVerifier !== "string" ||
+      !parsed.codeVerifier ||
+      typeof parsed.returnTo !== "string"
+    ) {
+      return null;
+    }
+    return {
+      codeVerifier: parsed.codeVerifier,
+      returnTo: parsed.returnTo,
+      createdAt: parsed.exp - PKCE_TTL_MS,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function createWorkOSLoginUrl(
   returnTo?: string,
   options?: {
     loginHint?: string;
     screenHint?: "sign-in" | "sign-up";
-  }
+  },
+  res?: Response
 ): Promise<{
   url: string;
   state: string;
@@ -505,6 +578,17 @@ export async function createWorkOSLoginUrl(
     returnTo: safeReturnTo,
     createdAt: Date.now(),
   });
+
+  if (res) {
+    const signedPkce = signPkcePayload(
+      { state, codeVerifier, returnTo: safeReturnTo },
+      cfg.cookieSecret
+    );
+    res.cookie(PKCE_COOKIE, signedPkce, {
+      ...getSessionCookieOptions(),
+      maxAge: PKCE_TTL_MS,
+    });
+  }
 
   return { url, state };
 }
@@ -564,15 +648,23 @@ export async function completeWorkOSCallback(
     );
   }
 
-  const pkceEntry = pendingPkce.get(state);
+  const cookies = parseCookies(req);
+  let pkceEntry = pendingPkce.get(state);
   if (!pkceEntry || Date.now() - pkceEntry.createdAt > PKCE_TTL_MS) {
     pendingPkce.delete(state);
+    pkceEntry =
+      verifyPkceCookie(cookies[PKCE_COOKIE], state, cfg.cookieSecret) ??
+      undefined;
+  }
+  if (!pkceEntry) {
+    res.clearCookie(PKCE_COOKIE, getSessionCookieOptions());
     throw new WorkOSAuthError(
       "Invalid or expired OAuth state parameter (CSRF check failed).",
       400
     );
   }
   pendingPkce.delete(state);
+  res.clearCookie(PKCE_COOKIE, getSessionCookieOptions());
 
   const authRes = await workos.userManagement.authenticateWithCode({
     code,

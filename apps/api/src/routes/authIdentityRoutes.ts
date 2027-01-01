@@ -62,10 +62,14 @@ export function createAuthIdentityRouter(deps: AuthIdentityRouterDeps): Router {
         rawScreenHint === "sign-in" || rawScreenHint === "sign-up"
           ? rawScreenHint
           : undefined;
-      const { url } = await createWorkOSLoginUrl(returnTo, {
-        loginHint,
-        screenHint,
-      });
+      const { url } = await createWorkOSLoginUrl(
+        returnTo,
+        {
+          loginHint,
+          screenHint,
+        },
+        res
+      );
       if (req.query.format === "json") {
         res.json({ url });
         return;

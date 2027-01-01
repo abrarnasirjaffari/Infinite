@@ -1812,9 +1812,9 @@ app.post("/api/workers/launch-link", async (req, res) => {
     return;
   }
   const rawEngine = String(req.body?.engine || "").trim();
-  if (!isValidWorkerCliEngine(rawEngine)) {
+  if (!isValidWorkerCliEngine(rawEngine) && rawEngine !== "vscode") {
     res.status(400).json({
-      error: `Unsupported engine "${rawEngine}". Supported: ${ALL_WORKER_ENGINES.join(", ")}.`,
+      error: `Unsupported engine "${rawEngine}". Supported: ${[...ALL_WORKER_ENGINES, "vscode"].join(", ")}.`,
     });
     return;
   }
@@ -1829,7 +1829,7 @@ app.post("/api/workers/launch-link", async (req, res) => {
 app.get("/api/workers/launch/:engine", (req, res) => {
   const rawEngine = String(req.params.engine || "").trim();
   const token = String(req.query.token || "").trim();
-  if (!isValidWorkerCliEngine(rawEngine) || !token) {
+  if ((!isValidWorkerCliEngine(rawEngine) && rawEngine !== "vscode") || !token) {
     res.status(400).json({ error: "Valid engine and signed owner token are required." });
     return;
   }

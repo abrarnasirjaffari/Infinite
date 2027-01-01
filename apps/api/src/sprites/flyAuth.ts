@@ -1,3 +1,106 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { getCurrentUserScope } from "../workers/modelConfig.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const LOCAL_STATE_DIR = path.resolve(__dirname, "../../../../.infinite");
+const USERS_STATE_DIR = path.join(LOCAL_STATE_DIR, "users");
+
+interface PersistedSpritesSecret {
+  token: string;
+  spriteName?: string;
+  updatedAt: string;
+}
+
+const cachedSpritesTokenByScope = new Map<string, PersistedSpritesSecret>();
+
+function getScopedSpritesSecretPath(scopeId = getCurrentUserScope()): {
+  isDefault: boolean;
+  scopeKey: string;
+  secretPath: string;
+} {
+  if (!scopeId || scopeId === "default") {
+    return {
+      isDefault: true,
+      scopeKey: "default",
+      secretPath: path.join(LOCAL_STATE_DIR, "sprites-token.secret.json"),
+    };
+  }
+  const hash = crypto
+    .createHash("sha256")
+    .update(scopeId)
+    .digest("hex")
+    .slice(0, 24);
+  return {
+    isDefault: false,
+    scopeKey: hash,
+    secretPath: path.join(USERS_STATE_DIR, hash, "sprites-token.secret.json"),
+  };
+}
+
+export function savePersistedSpritesToken(
+  token: string,
+  spriteName?: string
+): void {
+  const clean = token.trim();
+  if (!clean) return;
+  const scoped = getScopedSpritesSecretPath();
+  const payload: PersistedSpritesSecret = {
+    token: clean,
+    spriteName: spriteName?.trim() || undefined,
+    updatedAt: new Date().toISOString(),
+  };
+  cachedSpritesTokenByScope.set(scoped.scopeKey, payload);
+  try {
+    const dir = path.dirname(scoped.secretPath);
+    fs.mkdirSync(dir, { recursive: true });
+    const tmp = `${scoped.secretPath}.tmp.${process.pid}.${Date.now()}`;
+    fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), {
+      encoding: "utf8",
+      mode: 0o600,
+    });
+    fs.renameSync(tmp, scoped.secretPath);
+  } catch {
+    // non-fatal on read-only fs
+  }
+  if (scoped.isDefault) {
+    process.env.SPRITES_TOKEN = clean;
+  }
+}
+
+export function getPersistedSpritesToken(): PersistedSpritesSecret | null {
+  const scoped = getScopedSpritesSecretPath();
+  const cached = cachedSpritesTokenByScope.get(scoped.scopeKey);
+  if (cached?.token) return cached;
+  try {
+    if (fs.existsSync(scoped.secretPath)) {
+      const parsed = JSON.parse(
+        fs.readFileSync(scoped.secretPath, "utf8")
+      ) as Partial<PersistedSpritesSecret>;
+      if (typeof parsed.token === "string" && parsed.token.trim().length > 0) {
+        const entry: PersistedSpritesSecret = {
+          token: parsed.token.trim(),
+          spriteName:
+            typeof parsed.spriteName === "string" && parsed.spriteName.trim()
+              ? parsed.spriteName.trim()
+              : undefined,
+          updatedAt:
+            typeof parsed.updatedAt === "string"
+              ? parsed.updatedAt
+              : new Date().toISOString(),
+        };
+        cachedSpritesTokenByScope.set(scoped.scopeKey, entry);
+        return entry;
+      }
+    }
+  } catch {
+    // ignore corrupt secret file
+  }
+  return null;
+}
+
 export class FlyAuthValidationError extends Error {
   status: number;
   constructor(message: string, status = 400) {
@@ -282,8 +385,8 @@ export async function pollFlyAgentAuth(input: {
         // non-fatal
       }
 
-      // Activate in-memory for this Control Plane session (never persisted inside Sprite VM)
-      process.env.SPRITES_TOKEN = json.sprites_token;
+      // Persist scoped token on Control Plane disk (0600, never inside Sprite VM)
+      savePersistedSpritesToken(json.sprites_token, spriteName);
 
       return {
         status: "connected",
@@ -345,13 +448,15 @@ export async function verifyAndConnectSpritesToken(
       sprites?: Array<{ name?: string }>;
     };
     const list = json.sprites || [];
-    process.env.SPRITES_TOKEN = token;
+    const resolvedSpriteName =
+      list[0]?.name || process.env.FLY_SPRITE_NAME || "infinite-sprite-01";
+    savePersistedSpritesToken(token, resolvedSpriteName);
 
     return {
       status: "connected",
       mode: "fly_live",
       spritesCount: list.length,
-      spriteName: list[0]?.name || process.env.FLY_SPRITE_NAME || "infinite-sprite-01",
+      spriteName: resolvedSpriteName,
       spritesApi: "https://api.sprites.dev/v1",
       message: `Verified & connected live Fly.io Sprites token (${list.length} Sprite${list.length === 1 ? "" : "s"} found, 0 keys inside VM).`,
     };

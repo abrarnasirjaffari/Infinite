@@ -19,15 +19,57 @@ import { AgentBrandTile, type AgentBrandId } from "@/components/AgentIcons";
 import { LogoOrb } from "@/components/LogoOrb";
 import { FlyIoIcon } from "@/components/ProviderIcons";
 import { API_URL, WEBAPP_URL } from "@/components/SiteHeader";
+import { fetchWithTimeout } from "@/lib/fetchWithTimeout";
 
-type StepNumber = 1 | 2 | 3 | 4 | 5;
+type StepNumber = 1 | 2 | 3 | 4 | 5 | 6;
 
 const STEPS: Array<{ n: StepNumber; label: string }> = [
   { n: 1, label: "Fly.io" },
   { n: 2, label: "Agents" },
   { n: 3, label: "Model" },
   { n: 4, label: "Channels" },
-  { n: 5, label: "Launch" },
+  { n: 5, label: "Fly Services" },
+  { n: 6, label: "Launch" },
+];
+
+interface SpriteConnectorItem {
+  id?: string;
+  name: string;
+  provider?: string;
+  scope?: string;
+  gatewayUrl?: string;
+  requiresApproval?: boolean;
+  status?: string;
+}
+
+const FLY_SERVICES_CATALOG: Array<{
+  id: string;
+  title: string;
+  desc: string;
+  href: string;
+  cta: string;
+}> = [
+  {
+    id: "oauth-connectors",
+    title: "OAuth Connectors",
+    desc: "Attach GitHub, OpenRouter, or custom APIs with zero keys in your Sprite.",
+    href: "https://sprites.dev/account",
+    cta: "Manage",
+  },
+  {
+    id: "fly-extensions",
+    title: "Extensions & Plugins",
+    desc: "Add managed Postgres, Upstash Redis, Tigris storage, or Sentry.",
+    href: "https://fly.io/docs/reference/extensions/",
+    cta: "Browse",
+  },
+  {
+    id: "fly-dashboard",
+    title: "Fly.io Dashboard",
+    desc: "Inspect Sprites, regions, volumes, and usage.",
+    href: "https://fly.io/dashboard",
+    cta: "Open",
+  },
 ];
 
 interface ClaimState {
@@ -238,6 +280,7 @@ const BRAND_TO_ENGINE: Record<string, string> = {
   cursor: "cursor",
   openclaw: "openclaw",
   hermes: "hermes",
+  vscode: "vscode",
 };
 
 const FOCUS_RING =
@@ -518,6 +561,7 @@ function OnboardingFlowInner() {
   const [step2Done, setStep2Done] = useState(false);
   const [step3Done, setStep3Done] = useState(false);
   const [step4Done, setStep4Done] = useState(false);
+  const [step5Done, setStep5Done] = useState(false);
 
   // Step 1: Fly.io Sprite
   const [showTokenInput, setShowTokenInput] = useState(false);
@@ -554,6 +598,8 @@ function OnboardingFlowInner() {
   const [coreProvider, setCoreProvider] = useState("gemini");
   const [coreModel, setCoreModel] = useState("gemini-4-neon");
   const [coreApiKey, setCoreApiKey] = useState("");
+  const [apiKeyConfigured, setApiKeyConfigured] = useState(false);
+  const [apiKeyHint, setApiKeyHint] = useState<string | null>(null);
   const [savingModel, setSavingModel] = useState(false);
   const [step3Error, setStep3Error] = useState<string | null>(null);
 
@@ -568,18 +614,94 @@ function OnboardingFlowInner() {
   const [copiedPairChannel, setCopiedPairChannel] = useState<"telegram" | "slack" | null>(null);
   const [step4Error, setStep4Error] = useState<string | null>(null);
 
-  // Step 5: Launch
+  // Step 5: Fly.io Connectors & Services
+  const [spriteConnectors, setSpriteConnectors] = useState<SpriteConnectorItem[]>([]);
+  const [syncingConnectors, setSyncingConnectors] = useState(false);
+  const [step5Feedback, setStep5Feedback] = useState<string | null>(null);
+  const [step5Error, setStep5Error] = useState<string | null>(null);
+
+  // Step 6: Launch
   const [launchingId, setLaunchingId] = useState<string | null>(null);
   const [launchFeedback, setLaunchFeedback] = useState<string | null>(null);
   const [cliCopied, setCliCopied] = useState(false);
 
+  const refreshSpriteConnectors = useCallback(async () => {
+    try {
+      const res = await fetchWithTimeout(
+        `${API_URL}/api/sprite/connectors`,
+        {
+          credentials: "include",
+          cache: "no-store",
+        },
+        15_000
+      );
+      if (!res.ok) return;
+      const data = (await res.json().catch(() => null)) as {
+        gatewayBaseUrl?: string;
+        connectors?: SpriteConnectorItem[];
+      } | null;
+      if (!data) return;
+      if (Array.isArray(data.connectors)) {
+        setSpriteConnectors(data.connectors);
+        if (data.connectors.some((c) => c.status === "connected")) {
+          setStep5Done(true);
+        }
+      }
+    } catch {
+      // ignore unreachable API
+    }
+  }, []);
+
+  async function handleSyncSpriteConnectors() {
+    if (syncingConnectors) return;
+    setSyncingConnectors(true);
+    setStep5Error(null);
+    setStep5Feedback(null);
+    try {
+      const res = await fetchWithTimeout(
+        `${API_URL}/api/sprite/connectors/sync`,
+        {
+          method: "POST",
+          credentials: "include",
+        },
+        20_000
+      );
+      const data = (await res.json().catch(() => null)) as {
+        syncedCount?: number;
+        error?: string;
+      } | null;
+      if (!res.ok) {
+        setStep5Error(
+          data?.error || `Could not sync connectors (HTTP ${res.status}).`
+        );
+        return;
+      }
+      await refreshSpriteConnectors();
+      setStep5Done(true);
+      setStep5Feedback(
+        typeof data?.syncedCount === "number"
+          ? `Synced ${data.syncedCount} zero-key connector${data.syncedCount === 1 ? "" : "s"} to ${connectedSprite}.`
+          : `Connectors synced to ${connectedSprite}.`
+      );
+    } catch {
+      setStep5Error(
+        "Could not reach the Control Plane API to sync connectors. You can sync anytime in Settings."
+      );
+    } finally {
+      setSyncingConnectors(false);
+    }
+  }
+
   const refreshChannelStatus = useCallback(async () => {
     try {
-      const res = await fetch(`${API_URL}/api/channels/status`, {
-        credentials: "include",
-        cache: "no-store",
-        signal: AbortSignal.timeout(6_000),
-      });
+      const res = await fetchWithTimeout(
+        `${API_URL}/api/channels/status`,
+        {
+          credentials: "include",
+          cache: "no-store",
+        },
+        12_000
+      );
       if (!res.ok) return;
       const data = (await res.json().catch(() => null)) as {
         telegram?: { botHandle?: string; pairedCount?: number };
@@ -609,39 +731,84 @@ function OnboardingFlowInner() {
     }
   }, []);
 
-  // Hydrate initial Sprite, Brain, and Channel status on mount
+  // Hydrate initial Sprite, Installed Agents, Brain, and Channel status on mount
   useEffect(() => {
     let active = true;
     Promise.all([
-      fetch(`${API_URL}/api/sprite/status`, {
-        credentials: "include",
-        cache: "no-store",
-        signal: AbortSignal.timeout(6_000),
-      })
+      fetchWithTimeout(
+        `${API_URL}/api/sprite/status`,
+        {
+          credentials: "include",
+          cache: "no-store",
+        },
+        15_000
+      )
         .then((r) => (r.ok ? r.json() : null))
         .catch(() => null),
-      fetch(`${API_URL}/api/brain/config`, {
-        credentials: "include",
-        cache: "no-store",
-        signal: AbortSignal.timeout(6_000),
-      })
+      fetchWithTimeout(
+        `${API_URL}/api/brain/config`,
+        {
+          credentials: "include",
+          cache: "no-store",
+        },
+        12_000
+      )
         .then((r) => (r.ok ? r.json() : null))
         .catch(() => null),
-      fetch(`${API_URL}/api/brain/providers`, {
-        credentials: "include",
-        signal: AbortSignal.timeout(8_000),
-      })
+      fetchWithTimeout(
+        `${API_URL}/api/brain/providers`,
+        {
+          credentials: "include",
+        },
+        15_000
+      )
         .then((r) => (r.ok ? r.json() : null))
         .catch(() => null),
-    ]).then(([sprite, brainCfg, providerCatalog]) => {
+      fetchWithTimeout(
+        `${API_URL}/api/fly/agents/installed`,
+        {
+          credentials: "include",
+          cache: "no-store",
+        },
+        15_000
+      )
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
+    ]).then(([sprite, brainCfg, providerCatalog, installedData]) => {
       if (!active) return;
 
       if (sprite && typeof sprite === "object") {
         const sp = sprite as {
           spriteName?: string;
+          mode?: string;
         };
         if (typeof sp.spriteName === "string" && sp.spriteName.trim()) {
           setConnectedSprite(sp.spriteName.trim());
+        }
+        if (sp.mode === "live") {
+          setStep1Done(true);
+          setStep1Notice(
+            `Connected live to Fly.io Sprite (${sp.spriteName?.trim() || "infinite-sprite-01"}).`
+          );
+        }
+      }
+
+      if (installedData && typeof installedData === "object") {
+        const manifest = (
+          installedData as { manifest?: { agents?: string[] } }
+        ).manifest;
+        if (Array.isArray(manifest?.agents)) {
+          const validIds = manifest.agents.filter((id): id is AgentBrandId =>
+            AGENT_CATALOG.some((a) => a.id === id)
+          );
+          if (validIds.length > 0) {
+            const merged =
+              preselectAgent && !validIds.includes(preselectAgent)
+                ? [...validIds, preselectAgent]
+                : validIds;
+            setSelectedAgents(merged);
+            setStep2Done(true);
+          }
         }
       }
 
@@ -658,6 +825,13 @@ function OnboardingFlowInner() {
         ).coreBrain;
         if (cb?.provider) setCoreProvider(cb.provider);
         if (cb?.model) setCoreModel(cb.model);
+        if (typeof cb?.apiKeyConfigured === "boolean") {
+          setApiKeyConfigured(cb.apiKeyConfigured);
+          if (cb.apiKeyConfigured) setStep3Done(true);
+        }
+        if (typeof cb?.apiKeyHint === "string" && cb.apiKeyHint.trim()) {
+          setApiKeyHint(cb.apiKeyHint.trim());
+        }
       }
 
       if (
@@ -671,11 +845,12 @@ function OnboardingFlowInner() {
     });
 
     void refreshChannelStatus();
+    void refreshSpriteConnectors();
 
     return () => {
       active = false;
     };
-  }, [refreshChannelStatus]);
+  }, [refreshChannelStatus, refreshSpriteConnectors, preselectAgent]);
 
   // Step 1: Fly.io device code
   async function initiateFlyClaim(targetEmail: string) {
@@ -689,13 +864,16 @@ function OnboardingFlowInner() {
     setStep1Notice(null);
     setStep1Error(null);
     try {
-      const res = await fetch(`${API_URL}/api/fly/agent-auth/start`, {
-        method: "POST",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: cleanEmail }),
-        signal: AbortSignal.timeout(10_000),
-      });
+      const res = await fetchWithTimeout(
+        `${API_URL}/api/fly/agent-auth/start`,
+        {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email: cleanEmail }),
+        },
+        15_000
+      );
       const data = (await res.json().catch(() => null)) as
         | (ClaimState & { error?: string })
         | null;
@@ -729,16 +907,19 @@ function OnboardingFlowInner() {
         setStep1Error(null);
       }
       try {
-        const res = await fetch(`${API_URL}/api/fly/agent-auth/poll`, {
-          method: "POST",
-          credentials: "include",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            claimToken: claim.claimToken,
-            tokenEndpoint: claim.tokenEndpoint,
-          }),
-          signal: AbortSignal.timeout(10_000),
-        });
+        const res = await fetchWithTimeout(
+          `${API_URL}/api/fly/agent-auth/poll`,
+          {
+            method: "POST",
+            credentials: "include",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              claimToken: claim.claimToken,
+              tokenEndpoint: claim.tokenEndpoint,
+            }),
+          },
+          15_000
+        );
         const data = (await res.json().catch(() => null)) as {
           status?: string;
           spriteName?: string;
@@ -792,13 +973,16 @@ function OnboardingFlowInner() {
     setStep1Notice(null);
     setStep1Error(null);
     try {
-      const res = await fetch(`${API_URL}/api/fly/connect-token`, {
-        method: "POST",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ token: trimmed }),
-        signal: AbortSignal.timeout(10_000),
-      });
+      const res = await fetchWithTimeout(
+        `${API_URL}/api/fly/connect-token`,
+        {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token: trimmed }),
+        },
+        15_000
+      );
       const data = (await res.json().catch(() => null)) as {
         status?: string;
         spriteName?: string;
@@ -841,16 +1025,19 @@ function OnboardingFlowInner() {
     setInstallingAgents(true);
     setStep2Error(null);
     try {
-      const res = await fetch(`${API_URL}/api/fly/agents/install`, {
-        method: "POST",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          agents: ["infinite", ...selectedAgents],
-          spriteName: connectedSprite,
-        }),
-        signal: AbortSignal.timeout(20_000),
-      });
+      const res = await fetchWithTimeout(
+        `${API_URL}/api/fly/agents/install`,
+        {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            agents: ["infinite", ...selectedAgents],
+            spriteName: connectedSprite,
+          }),
+        },
+        25_000
+      );
       const data = (await res.json().catch(() => null)) as {
         checkpointId?: string;
         mode?: "live_sprite" | "ready_preview";
@@ -897,17 +1084,20 @@ function OnboardingFlowInner() {
     setSavingModel(true);
     setStep3Error(null);
     try {
-      const res = await fetch(`${API_URL}/api/brain/config`, {
-        method: "PUT",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          provider: coreProvider,
-          model: trimmedModel,
-          apiKey: coreApiKey.trim() || undefined,
-        }),
-        signal: AbortSignal.timeout(10_000),
-      });
+      const res = await fetchWithTimeout(
+        `${API_URL}/api/brain/config`,
+        {
+          method: "PUT",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            provider: coreProvider,
+            model: trimmedModel,
+            apiKey: coreApiKey.trim() || undefined,
+          }),
+        },
+        15_000
+      );
       const data = (await res.json().catch(() => null)) as {
         error?: string;
         coreBrain?: { apiKeyConfigured?: boolean; apiKeyHint?: string | null };
@@ -919,6 +1109,13 @@ function OnboardingFlowInner() {
         );
         return;
       }
+      if (typeof data?.coreBrain?.apiKeyConfigured === "boolean") {
+        setApiKeyConfigured(data.coreBrain.apiKeyConfigured);
+      }
+      if (data?.coreBrain?.apiKeyHint !== undefined) {
+        setApiKeyHint(data.coreBrain.apiKeyHint || null);
+      }
+      setCoreApiKey("");
       setStep3Done(true);
       setStep(4);
     } catch {
@@ -936,13 +1133,16 @@ function OnboardingFlowInner() {
     setCreatingPairFor(channel);
     setStep4Error(null);
     try {
-      const res = await fetch(`${API_URL}/api/channels/pair/create`, {
-        method: "POST",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ channel }),
-        signal: AbortSignal.timeout(8_000),
-      });
+      const res = await fetchWithTimeout(
+        `${API_URL}/api/channels/pair/create`,
+        {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ channel }),
+        },
+        12_000
+      );
       const data = (await res.json().catch(() => null)) as {
         pairing?: PairingCodeState;
         error?: string;
@@ -1002,21 +1202,26 @@ function OnboardingFlowInner() {
     setLaunchingId(svc.id);
     setLaunchFeedback(null);
     try {
-      const res = await fetch(`${API_URL}/api/workers/launch-link`, {
-        method: "POST",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ engine }),
-        signal: AbortSignal.timeout(8_000),
-      });
+      const res = await fetchWithTimeout(
+        `${API_URL}/api/workers/launch-link`,
+        {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ engine }),
+        },
+        12_000
+      );
       const data = (await res.json().catch(() => null)) as {
+        signedLaunchPath?: string;
         launchUrl?: string;
         error?: string;
       } | null;
-      if (res.ok && data?.launchUrl) {
-        const target = data.launchUrl.startsWith("http")
-          ? data.launchUrl
-          : `${API_URL}${data.launchUrl}`;
+      const resolvedPath = data?.signedLaunchPath || data?.launchUrl;
+      if (res.ok && resolvedPath) {
+        const target = resolvedPath.startsWith("http")
+          ? resolvedPath
+          : `${API_URL}${resolvedPath}`;
         window.open(target, "_blank", "noopener,noreferrer");
         setLaunchFeedback(`Opened ${svc.name} in a new tab.`);
       } else {
@@ -1048,6 +1253,7 @@ function OnboardingFlowInner() {
     if (n === 2) return step2Done;
     if (n === 3) return step3Done;
     if (n === 4) return step4Done;
+    if (n === 5) return step5Done;
     return false;
   };
 
@@ -1553,18 +1759,30 @@ function OnboardingFlowInner() {
 
                 {/* Optional API Key */}
                 <label className="flex flex-col gap-1.5">
-                  <span className="text-[12.5px] font-medium text-[#1c1b18]">
-                    API key{" "}
-                    <span className="font-normal text-[#8c897e]">
-                      (optional)
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[12.5px] font-medium text-[#1c1b18]">
+                      API key{" "}
+                      <span className="font-normal text-[#8c897e]">
+                        (optional)
+                      </span>
                     </span>
-                  </span>
+                    {apiKeyConfigured && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-[#ecfdf3] px-2.5 py-0.5 font-mono text-[11px] font-medium text-[#16803c]">
+                        <Check className="size-3" aria-hidden="true" />
+                        Saved{apiKeyHint ? ` · ${apiKeyHint}` : ""}
+                      </span>
+                    )}
+                  </div>
                   <input
                     type="password"
                     autoComplete="off"
                     value={coreApiKey}
                     onChange={(e) => setCoreApiKey(e.target.value)}
-                    placeholder="Add now or configure later in Settings"
+                    placeholder={
+                      apiKeyConfigured
+                        ? "Paste a new key to replace the saved one"
+                        : "Add now or configure later in Settings"
+                    }
                     className={`h-[44px] w-full rounded-[12px] border border-[#dcd8cc] bg-[#f7f6f2] px-4 text-[14px] text-[#1c1b18] placeholder:text-[#8c897e] transition-colors duration-100 focus:border-[#1c1b18] focus:bg-white ${FOCUS_RING}`}
                   />
                 </label>
@@ -1740,7 +1958,7 @@ function OnboardingFlowInner() {
                 <span>
                   {telegramPaired || slackPaired
                     ? "Continue"
-                    : "Skip & finish setup"}
+                    : "Skip & continue"}
                 </span>
                 <ArrowRight className="size-4" aria-hidden="true" />
               </button>
@@ -1748,11 +1966,127 @@ function OnboardingFlowInner() {
           )}
 
           {/* =================================================================
-              STEP 5 — LAUNCH (Linear / Vercel Activation Screen)
+              STEP 5 — FLY.IO CONNECTORS & SERVICES (Linear Clean Rows)
              ================================================================= */}
           {step === 5 && (
             <motion.section
               key="step-5"
+              initial={prefersReduced ? false : { opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={prefersReduced ? undefined : { opacity: 0, y: -6 }}
+              transition={STEP_TRANSITION}
+              className="flex w-full max-w-[520px] flex-col items-center gap-6"
+            >
+              <div className="flex flex-col items-center gap-3 text-center">
+                <h1 className="text-[28px] font-normal leading-[1.15] tracking-[-0.026em] text-[#1c1b18] sm:text-[34px]">
+                  Fly.io connectors &amp; plugins
+                </h1>
+                <p className="max-w-[440px] text-[14.5px] leading-[1.58] text-[#6b6960]">
+                  Optional. Sync your Sprite&apos;s built-in connectors or
+                  attach extra Fly.io services anytime.
+                </p>
+              </div>
+
+              {/* Single Clean Stacked List (matches Step 4 Linear pattern) */}
+              <div className={`w-full divide-y divide-[#efede7] overflow-hidden ${CARD_SURFACE}`}>
+                {/* Built-in Sprite Connectors sync row */}
+                <div className="flex items-center justify-between gap-4 p-5 sm:p-6">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <h2 className="text-[15px] font-semibold text-[#1c1b18]">
+                        Sprite Connectors
+                      </h2>
+                      <span className="font-mono text-[11.5px] text-[#8c897e]">
+                        {connectedSprite}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 text-[13px] text-[#6b6960]">
+                      {spriteConnectors.filter((c) => c.status === "connected")
+                        .length > 0
+                        ? `${spriteConnectors.filter((c) => c.status === "connected").length} connected · zero raw keys in VM`
+                        : "Zero-key gateway for deploy, AI, memory & proof"}
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={syncingConnectors}
+                    aria-busy={syncingConnectors}
+                    onClick={() => void handleSyncSpriteConnectors()}
+                    className={`inline-flex min-h-[38px] shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[#dcd8cc] bg-[#f7f6f2] px-4 text-[13px] font-medium text-[#1c1b18] transition-colors duration-100 hover:bg-[#efede7] disabled:opacity-60 ${FOCUS_RING}`}
+                  >
+                    {syncingConnectors ? (
+                      "Syncing..."
+                    ) : step5Done ? (
+                      <>
+                        <Check className="size-3.5 text-[#16803c]" aria-hidden="true" />
+                        Synced
+                      </>
+                    ) : (
+                      "Sync"
+                    )}
+                  </button>
+                </div>
+
+                {/* Fly.io Other Services */}
+                {FLY_SERVICES_CATALOG.map((svc) => (
+                  <div
+                    key={svc.id}
+                    className="flex items-center justify-between gap-4 p-5 sm:p-6"
+                  >
+                    <div className="min-w-0">
+                      <h2 className="text-[15px] font-semibold text-[#1c1b18]">
+                        {svc.title}
+                      </h2>
+                      <p className="mt-0.5 text-[13px] text-[#6b6960]">
+                        {svc.desc}
+                      </p>
+                    </div>
+                    <a
+                      href={svc.href}
+                      target="_blank"
+                      rel="noreferrer"
+                      className={`inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-full border border-[#dcd8cc] bg-[#f7f6f2] px-3.5 text-[13px] font-medium text-[#1c1b18] transition-colors duration-100 hover:bg-[#efede7] ${FOCUS_RING}`}
+                    >
+                      <span>{svc.cta}</span>
+                      <ExternalLink className="size-3 text-[#6b6960]" aria-hidden="true" />
+                    </a>
+                  </div>
+                ))}
+              </div>
+
+              {step5Error && (
+                <div
+                  role="alert"
+                  className="w-full rounded-[12px] border border-[#fecaca] bg-[#fef2f2] px-4 py-3 text-[13px] text-[#991b1b]"
+                >
+                  {step5Error}
+                </div>
+              )}
+
+              {!step5Error && step5Feedback && (
+                <div className="w-full rounded-[12px] border border-[#bbf7d0] bg-[#ecfdf3] px-4 py-3 text-[13px] text-[#166534]">
+                  {step5Feedback}
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setStep(6)}
+                className={`inline-flex h-[44px] w-full max-w-[340px] cursor-pointer items-center justify-center gap-2 rounded-full bg-[#1c1b18] px-6 text-[14px] font-medium text-[#f7f6f2] shadow-[0_2px_10px_rgba(28,27,24,0.14)] transition-[background-color,transform] duration-100 hover:bg-[#32302a] active:scale-[0.99] ${FOCUS_RING}`}
+              >
+                <span>{step5Done ? "Continue" : "Skip & finish setup"}</span>
+                <ArrowRight className="size-4" aria-hidden="true" />
+              </button>
+            </motion.section>
+          )}
+
+          {/* =================================================================
+              STEP 6 — LAUNCH (Linear / Vercel Activation Screen)
+             ================================================================= */}
+          {step === 6 && (
+            <motion.section
+              key="step-6"
               initial={prefersReduced ? false : { opacity: 0, y: 10 }}
               animate={{ opacity: 1, y: 0 }}
               exit={prefersReduced ? undefined : { opacity: 0, y: -6 }}
@@ -1834,6 +2168,16 @@ function OnboardingFlowInner() {
                         : "Not paired",
                     done: telegramPaired || slackPaired,
                     target: 4 as StepNumber,
+                  },
+                  {
+                    label: "Fly.io Connectors",
+                    value:
+                      spriteConnectors.filter((c) => c.status === "connected")
+                        .length > 0
+                        ? `${spriteConnectors.filter((c) => c.status === "connected").length} connected`
+                        : "Configure in Settings",
+                    done: step5Done,
+                    target: 5 as StepNumber,
                   },
                 ].map((row) => (
                   <div
@@ -1971,7 +2315,7 @@ function OnboardingFlowInner() {
           </nav>
 
           <div className="w-[80px] text-right font-mono text-[11.5px] tabular-nums text-[#8c897e]">
-            {step} / 5
+            {step} / 6
           </div>
         </div>
       </footer>

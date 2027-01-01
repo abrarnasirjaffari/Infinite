@@ -463,7 +463,13 @@ export function requireOwnerRole(
   return { ok: true, session };
 }
 
-export async function createWorkOSLoginUrl(returnTo?: string): Promise<{
+export async function createWorkOSLoginUrl(
+  returnTo?: string,
+  options?: {
+    loginHint?: string;
+    screenHint?: "sign-in" | "sign-up";
+  }
+): Promise<{
   url: string;
   state: string;
 }> {
@@ -472,11 +478,22 @@ export async function createWorkOSLoginUrl(returnTo?: string): Promise<{
   const safeReturnTo = sanitizeReturnToUrl(returnTo, cfg.webappUrl);
   const workos = getWorkOSClient();
 
+  const cleanLoginHint =
+    typeof options?.loginHint === "string" && options.loginHint.trim().includes("@")
+      ? options.loginHint.trim().slice(0, 254)
+      : undefined;
+  const screenHint =
+    options?.screenHint === "sign-in" || options?.screenHint === "sign-up"
+      ? options.screenHint
+      : undefined;
+
   const { url, state, codeVerifier } =
     await workos.userManagement.getAuthorizationUrlWithPKCE({
       provider: "authkit",
       clientId: cfg.clientId,
       redirectUri: cfg.redirectUri,
+      ...(cleanLoginHint ? { loginHint: cleanLoginHint } : {}),
+      ...(screenHint ? { screenHint } : {}),
     });
 
   pendingPkce.set(state, {
@@ -486,6 +503,16 @@ export async function createWorkOSLoginUrl(returnTo?: string): Promise<{
   });
 
   return { url, state };
+}
+
+function getSessionCookieOptions() {
+  const isProd = process.env.NODE_ENV === "production";
+  return {
+    httpOnly: true,
+    sameSite: (isProd ? "none" : "lax") as "none" | "lax",
+    secure: isProd,
+    path: "/",
+  };
 }
 
 export async function completeWorkOSCallback(
@@ -538,10 +565,7 @@ export async function completeWorkOSCallback(
 
   const signed = signSessionPayload(user, cfg.cookieSecret);
   res.cookie(SESSION_COOKIE, signed, {
-    httpOnly: true,
-    sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
-    path: "/",
+    ...getSessionCookieOptions(),
     maxAge: 7 * 24 * 60 * 60 * 1000,
   });
 
@@ -552,12 +576,7 @@ export async function completeWorkOSCallback(
 }
 
 export function clearWorkOSSessionCookie(res: Response) {
-  res.clearCookie(SESSION_COOKIE, {
-    httpOnly: true,
-    sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
-    path: "/",
-  });
+  res.clearCookie(SESSION_COOKIE, getSessionCookieOptions());
 }
 
 export async function verifyWorkOSCredentials(): Promise<{

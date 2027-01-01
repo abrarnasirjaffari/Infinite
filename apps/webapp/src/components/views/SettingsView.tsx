@@ -191,7 +191,7 @@ export function SettingsView({
     useState<AgentIdentityId | null>(null);
   const [identityDraftHandle, setIdentityDraftHandle] = useState("");
   const [settingsTab, setSettingsTab] = useState<
-    "all" | "identity" | "platforms" | "channels_sprite"
+    "all" | "identity" | "platforms" | "channels_sprite" | "fly_connectors"
   >("all");
 
   const [channels, setChannels] = useState([
@@ -297,6 +297,7 @@ export function SettingsView({
             { id: "identity", label: "Identity & Security" },
             { id: "platforms", label: "Default Platforms" },
             { id: "channels_sprite", label: "Box, Sprite & Channels" },
+            { id: "fly_connectors", label: "Fly.io Connectors & Plugins" },
           ] as const
         ).map((tab) => {
           const active = settingsTab === tab.id;
@@ -318,6 +319,198 @@ export function SettingsView({
           );
         })}
       </div>
+
+      {/* Dedicated Fly.io Connectors, Plugins & Services Page */}
+      {settingsTab === "fly_connectors" && (
+        <div className="flex flex-col gap-[20px]">
+          <div className="flex flex-col gap-[16px] rounded-[22px] border border-[var(--border-card)] bg-[var(--bg-card)] p-[24px]">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-[18px] font-semibold text-[var(--ink-primary)]">
+                    Fly.io Sprite Connectors &amp; Plugins
+                  </h2>
+                  <span
+                    className={`rounded-full px-2.5 py-0.5 text-[11.5px] font-semibold ${
+                      spriteStatus?.mode === "live"
+                        ? "bg-[var(--accent-green)]/15 text-[var(--accent-green)]"
+                        : "bg-[var(--bg-subtle)] text-[var(--ink-secondary)]"
+                    }`}
+                  >
+                    {spriteStatus?.mode === "live"
+                      ? `Connected · ${spriteStatus.spriteName}`
+                      : "Awaiting SPRITES_TOKEN"}
+                  </span>
+                </div>
+                <p className="mt-1 text-[13px] text-[var(--ink-secondary)]">
+                  Manage zero-key Fly.io Sprites Connectors and attach additional
+                  Fly.io OAuth plugins or extensions directly to your connected
+                  Sprite. Raw credentials never enter the VM.
+                </p>
+                {spriteStatus?.gatewayBaseUrl && (
+                  <p className="mt-1.5 font-mono text-[11.5px] text-[var(--ink-tertiary)]">
+                    Gateway: {spriteStatus.gatewayBaseUrl} ·{" "}
+                    {spriteStatus.zeroRawKeysVerified
+                      ? "0 raw keys verified"
+                      : "Zero-key proxy"}
+                  </p>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={syncing}
+                  onClick={async () => {
+                    setSyncing(true);
+                    try {
+                      await onSyncConnectors();
+                    } finally {
+                      setSyncing(false);
+                    }
+                  }}
+                  className="cursor-pointer rounded-full bg-[var(--accent-blue)] px-[16px] py-[8px] text-[12.5px] font-semibold text-white transition-colors hover:bg-[var(--accent-blue-hover)] disabled:opacity-60"
+                >
+                  {syncing ? "Syncing..." : "Sync & Refresh Connectors"}
+                </button>
+                <a
+                  href="https://sprites.dev/account"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-[14px] py-[8px] text-[12.5px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-active-row)]"
+                >
+                  Open Fly.io Account ↗
+                </a>
+              </div>
+            </div>
+
+            <div className="flex flex-col divide-y divide-[var(--border-subtle)] rounded-[16px] border border-[var(--border-subtle)] bg-[var(--bg-app)] px-4">
+              {(spriteStatus?.connectors?.length
+                ? spriteStatus.connectors
+                : fallbackConnectors.map((c) => ({
+                    name: c.name,
+                    provider: "custom_api",
+                    scope: c.status,
+                    gatewayUrl: "http://sprite.internal/v1/gateway",
+                    requiresApproval: c.tone === "blue",
+                    status: "configured_needs_secret" as const,
+                  }))
+              ).map((conn) => (
+                <div
+                  key={conn.name}
+                  className="flex flex-wrap items-center justify-between gap-3 py-[14px]"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[14px] font-semibold text-[var(--ink-primary)]">
+                        {conn.name}
+                      </span>
+                      {"provider" in conn && conn.provider && (
+                        <span className="rounded-full bg-[var(--bg-subtle)] px-2 py-0.5 font-mono text-[10.5px] text-[var(--ink-secondary)]">
+                          {conn.provider}
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-0.5 text-[12.5px] text-[var(--ink-secondary)]">
+                      {conn.scope}
+                    </div>
+                    {"gatewayUrl" in conn && conn.gatewayUrl && (
+                      <div className="mt-0.5 truncate font-mono text-[11px] text-[var(--ink-tertiary)]">
+                        {conn.gatewayUrl}
+                      </div>
+                    )}
+                  </div>
+                  <span
+                    className={`shrink-0 rounded-full px-3 py-1 text-[12px] font-semibold ${
+                      conn.status === "connected"
+                        ? "bg-[var(--accent-green)]/15 text-[var(--accent-green)]"
+                        : conn.requiresApproval
+                          ? "bg-[var(--accent-blue)]/15 text-[var(--accent-blue)]"
+                          : "bg-[var(--bg-subtle)] text-[var(--ink-secondary)]"
+                    }`}
+                  >
+                    {conn.status === "connected"
+                      ? "Connected (0 keys in VM)"
+                      : conn.requiresApproval
+                        ? "Approval gated"
+                        : "Ready for key"}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-[14px] rounded-[22px] border border-[var(--border-card)] bg-[var(--bg-card)] p-[24px]">
+            <div>
+              <h3 className="text-[16px] font-semibold text-[var(--ink-primary)]">
+                Fly.io Services, Extensions &amp; Plugins
+              </h3>
+              <p className="mt-0.5 text-[12.5px] text-[var(--ink-secondary)]">
+                Attach more Fly.io services to your account — any new OAuth
+                connector you authorize on Fly.io syncs straight into your Sprite.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {[
+                {
+                  title: "Sprites OAuth Connectors",
+                  badge: "Zero-Key",
+                  desc: "Connect GitHub, OpenRouter, Slack, or custom APIs via Fly.io's zero-key gateway.",
+                  href: "https://sprites.dev/account",
+                  cta: "Manage Connectors ↗",
+                },
+                {
+                  title: "Fly.io Extensions & Plugins",
+                  badge: "Add-ons",
+                  desc: "Provision managed Postgres, Upstash Redis, Tigris storage, Supabase, or Sentry.",
+                  href: "https://fly.io/docs/reference/extensions/",
+                  cta: "Browse Extensions ↗",
+                },
+                {
+                  title: "Fly.io Dashboard & Machines",
+                  badge: "Infrastructure",
+                  desc: "Inspect Sprites, regions, persistent volumes, and monthly free-plan usage.",
+                  href: "https://fly.io/dashboard",
+                  cta: "Open Dashboard ↗",
+                },
+                {
+                  title: "Sprites Docs & Egress Policies",
+                  badge: "Docs",
+                  desc: "Configure network allowlists, checkpoints, and custom Sprite HTTPS services.",
+                  href: "https://sprites.dev/docs",
+                  cta: "Read Docs ↗",
+                },
+              ].map((svc) => (
+                <a
+                  key={svc.title}
+                  href={svc.href}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="flex flex-col justify-between gap-3 rounded-[16px] border border-[var(--border-subtle)] bg-[var(--bg-app)] p-4 transition-colors hover:border-[var(--border-card)] hover:bg-[var(--bg-subtle)]"
+                >
+                  <div className="flex flex-col gap-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[14px] font-semibold text-[var(--ink-primary)]">
+                        {svc.title}
+                      </span>
+                      <span className="rounded-full bg-[var(--bg-card)] px-2 py-0.5 font-mono text-[10.5px] text-[var(--ink-secondary)]">
+                        {svc.badge}
+                      </span>
+                    </div>
+                    <p className="text-[12.5px] leading-[1.5] text-[var(--ink-secondary)]">
+                      {svc.desc}
+                    </p>
+                  </div>
+                  <span className="text-[12.5px] font-medium text-[var(--accent-blue)]">
+                    {svc.cta}
+                  </span>
+                </a>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* WorkOS Identity & Profile Card */}
       {(settingsTab === "all" || settingsTab === "identity") && (

@@ -18,6 +18,7 @@ import {
   WorkOSIcon,
 } from "@/components/ProviderIcons";
 import { API_URL, WEBAPP_URL } from "@/components/SiteHeader";
+import { fetchWithTimeout } from "@/lib/fetchWithTimeout";
 
 function isSafeHttpRedirect(url: unknown): url is string {
   if (typeof url !== "string") return false;
@@ -32,42 +33,60 @@ function isSafeHttpRedirect(url: unknown): url is string {
 export default function LoginPage() {
   const router = useRouter();
   const [email, setEmail] = useState("");
+  const [authPending, setAuthPending] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
   const [previewDecision, setPreviewDecision] = useState<
     "pending" | "approved" | "undone"
   >("pending");
   const prefersReduced = useReducedMotion();
 
-  async function handleWorkOSLogin() {
+  async function handleWorkOSLogin(loginHint?: string) {
+    if (authPending) return;
+    setAuthPending(true);
+    setAuthError(null);
+    setNotice(null);
     try {
-      const res = await fetch(
-        `${API_URL}/api/auth/login?format=json&returnTo=${encodeURIComponent(WEBAPP_URL)}`,
-        { signal: AbortSignal.timeout(8000) }
-      );
-      if (res.ok) {
-        const data = (await res.json().catch(() => null)) as { url?: string } | null;
-        if (isSafeHttpRedirect(data?.url)) {
-          window.location.href = data.url;
-          return;
-        }
+      const qs = new URLSearchParams({
+        format: "json",
+        returnTo: WEBAPP_URL,
+        screenHint: "sign-in",
+      });
+      if (loginHint && loginHint.includes("@")) {
+        qs.set("loginHint", loginHint);
       }
+      const res = await fetchWithTimeout(
+        `${API_URL}/api/auth/login?${qs.toString()}`,
+        { credentials: "include" },
+        12_000
+      );
+      const data = (await res.json().catch(() => null)) as {
+        url?: string;
+        error?: string;
+      } | null;
+      if (res.ok && isSafeHttpRedirect(data?.url)) {
+        setNotice("Redirecting to secure sign-in...");
+        window.location.href = data.url;
+        return;
+      }
+      setAuthError(
+        data?.error ||
+          `Could not start sign-in (HTTP ${res.status}). Check that the Control Plane API and WorkOS are running.`
+      );
     } catch {
-      // fall back to hosted WebApp
+      setAuthError(
+        "Could not reach the Control Plane API. Make sure the API server is running and try again."
+      );
+    } finally {
+      setAuthPending(false);
     }
-    window.location.href = WEBAPP_URL;
   }
 
   function handleMagicLink(e: React.FormEvent) {
     e.preventDefault();
-    if (!email.trim()) return;
-    setNotice(
-      `Magic sign-in link ready for ${email.trim()} — redirecting to connect your Fly.io cloud computer...`
-    );
-    window.setTimeout(() => {
-      router.push(
-        `/onboarding?email=${encodeURIComponent(email.trim())}&provider=email`
-      );
-    }, 600);
+    const clean = email.trim();
+    if (!clean) return;
+    void handleWorkOSLogin(clean);
   }
 
   return (
@@ -181,7 +200,18 @@ export default function LoginPage() {
           </form>
 
           <AnimatePresence>
-            {notice && (
+            {authError && (
+              <motion.p
+                role="alert"
+                initial={prefersReduced ? false : { opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0 }}
+                className="rounded-lg border border-[#fecaca] bg-[#fef2f2] px-3 py-2 text-[12.5px] font-medium text-[#991b1b]"
+              >
+                {authError}
+              </motion.p>
+            )}
+            {!authError && notice && (
               <motion.p
                 initial={prefersReduced ? false : { opacity: 0, y: 6 }}
                 animate={{ opacity: 1, y: 0 }}

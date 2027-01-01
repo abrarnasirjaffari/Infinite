@@ -12,8 +12,9 @@ import {
   Reveal,
   StaggerCard,
 } from "@/components/MotionPrimitives";
+import { HeroAuthCta } from "@/components/HeaderAuthActions";
 import { SiteFooter } from "@/components/SiteFooter";
-import { SiteHeader, WEBAPP_URL } from "@/components/SiteHeader";
+import { API_URL, SiteHeader, WEBAPP_URL } from "@/components/SiteHeader";
 
 const PARTNERS = [
   {
@@ -145,29 +146,24 @@ export default function LandingPage() {
       <main className="relative z-0 mx-auto max-w-[1440px]">
         {/* Section — Hero + Motion-Graphic Explainer Video */}
         <section className="flex flex-col gap-7 px-4 pb-12 pt-10 sm:gap-8 sm:px-6 sm:pt-12 lg:px-20 lg:pt-14">
-          <div className="flex flex-col justify-between gap-6 lg:flex-row lg:items-end">
-            <h1 className="anim-hero-title max-w-[660px] text-[36px] font-normal leading-[1.09] tracking-[-0.03em] text-[#1c1b18] sm:text-[50px]">
+          <div className="flex flex-col items-start gap-6">
+            <h1 className="anim-hero-title max-w-[820px] text-[40px] font-normal leading-[1.06] tracking-[-0.032em] text-[#1c1b18] sm:text-[56px] lg:text-[62px]">
               Give one goal and a budget.
               <br />
               Infinite ships verified work.
             </h1>
 
-            <div className="anim-hero-cta flex flex-wrap items-center gap-x-5 gap-y-2 pb-1">
-              <a
-                href={WEBAPP_URL}
-                className="inline-flex items-center justify-center rounded-full bg-[#1c1b18] px-5 py-2.5 text-[14px] font-medium text-[#f7f6f2] shadow-[0_2px_10px_rgba(28,27,24,0.14)] transition-all duration-200 hover:-translate-y-[1.5px] hover:bg-[#32302a] hover:shadow-[0_8px_20px_rgba(28,27,24,0.2)] active:translate-y-0 active:scale-[0.98]"
-              >
-                Open Live Web App
-              </a>
+            <div className="anim-hero-cta flex flex-wrap items-center gap-x-5 gap-y-3">
+              <HeroAuthCta apiUrl={API_URL} webappUrl={WEBAPP_URL} />
               <Link
                 href="/download"
-                className="text-[14px] font-medium text-[#1c1b18] underline decoration-[#cfcbb8] underline-offset-4 transition-colors hover:decoration-[#1c1b18]"
+                className="text-[15px] font-medium text-[#1c1b18] underline decoration-[#cfcbb8] underline-offset-4 transition-colors hover:decoration-[#1c1b18]"
               >
                 Desktop App
               </Link>
               <Link
                 href="/docs"
-                className="group inline-flex items-center gap-1 text-[14px] font-medium text-[#6b6960] transition-colors hover:text-[#1c1b18]"
+                className="group inline-flex items-center gap-1 text-[15px] font-medium text-[#6b6960] transition-colors hover:text-[#1c1b18]"
               >
                 <span>Self-host</span>
                 <span className="transition-transform duration-150 group-hover:translate-x-0.5">

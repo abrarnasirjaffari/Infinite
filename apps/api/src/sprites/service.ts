@@ -13,6 +13,7 @@ import {
   type RemoteFlyConnector,
   type SpriteManifest,
 } from "./connectors.js";
+import { getPersistedSpritesToken } from "./flyAuth.js";
 
 interface RawSpriteResponse {
   id?: string;
@@ -134,6 +135,8 @@ export class SpriteRuntimeService {
   }
 
   get token(): string {
+    const persisted = getPersistedSpritesToken();
+    if (persisted?.token) return persisted.token;
     return (process.env.SPRITES_TOKEN || "").trim();
   }
 

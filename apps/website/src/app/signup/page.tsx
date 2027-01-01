@@ -13,6 +13,7 @@ import {
   WorkOSIcon,
 } from "@/components/ProviderIcons";
 import { API_URL, WEBAPP_URL } from "@/components/SiteHeader";
+import { fetchWithTimeout } from "@/lib/fetchWithTimeout";
 
 const FREE_PERKS = [
   {
@@ -47,33 +48,62 @@ export default function SignUpPage() {
   const router = useRouter();
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
+  const [authPending, setAuthPending] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
   const prefersReduced = useReducedMotion();
 
-  async function handleWorkOSSignUp() {
+  async function handleWorkOSSignUp(loginHint?: string) {
+    if (authPending) return;
+    setAuthPending(true);
+    setAuthError(null);
     try {
-      const res = await fetch(
-        `${API_URL}/api/auth/login?format=json&returnTo=${encodeURIComponent(WEBAPP_URL)}`,
-        { signal: AbortSignal.timeout(8000) }
-      );
-      if (res.ok) {
-        const data = (await res.json().catch(() => null)) as { url?: string } | null;
-        if (isSafeHttpRedirect(data?.url)) {
-          window.location.href = data.url;
-          return;
-        }
+      const onboardingDest =
+        typeof window !== "undefined"
+          ? `${window.location.origin}/onboarding${
+              loginHint && loginHint.includes("@")
+                ? `?email=${encodeURIComponent(loginHint)}`
+                : ""
+            }`
+          : WEBAPP_URL;
+      const qs = new URLSearchParams({
+        format: "json",
+        returnTo: onboardingDest,
+        screenHint: "sign-up",
+      });
+      if (loginHint && loginHint.includes("@")) {
+        qs.set("loginHint", loginHint);
       }
+      const res = await fetchWithTimeout(
+        `${API_URL}/api/auth/login?${qs.toString()}`,
+        { credentials: "include" },
+        12_000
+      );
+      const data = (await res.json().catch(() => null)) as {
+        url?: string;
+        error?: string;
+      } | null;
+      if (res.ok && isSafeHttpRedirect(data?.url)) {
+        window.location.href = data.url;
+        return;
+      }
+      setAuthError(
+        data?.error ||
+          `Could not start sign-up (HTTP ${res.status}). Check that the Control Plane API and WorkOS are running.`
+      );
     } catch {
-      // fall through to onboarding
+      setAuthError(
+        "Could not reach the Control Plane API. Make sure the API server is running and try again."
+      );
+    } finally {
+      setAuthPending(false);
     }
-    router.push("/onboarding?provider=workos");
   }
 
   function handleEmailSubmit(e: React.FormEvent) {
     e.preventDefault();
-    const params = new URLSearchParams({ provider: "fly" });
-    if (name.trim()) params.set("name", name.trim());
-    if (email.trim()) params.set("email", email.trim());
-    router.push(`/onboarding?${params.toString()}`);
+    const clean = email.trim();
+    if (!clean) return;
+    void handleWorkOSSignUp(clean);
   }
 
   return (
@@ -197,6 +227,15 @@ export default function SignUpPage() {
               </motion.button>
             ))}
           </div>
+
+          {authError && (
+            <p
+              role="alert"
+              className="rounded-lg border border-[#fecaca] bg-[#fef2f2] px-3 py-2 text-[12.5px] font-medium text-[#991b1b]"
+            >
+              {authError}
+            </p>
+          )}
 
           <p className="text-[13.5px] text-[#6b6960]">
             Already have a workspace?{" "}

@@ -707,8 +707,10 @@ export async function detectSpriteModelsForEngine(
   };
 }
 
+export type LaunchableServiceEngine = WorkerCliEngine | "vscode";
+
 export interface PrivateLaunchLinkResult {
-  engine: WorkerCliEngine;
+  engine: LaunchableServiceEngine;
   spriteName: string;
   targetUrl: string;
   signedLaunchPath: string;
@@ -718,14 +720,14 @@ export interface PrivateLaunchLinkResult {
 }
 
 export function mintPrivateAgentLaunchLink(input: {
-  engine: WorkerCliEngine;
+  engine: LaunchableServiceEngine;
   ownerEmail: string;
   spriteName?: string;
 }): PrivateLaunchLinkResult {
   const spriteName = (input.spriteName || spriteRuntime.spriteName || "infinite-sprite-01")
     .trim()
     .toLowerCase();
-  const subPrefixMap: Record<WorkerCliEngine, string> = {
+  const subPrefixMap: Record<LaunchableServiceEngine, string> = {
     "claude-code": "claude",
     opencode: "opencode",
     codex: "codex",
@@ -734,6 +736,7 @@ export function mintPrivateAgentLaunchLink(input: {
     openclaw: "openclaw",
     hermes: "hermes",
     gemini: "gemini",
+    vscode: "code",
   };
   const targetUrl = `https://${subPrefixMap[input.engine]}-${spriteName}.sprites.app`;
   const expMs = Date.now() + 15 * 60 * 1000;
@@ -765,7 +768,7 @@ export function mintPrivateAgentLaunchLink(input: {
 
 export function verifyPrivateAgentLaunchToken(
   token: string,
-  expectedEngine: WorkerCliEngine
+  expectedEngine: LaunchableServiceEngine
 ): { ok: true; ownerEmail: string; spriteName: string; targetUrl: string } | { ok: false; error: string } {
   const parts = token.split(".");
   if (parts.length !== 2) {

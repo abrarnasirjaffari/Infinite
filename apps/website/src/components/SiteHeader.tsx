@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { HeaderAuthActions } from "./HeaderAuthActions";
 import { LogoOrb } from "./LogoOrb";
 
 export const WEBAPP_URL =
@@ -76,18 +77,7 @@ export function SiteHeader({ active }: { active: ActiveNav }) {
             />
             <span className="hidden xs:inline sm:inline">GitHub</span>
           </a>
-          <Link
-            href="/login"
-            className="hidden whitespace-nowrap text-[13.5px] font-medium text-[#1c1b18] transition-colors hover:text-[#0064d4] sm:inline"
-          >
-            Sign in
-          </Link>
-          <a
-            href={WEBAPP_URL}
-            className="inline-flex items-center justify-center whitespace-nowrap rounded-full bg-[#23221d] px-3.5 py-2 text-[12.5px] font-medium text-[#f7f6f2] shadow-[0_2px_8px_rgba(28,27,24,0.12)] transition-all duration-150 hover:-translate-y-[1px] hover:bg-[#34322b] hover:shadow-[0_6px_16px_rgba(28,27,24,0.18)] active:translate-y-0 active:scale-[0.98] sm:px-[18px] sm:py-[9px] sm:text-[13.5px]"
-          >
-            Open Live App
-          </a>
+          <HeaderAuthActions apiUrl={API_URL} webappUrl={WEBAPP_URL} />
         </div>
       </div>
 

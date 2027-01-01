@@ -16,6 +16,10 @@ import { geminiClient } from "../planner/geminiClient.js";
 import { getInstalledAgentsManifest } from "../sprites/agentInstaller.js";
 import { spriteRuntime } from "../sprites/service.js";
 import {
+  buildConnectorsPromptContext,
+  listConnectedSpriteConnectors,
+} from "../sprites/connectorGateway.js";
+import {
   CURATED_ENGINE_MODELS,
   getAgentModelSettings,
   resolveEffectiveAdapterConfig,
@@ -654,6 +658,14 @@ export async function executeWorkerStepOnSprite(
       }
     }
 
+    const connectedSpriteConnectors = spriteRuntime.isLive
+      ? await listConnectedSpriteConnectors().catch(() => [])
+      : [];
+    const connectorsContext = buildConnectorsPromptContext(
+      connectedSpriteConnectors,
+      "worker"
+    );
+
     const workerPrompt = [
       `You are Infinite's ${input.executiveRole} specialist running on platform "${spec.label}" (${engine}, model: ${effectiveModel}, thinking effort: ${effectiveEffort}) inside Fly.io Sprite "${spriteRuntime.spriteName}".`,
       spec.personaGuidance,
@@ -665,6 +677,7 @@ export async function executeWorkerStepOnSprite(
         ? `Completed Prior Milestones:\n${input.priorStepsSummary}`
         : "",
       existingWorkspaceContext,
+      connectorsContext,
       matchedPlaybook
         ? `Active Teach Mode Playbook (${matchedPlaybook.slug}):\n${matchedPlaybook.markdown}`
         : "",

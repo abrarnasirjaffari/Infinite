@@ -9,6 +9,11 @@ import { WebSocketServer, WebSocket } from "ws";
 import { createNewTask, profile, tasks } from "./store.js";
 import { spriteRuntime } from "./sprites/service.js";
 import {
+  buildConnectorsPromptContext,
+  callSpriteConnector,
+  listConnectedSpriteConnectors,
+} from "./sprites/connectorGateway.js";
+import {
   ALL_WORKER_ENGINES,
   getInstalledAgentsManifest,
   isValidWorkerCliEngine,
@@ -1148,6 +1153,88 @@ async function runTaskMilestonesFromIndex(
   broadcast("task:update", task);
 }
 
+async function buildLiveConnectorChatContext(
+  latestUserMessage: string
+): Promise<string> {
+  const connectors = await listConnectedSpriteConnectors().catch(() => []);
+  const parts: string[] = [];
+  const catalogBlock = buildConnectorsPromptContext(connectors, "chat");
+  if (catalogBlock) parts.push(catalogBlock);
+
+  const wantsLiveProbe =
+    /\b(github|box|connector|connectors|connected|services|plugins|access|permissions|scope|scopes|repo|repos|repositories)\b/i.test(
+      latestUserMessage
+    );
+  if (wantsLiveProbe && spriteRuntime.isLive && connectors.length > 0) {
+    const probes: Promise<string | null>[] = [];
+    const hasGithub = connectors.some(
+      (c) => c.provider.toLowerCase() === "github"
+    );
+    const hasBox = connectors.some((c) => c.provider.toLowerCase() === "box");
+
+    if (
+      hasGithub &&
+      /\b(github|repo|repos|repositories|permission|permissions|scope|scopes|connected|services|access)\b/i.test(
+        latestUserMessage
+      )
+    ) {
+      probes.push(
+        callSpriteConnector({
+          providerOrName: "github",
+          path: "/user",
+          method: "GET",
+        })
+          .then((r) => {
+            if (!r.ok) {
+              return `LIVE GITHUB PROBE: HTTP ${r.status} (${r.error || r.text.slice(0, 140)})`;
+            }
+            const u = (r.json || {}) as {
+              login?: string;
+              name?: string;
+              public_repos?: number;
+              total_private_repos?: number;
+            };
+            const scopes = r.headers["x-oauth-scopes"] || "managed-oauth";
+            return `LIVE GITHUB PROBE (verified just now via Sprite gateway): authenticated as @${u.login || "unknown"}${u.name ? ` (${u.name})` : ""}, public_repos=${u.public_repos ?? "?"}, private_repos=${u.total_private_repos ?? "?"}, oauth_scopes=[${scopes}]`;
+          })
+          .catch(() => null)
+      );
+    }
+
+    if (
+      hasBox &&
+      /\b(box|vault|connected|services|access|token)\b/i.test(latestUserMessage)
+    ) {
+      probes.push(
+        callSpriteConnector({
+          providerOrName: "box",
+          path: "/2.0/users/me",
+          method: "GET",
+        })
+          .then((r) => {
+            if (!r.ok) {
+              return `LIVE BOX PROBE: HTTP ${r.status} (${r.error || r.text.slice(0, 140)})`;
+            }
+            const u = (r.json || {}) as { name?: string; login?: string };
+            return `LIVE BOX PROBE (verified just now via Sprite OAuth gateway, auto-refreshed): authenticated as ${u.name || "Box User"} (${u.login || "connected"})`;
+          })
+          .catch(() => null)
+      );
+    }
+
+    if (probes.length > 0) {
+      const results = (await Promise.all(probes)).filter(
+        (x): x is string => Boolean(x)
+      );
+      if (results.length > 0) {
+        parts.push(results.join("\n"));
+      }
+    }
+  }
+
+  return parts.join("\n\n");
+}
+
 async function runStandaloneChatReply(task: AgentTask): Promise<void> {
   if (isTaskStopped(task)) return;
 
@@ -1175,14 +1262,20 @@ async function runStandaloneChatReply(task: AgentTask): Promise<void> {
       .slice(-12)
       .map((m) => `${m.role === "user" ? "User" : "Infinite"}: ${m.text}`)
       .join("\n");
+    const lastUserMsg =
+      [...(task.chatMessages || [])]
+        .reverse()
+        .find((m) => m.role === "user")?.text || "";
+    const liveConnectorsContext = await buildLiveConnectorChatContext(lastUserMsg);
 
     const prompt = [
       "MODE: Standalone Direct Chat (no project workspace, no build workers, no Approval Firewall).",
+      liveConnectorsContext ? `\n${liveConnectorsContext}` : "",
       "",
       "CONVERSATION:",
       recentHistory,
       "",
-      "Answer the user directly, clearly, and helpfully. Keep paragraphs short and crisp, using **bold** for key points. Only if you are asking the user to pick between 2-3 clear options, add one final line in the exact format: CHOICES: Option A | Option B",
+      "Answer the user directly, clearly, and helpfully using the live connector facts above when relevant. Keep paragraphs short and crisp, using **bold** for key points. Only if you are asking the user to pick between 2-3 clear options, add one final line in the exact format: CHOICES: Option A | Option B",
     ].join("\n");
 
     let rawStreamed = "";
@@ -3710,10 +3803,16 @@ app.post("/api/tasks/:id/message", async (req, res) => {
     broadcast("task:update", task);
 
     // Direct natural-language live session link request (works in BOTH Simple Chat & Project Chat):
-    // e.g. "give me the link for the current Antigravity session", "open OpenCode workspace", "link to whatever is running"
+    // e.g. "give me the link for the current Antigravity session", "open OpenCode workspace"
+    // Exclude questions about connected services / connectors (GitHub, Box, etc.) so those go to Chat Brain!
+    const isConnectorOrServiceQuestion =
+      /\b(connector|connectors|connected|services|plugins|github|box|pinecone|deepgram|permissions|scopes|repos|repositories)\b/i.test(
+        cleanMessage
+      );
     const wantsSessionLink =
-      /\b(link|url|open|access|view|watch|inspect|connect)\b/i.test(cleanMessage) &&
-      /\b(session|workspace|agent|running|currently|antigravity|opencode|open\s*code|claude\s*code|claude|codex|cursor|openclaw|hermes|sprite)\b/i.test(
+      !isConnectorOrServiceQuestion &&
+      /\b(link|url|open|view|watch|launch)\b/i.test(cleanMessage) &&
+      /\b(session|workspace|ide|terminal|ssh|antigravity|opencode|open\s*code|claude\s*code|codex|cursor|openclaw|hermes)\b/i.test(
         cleanMessage
       );
     if (wantsSessionLink) {
@@ -3814,7 +3913,7 @@ app.post("/api/tasks/:id/message", async (req, res) => {
       raw
         .replace(/(?:^|\n)\s*CHOICES:[\s\S]*$/i, "")
         .trim()
-        .slice(0, 420);
+        .slice(0, 1200);
 
     try {
       const recentHistory = (task.chatMessages || [])
@@ -3827,6 +3926,13 @@ app.post("/api/tasks/:id/message", async (req, res) => {
         task.agentPreferences.selectedEngines.length > 0
           ? task.agentPreferences.selectedEngines.join(", ")
           : `Auto (${getInstalledAgentsManifest().enabledEngines.join(", ")})`;
+      const liveConnectorsContext = await buildLiveConnectorChatContext(cleanMessage);
+      const isDetailedConnectorQuery = Boolean(
+        liveConnectorsContext &&
+          /\b(connector|connectors|connected|services|plugins|github|box|access|permissions|scopes)\b/i.test(
+            cleanMessage
+          )
+      );
 
       const prompt = [
         `TASK: ${task.title}`,
@@ -3836,11 +3942,14 @@ app.post("/api/tasks/:id/message", async (req, res) => {
         task.pendingApproval
           ? `PENDING APPROVAL: ${task.pendingApproval.title} ($${task.pendingApproval.estimatedCostUsd.toFixed(2)})`
           : "",
+        liveConnectorsContext ? `\n${liveConnectorsContext}` : "",
         "",
         "CONVERSATION:",
         recentHistory,
         "",
-        "Reply directly in plain Muse style: 1 to 3 short crisp sentences (under 45 words total), using **bold** for key facts. No JSON, no headings, no bullet lists.",
+        isDetailedConnectorQuery
+          ? "Answer clearly using the exact LIVE CONNECTOR and PROBE facts above (list every connected service and state verified GitHub/Box access concisely in under 120 words, using **bold** for key facts)."
+          : "Reply directly in plain Muse style: 1 to 3 short crisp sentences (under 45 words total), using **bold** for key facts. No JSON, no headings, no bullet lists.",
         "Only if you are asking the user to pick between 2-3 clear options, add one final line in the exact format: CHOICES: Option A | Option B",
       ]
         .filter(Boolean)
@@ -3849,10 +3958,11 @@ app.post("/api/tasks/:id/message", async (req, res) => {
       let rawStreamed = "";
       const generated = await geminiClient.generate({
         prompt,
-        systemInstruction:
-          "You are Infinite, a crisp, direct personal AI teammate. Reply like Muse: warm, direct, 1 to 3 short sentences max (under 45 words). Never write essays, headers, JSON, or bullet walls. Bold key facts with **...**.",
+        systemInstruction: isDetailedConnectorQuery
+          ? "You are Infinite, a crisp, direct personal AI teammate. Answer truthfully using only the live Sprite connector and probe facts provided. Bold key facts with **...**."
+          : "You are Infinite, a crisp, direct personal AI teammate. Reply like Muse: warm, direct, 1 to 3 short sentences max (under 45 words). Never write essays, headers, JSON, or bullet walls. Bold key facts with **...**.",
         responseMimeType: "text/plain",
-        maxOutputTokens: 200,
+        maxOutputTokens: isDetailedConnectorQuery ? 380 : 200,
         temperature: 0.3,
         disableThinking: true,
         onChunk: (chunk) => {

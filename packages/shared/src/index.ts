@@ -1008,7 +1008,11 @@ export interface ProofArtifactItem {
 export interface BoxVaultStatus {
   configured: boolean;
   mode: "box_live" | "local_signed_vault";
-  authMode?: "ccg_auto_refresh" | "developer_token" | "unconfigured";
+  authMode?:
+    | "sprite_oauth_connector"
+    | "ccg_auto_refresh"
+    | "developer_token"
+    | "unconfigured";
   tokenHealth?: "healthy" | "expiring_soon" | "expired" | "unconfigured";
   ccgConfigured?: boolean;
   tokenUpdatedAt?: string;

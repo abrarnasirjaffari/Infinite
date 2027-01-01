@@ -13,6 +13,10 @@ import { firewallEngine, scrubSecrets } from "../firewall/firewallEngine.js";
 import { ensureTaskResilience, persistTaskState } from "../resilience/stateStore.js";
 import { spriteRuntime } from "../sprites/service.js";
 import {
+  callSpriteConnector,
+  findConnectedSpriteConnector,
+} from "../sprites/connectorGateway.js";
+import {
   listActiveStepLocks,
   releaseAllTaskLocksInstant,
 } from "../workers/stepLock.js";
@@ -277,6 +281,30 @@ export async function getBoxVaultStatus(): Promise<BoxVaultStatus> {
     keysOutsideSprite: true,
     checkedAt: new Date().toISOString(),
   };
+
+  // Prefer Fly.io managed Box OAuth Sprite Connector (auto-refreshed by Fly.io, never expires!)
+  if (spriteRuntime.isLive) {
+    const managedBox = await findConnectedSpriteConnector("box").catch(() => null);
+    if (managedBox && managedBox.provider.toLowerCase() === "box") {
+      const probe = await callSpriteConnector({
+        providerOrName: "box",
+        path: "/2.0/users/me",
+        method: "GET",
+      }).catch(() => null);
+      if (probe?.ok) {
+        const user = (probe.json || {}) as { name?: string; login?: string };
+        return {
+          ...base,
+          configured: true,
+          mode: "box_live",
+          authMode: "sprite_oauth_connector",
+          tokenHealth: "healthy",
+          accountName: user.name || managedBox.name,
+          accountLogin: user.login,
+        };
+      }
+    }
+  }
 
   const token = await resolveBoxAccessToken();
   if (!token) {

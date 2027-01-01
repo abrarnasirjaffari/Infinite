@@ -19,6 +19,7 @@ import {
   updateAgentIdentityAccount as updateBaseIdentity,
 } from "../auth/agentIdentity.js";
 import { firewallEngine, scrubSecrets } from "../firewall/firewallEngine.js";
+import { canCurrentScopeInheritServerEnv } from "../workers/modelConfig.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WORKSPACE_ROOT = path.resolve(__dirname, "../../../..");
@@ -171,12 +172,14 @@ class DedicatedAgentIdentityRuntime {
   // === 1. AgentMail Inbox + Auto OTP & Password-Reset Filter ===
 
   async fetchInbox(): Promise<AgentMailMessage[]> {
-    const apiKey = (process.env.AGENTMAIL_API_KEY || "").trim();
+    const allowServerEnv = canCurrentScopeInheritServerEnv();
+    const apiKey = allowServerEnv ? (process.env.AGENTMAIL_API_KEY || "").trim() : "";
     const inboxAddress =
       this.getAccount("agentmail")?.handle ||
-      process.env.AGENTMAIL_ADDRESS ||
+      (allowServerEnv ? process.env.AGENTMAIL_ADDRESS : "") ||
       "infinite@agentmail.to";
     const filterEnabled = this.getAccount("agentmail")?.filterOtpEmails !== false;
+    if (!allowServerEnv) return [];
 
     if (apiKey) {
       try {
@@ -348,11 +351,14 @@ class DedicatedAgentIdentityRuntime {
     const now = Date.now();
     const expiresAt = new Date(now + ttlMinutes * 60 * 1000).toISOString();
 
-    const appId = (process.env.GITHUB_APP_ID || "").trim();
-    const installId = (process.env.GITHUB_APP_INSTALLATION_ID || "").trim();
-    const privateKey = (process.env.GITHUB_APP_PRIVATE_KEY || "")
-      .replace(/\\n/g, "\n")
-      .trim();
+    const allowServerEnv = canCurrentScopeInheritServerEnv();
+    const appId = allowServerEnv ? (process.env.GITHUB_APP_ID || "").trim() : "";
+    const installId = allowServerEnv
+      ? (process.env.GITHUB_APP_INSTALLATION_ID || "").trim()
+      : "";
+    const privateKey = allowServerEnv
+      ? (process.env.GITHUB_APP_PRIVATE_KEY || "").replace(/\\n/g, "\n").trim()
+      : "";
 
     let mode: GithubBotScopedLease["mode"] = "scoped_sandbox";
     let tokenValue = `ghs_scoped_${crypto.randomBytes(12).toString("hex")}`;

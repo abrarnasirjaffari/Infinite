@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { ProjectContext, ProjectMode } from "@infinite/shared";
+import { canCurrentScopeInheritServerEnv } from "../workers/modelConfig.js";
 
 export interface ProjectContextInput {
   mode?: ProjectMode;
@@ -282,7 +283,7 @@ async function inspectGitHubRepo(
     Accept: "application/vnd.github+json",
     "User-Agent": "Infinite-PM-Brain/1.0",
   };
-  if (process.env.GITHUB_TOKEN?.trim()) {
+  if (canCurrentScopeInheritServerEnv() && process.env.GITHUB_TOKEN?.trim()) {
     headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN.trim()}`;
   }
 

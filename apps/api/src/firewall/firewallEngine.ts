@@ -18,6 +18,7 @@ import type {
 } from "@infinite/shared";
 import { getPermissions } from "../auth/workos.js";
 import { spriteRuntime } from "../sprites/service.js";
+import { canCurrentScopeInheritServerEnv } from "../workers/modelConfig.js";
 import { releaseAllTaskLocksInstant } from "../workers/stepLock.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -452,14 +453,45 @@ class ApprovalFirewallEngine {
 
   getStatus(allTasks: AgentTask[]): FirewallStatusSummary {
     const pendingCount = allTasks.filter((t) => Boolean(t.pendingApproval)).length;
+    const allowGlobal = canCurrentScopeInheritServerEnv();
+    const ownedTaskIds = new Set(allTasks.map((t) => t.id));
+    const scopedGrants = allowGlobal
+      ? this.getGrants()
+      : this.getGrants().filter((g) => ownedTaskIds.has(g.taskId));
+    const scopedAudit = allowGlobal
+      ? this.audit.slice(0, 25)
+      : this.audit.filter((a) => ownedTaskIds.has(a.taskId)).slice(0, 25);
+    const scopedStats = allowGlobal
+      ? { ...this.stats }
+      : {
+          totalIntercepted: scopedAudit.length,
+          approvedCount: scopedAudit.filter(
+            (a) => a.outcome === "approved_once" || a.outcome === "approved_for_task"
+          ).length,
+          rejectedCount: scopedAudit.filter(
+            (a) => a.outcome === "rejected_rolled_back"
+          ).length,
+          costSpikeHolds: scopedAudit.filter(
+            (a) => a.outcome === "cost_spike_hold"
+          ).length,
+          replayBlocks: scopedAudit.filter(
+            (a) => a.outcome === "blocked_replay"
+          ).length,
+          tamperBlocks: scopedAudit.filter(
+            (a) => a.outcome === "blocked_tamper"
+          ).length,
+          policyBlocks: scopedAudit.filter(
+            (a) => a.outcome === "blocked_policy"
+          ).length,
+        };
     return {
       active: true,
       costSpikeThresholdPct: COST_SPIKE_THRESHOLD_PCT,
       policies: this.getPolicies(),
       pendingCount,
-      activeGrants: this.getGrants(),
-      stats: { ...this.stats },
-      recentAudit: this.audit.slice(0, 25),
+      activeGrants: scopedGrants,
+      stats: scopedStats,
+      recentAudit: scopedAudit,
       checkedAt: new Date().toISOString(),
     };
   }

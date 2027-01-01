@@ -266,16 +266,18 @@ export async function refreshBoxCcgToken(): Promise<{
 export async function getBoxVaultStatus(): Promise<BoxVaultStatus> {
   const cfg = getBoxConfig();
   let archivedBundleCount = 0;
-  try {
-    if (fs.existsSync(LOCAL_PROOF_VAULT_DIR)) {
-      archivedBundleCount = fs
-        .readdirSync(LOCAL_PROOF_VAULT_DIR)
-        .filter((f) =>
-          fs.statSync(path.join(LOCAL_PROOF_VAULT_DIR, f)).isDirectory()
-        ).length;
+  if (canCurrentScopeInheritServerEnv()) {
+    try {
+      if (fs.existsSync(LOCAL_PROOF_VAULT_DIR)) {
+        archivedBundleCount = fs
+          .readdirSync(LOCAL_PROOF_VAULT_DIR)
+          .filter((f) =>
+            fs.statSync(path.join(LOCAL_PROOF_VAULT_DIR, f)).isDirectory()
+          ).length;
+      }
+    } catch {
+      archivedBundleCount = 0;
     }
-  } catch {
-    archivedBundleCount = 0;
   }
 
   const base: BoxVaultStatus = {

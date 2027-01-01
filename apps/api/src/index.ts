@@ -2813,6 +2813,11 @@ app.post("/api/browser/inspect", async (req, res) => {
 });
 
 app.get("/api/browser/screenshot/:taskId/:filename", async (req, res) => {
+  const owned = findOwnedTask(req.params.taskId);
+  if (!owned) {
+    res.status(404).json({ error: "Screenshot not found." });
+    return;
+  }
   const buf = await readSpriteScreenshotPng(
     req.params.taskId,
     req.params.filename

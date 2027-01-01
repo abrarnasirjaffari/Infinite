@@ -214,6 +214,11 @@ export function createProofBudgetResilienceRouter(
   });
 
   router.get("/api/proof/artifact/:taskId/:filename", (req, res) => {
+    const owned = findOwnedTask(req.params.taskId);
+    if (!owned) {
+      res.status(404).json({ error: "Archived proof artifact not found." });
+      return;
+    }
     const found = readArchivedProofArtifact(
       req.params.taskId,
       req.params.filename

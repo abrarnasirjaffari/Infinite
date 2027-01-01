@@ -5,55 +5,101 @@ import type {
   PermissionMode,
 } from "@infinite/shared";
 import { scrubSecrets } from "../firewall/firewallEngine.js";
+import {
+  canCurrentScopeInheritServerEnv,
+  getCurrentUserScope,
+} from "../workers/modelConfig.js";
 
-const initialAccounts: AgentIdentityAccount[] = [
-  {
-    id: "agentmail",
-    label: "Own Email (AgentMail)",
-    provider: "AgentMail",
-    handle: process.env.AGENTMAIL_ADDRESS || "infinite@agentmail.to",
-    status: process.env.AGENTMAIL_API_KEY ? "connected" : "setup_required",
-    mode: "ask_first",
-    zeroKeysInSprite: true,
-    scopeSummary: "Reads inbox & email-to-task freely; Firewall pauses every outbound email.",
-    guardrailNote: "Auto-hides OTP codes & password-reset links before the AI reads mail.",
-    filterOtpEmails: true,
-  },
-  {
-    id: "github_bot",
-    label: "Own GitHub Bot",
-    provider: "GitHub App",
-    handle: process.env.GITHUB_APP_BOT_HANDLE || "infinite[bot]",
-    status:
-      process.env.GITHUB_APP_ID || process.env.GITHUB_TOKEN
-        ? "connected"
-        : "setup_required",
-    mode: "allowed",
-    zeroKeysInSprite: true,
-    scopeSummary: "Opens Draft PRs under its own bot identity; branch rules block self-merge.",
-    guardrailNote: "1-hour repo-scoped installation tokens minted outside Sprite.",
-    tokenTtlMinutes: 60,
-  },
-  {
-    id: "x_social",
-    label: "Own X / Social Handle",
-    provider: "X (Sprites Connector)",
-    handle: process.env.X_AGENT_HANDLE || "@InfiniteAgentAI",
-    status: process.env.X_API_TOKEN ? "connected" : "setup_required",
-    mode: "ask_first",
-    zeroKeysInSprite: true,
-    scopeSummary: "CMO role researches mentions & drafts launch threads.",
-    guardrailNote: "Approval Firewall always shows exact post preview before publishing.",
-  },
-];
+function buildInitialAccounts(allowServerEnv: boolean): AgentIdentityAccount[] {
+  return [
+    {
+      id: "agentmail",
+      label: "Own Email (AgentMail)",
+      provider: "AgentMail",
+      handle:
+        (allowServerEnv ? process.env.AGENTMAIL_ADDRESS : "") ||
+        "infinite@agentmail.to",
+      status:
+        allowServerEnv && process.env.AGENTMAIL_API_KEY
+          ? "connected"
+          : "setup_required",
+      mode: "ask_first",
+      zeroKeysInSprite: true,
+      scopeSummary:
+        "Reads inbox & email-to-task freely; Firewall pauses every outbound email.",
+      guardrailNote:
+        "Auto-hides OTP codes & password-reset links before the AI reads mail.",
+      filterOtpEmails: true,
+    },
+    {
+      id: "github_bot",
+      label: "Own GitHub Bot",
+      provider: "GitHub App",
+      handle:
+        (allowServerEnv ? process.env.GITHUB_APP_BOT_HANDLE : "") ||
+        "infinite[bot]",
+      status:
+        allowServerEnv && (process.env.GITHUB_APP_ID || process.env.GITHUB_TOKEN)
+          ? "connected"
+          : "setup_required",
+      mode: "allowed",
+      zeroKeysInSprite: true,
+      scopeSummary:
+        "Opens Draft PRs under its own bot identity; branch rules block self-merge.",
+      guardrailNote:
+        "1-hour repo-scoped installation tokens minted outside Sprite.",
+      tokenTtlMinutes: 60,
+    },
+    {
+      id: "x_social",
+      label: "Own X / Social Handle",
+      provider: "X (Sprites Connector)",
+      handle:
+        (allowServerEnv ? process.env.X_AGENT_HANDLE : "") || "@InfiniteAgentAI",
+      status:
+        allowServerEnv && process.env.X_API_TOKEN
+          ? "connected"
+          : "setup_required",
+      mode: "ask_first",
+      zeroKeysInSprite: true,
+      scopeSummary: "CMO role researches mentions & drafts launch threads.",
+      guardrailNote:
+        "Approval Firewall always shows exact post preview before publishing.",
+    },
+  ];
+}
 
-let accounts: AgentIdentityAccount[] = initialAccounts.map((a) => ({ ...a }));
-let lastUpdatedAt = new Date().toISOString();
+const identityStateByScope = new Map<
+  string,
+  { accounts: AgentIdentityAccount[]; lastUpdatedAt: string }
+>();
+
+function getScopedIdentityState() {
+  const scope = getCurrentUserScope();
+  const allowServerEnv = canCurrentScopeInheritServerEnv();
+  const key = allowServerEnv ? "default" : scope;
+  if (key === "anonymous") {
+    return {
+      accounts: buildInitialAccounts(false),
+      lastUpdatedAt: new Date().toISOString(),
+    };
+  }
+  let state = identityStateByScope.get(key);
+  if (!state) {
+    state = {
+      accounts: buildInitialAccounts(allowServerEnv),
+      lastUpdatedAt: new Date().toISOString(),
+    };
+    identityStateByScope.set(key, state);
+  }
+  return state;
+}
 
 export function getDedicatedAgentIdentity(): DedicatedAgentIdentity {
+  const state = getScopedIdentityState();
   return {
-    accounts: accounts.map((a) => ({ ...a })),
-    lastUpdatedAt,
+    accounts: state.accounts.map((a) => ({ ...a })),
+    lastUpdatedAt: state.lastUpdatedAt,
   };
 }
 
@@ -66,7 +112,8 @@ export function updateAgentIdentityAccount(
     filterOtpEmails?: boolean;
   }
 ): AgentIdentityAccount | null {
-  const target = accounts.find((a) => a.id === id);
+  const state = getScopedIdentityState();
+  const target = state.accounts.find((a) => a.id === id);
   if (!target) return null;
 
   if (typeof patch.handle === "string" && patch.handle.trim()) {
@@ -85,20 +132,21 @@ export function updateAgentIdentityAccount(
     target.filterOtpEmails = patch.filterOtpEmails;
   }
 
-  lastUpdatedAt = new Date().toISOString();
+  state.lastUpdatedAt = new Date().toISOString();
   return { ...target };
 }
 
 export function revokeAgentIdentityAccount(
   id: AgentIdentityId
 ): AgentIdentityAccount | null {
-  const target = accounts.find((a) => a.id === id);
+  const state = getScopedIdentityState();
+  const target = state.accounts.find((a) => a.id === id);
   if (!target) return null;
 
   target.status = "paused";
   target.mode = "off";
   target.lastRevokedAt = new Date().toISOString();
-  lastUpdatedAt = target.lastRevokedAt;
+  state.lastUpdatedAt = target.lastRevokedAt;
   return { ...target };
 }
 

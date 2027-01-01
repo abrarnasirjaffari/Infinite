@@ -1,6 +1,8 @@
 # Infinite — Never-Stop Agent + Approval Firewall
 
 > Built for **Fly.io Hack-mas 2026** · Autonomous multi-agent delivery with zero-key **Fly.io Sprites**, **320+ model providers**, and a human-in-the-loop **Approval Firewall**.
+>
+> **Live in Production:** [Website](https://infiniteagent.site) · [Web Command Center](https://app.infiniteagent.site) · [Desktop Downloads (v0.1.0 — Win/macOS/Linux)](https://infiniteagent.site/download) · [Live Deployed Example](https://api.infiniteagent.site/live-apps/task_vg6g50-b3f44de4/)
 
 <p align="center">
   <video
@@ -39,8 +41,8 @@ Unlike single-shot agents that stop after sloppy drafts or act without oversight
 2. **Infinite Plans & Spawns Specialist Crew** — Infinite classifies the task (**Quick** vs. **Standard / 48h+ Enterprise**), recalls long-horizon context from **Pinecone**, builds a milestone plan, and assigns specialist roles (**CEO, CTO, CMO, CFO** + domain specialists).
 3. **Parallel Multi-Platform Execution on Fly.io Sprites** — Persistent Sprite sandboxes run real multi-file edits across **8 agentic platforms** in parallel with **One-Owner Step Locks** while **zero raw API keys** ever enter the Sprite.
 4. **Never-Stop Quality Gate & Fix Loop** — Infinite auto-detects the stack (`Rust/Cargo`, `Node/TS`, `Go`, `Python`, `Web HTML`), runs real builds/tests + **Blood Browser** visual checks, and feeds failures back to the worker until green (budget-gated with stuck-loop escalation).
-5. **Approval Firewall & 1-Click OS Undo** — Before any risky action (`deploy`, `send`, `pay`, `delete`, `submit`), Infinite auto-snapshots the Fly.io Sprite, locks the command with a SHA-256 hash + one-time confirm token, and pauses for tap or voice sign-off in the Web App, Tauri Desktop tray, Telegram, or Slack.
-6. **Immutable Box Proof Receipt** — Final deliverables, Blood Browser desktop & mobile screenshots, test logs, and exact spend ledgers are archived to **Box Proof Vault** with a verifiable completion receipt.
+5. **Approval Firewall, 1-Click Undo & Live Deploy** — Before any risky action (`deploy`, `send`, `pay`, `delete`, `submit`), Infinite auto-snapshots the Fly.io Sprite, locks the command with a SHA-256 hash + one-time confirm token, and pauses for tap or voice sign-off in the Web App, Tauri Desktop tray, Telegram, or Slack. On approval, `deployPublisher.ts` publishes the Sprite deliverable to a real shareable URL (`/live-apps/:deployId/`).
+6. **Immutable Box Proof Receipt** — Final deliverables, live deployment URLs, Blood Browser desktop & mobile screenshots, test logs, and exact spend ledgers are archived to **Box Proof Vault** via Fly.io's auto-refreshed Box OAuth connector.
 
 ### When Infinite Continues vs. Stops
 - **Keeps working** while open tickets remain or automated build/test/visual checks fail and budget remains (no artificial time wall—quick tasks finish in seconds; enterprise builds run 48h+ with a durable heartbeat watchdog).
@@ -86,18 +88,20 @@ Infinite orchestrates real multi-file workspaces across **8 agentic coding & ops
 
 ---
 
-## Fly.io Sprites & Zero-Key Security (`sprite/connectors.json`)
+## Fly.io Sprites, Universal Zero-Key Connectors & Multi-Tenant Security
 
-Every Infinite workspace runs on a persistent **Fly.io Sprite** (`infinite-sprite-01`) with a **deny-by-default egress policy** and **5 Zero-Key Sprites Connectors** so raw credentials never exist inside the execution VM:
+Every Infinite workspace runs on a persistent **Fly.io Sprite** (`infinite-sprite-01`, **8/8 CLIs verified**) with a **deny-by-default egress policy** and **Universal Zero-Key Sprites Connectors** (`connectorGateway.ts`) so raw credentials never exist inside the execution VM:
 
 | Connector | Target API | Purpose & Guardrail |
 | :--- | :--- | :--- |
 | `infinite-fly-deploy` | `https://api.machines.dev` | Production deploy — **Approval Firewall gated + auto-snapshot** (`/destroy` blocked) |
 | `infinite-gemini-brain` | `https://generativelanguage.googleapis.com` | Core planner & Quality Gate routing |
-| `infinite-box-proof` | `https://api.box.com` | Immutable Proof Receipts, screenshots & audit logs |
+| `infinite-box-proof` / **Box OAuth** | `https://api.box.com` | Auto-refreshed Box OAuth Proof Vault (no 1-hour token expiry), screenshots & audit logs |
+| **GitHub OAuth** | `https://api.github.com` | Managed repo access injected automatically into Sprite workers & live Chat probes |
 | `infinite-pinecone-memory` | `https://api.pinecone.io` | 48h task recall & reusable bug-fix lessons |
 | `infinite-deepgram-voice` | `https://api.deepgram.com` | Voice prompts, live call STT/TTS & voice approvals |
 
+- **Strict Multi-Tenant Isolation & Auth:** Production **WorkOS AuthKit** mandatory login gate (`infiniteagent.authkit.app` — Email+Password, Magic Auth, Passkey) with signed HttpOnly PKCE cookies and strict per-user boundaries across API keys, screenshots, Box Proof Vault, firewall audit logs, agent identity, and GitHub tokens.
 - **48-Hour Checkpoint Resilience:** Every milestone writes a native Fly.io Sprite checkpoint, SQLite (`node:sqlite`) control-plane state, pause-proof budget ledger, and Pinecone memory entry. Safe steps auto-resume after crashes while risky actions stay held at the Firewall.
 
 ---
@@ -144,10 +148,10 @@ pnpm browser:verify
 | **Core Models** | Google Gemini, Anthropic Claude, OpenAI + 320+ `models.dev` providers |
 | **Control Plane API** | Node.js, Express, WebSockets (`/ws`, `/ws/live-call`), SQLite (`node:sqlite`), Heartbeat Watchdog |
 | **Web Command Center** | Next.js 15, React 19, Tailwind CSS v4, Live Sandboxed `srcDoc` Preview + Blood Browser viewer |
-| **Desktop App** | Tauri v2 (`apps/desktop`) with system tray & native OS approval / budget alerts |
-| **Auth & Identity** | WorkOS AuthKit + RBAC, AgentMail, `infinite[bot]` GitHub App |
+| **Desktop App** | Tauri v2 (`apps/desktop`) — signed-ready `v0.1.0` releases for Windows (`.exe`/`.msi`), macOS (Universal `.dmg`), Linux (`.AppImage`/`.deb`/`.rpm`) with system tray & native OS approval alerts |
+| **Auth & Identity** | Production WorkOS AuthKit + RBAC, strict multi-tenant isolation, AgentMail, `infinite[bot]` GitHub App |
 | **Voice** | Deepgram Flux v2 Voice Agent + Nova-3 streaming transcription |
-| **Memory & Proof** | Pinecone vector memory + Box Proof Vault (with 60-min token health badge & CCG auto-refresh) |
+| **Memory & Proof** | Pinecone vector memory + Box Proof Vault (auto-refreshed Fly.io Box OAuth) + live `/live-apps/:deployId/` deploy publisher |
 | **Channels & Telemetry** | Telegram Bot, Slack Bot, PostHog analytics |
 
 ---
@@ -212,9 +216,10 @@ HackMas/
 │   │       ├── planner/            # pmBrain.ts, geminiClient.ts (multi-provider), providerCatalog.ts (models.dev), fastDecision.ts, projectInspector.ts
 │   │       ├── workers/            # cliRunner.ts, modelConfig.ts, parallelScheduler.ts, stepLock.ts, playbooks.ts, instantCommands.ts, workspace.ts
 │   │       ├── quality/            # qualityGate.ts, stackVerifier.ts, evidenceCollector.ts, lessonStore.ts
+│   │       ├── deploy/             # deployPublisher.ts (real multi-tenant /live-apps/:deployId/ publishing)
 │   │       ├── firewall/           # firewallEngine.ts (SHA-256 commandHash, confirmToken, >20% spike hold, auto-snapshot)
 │   │       ├── resilience/         # sqliteStore.ts, stateStore.ts, recovery.ts, watchdog.ts
-│   │       ├── sprites/            # service.ts (@fly/sprites), connectors.ts, agentInstaller.ts, flyAuth.ts
+│   │       ├── sprites/            # service.ts (@fly/sprites), connectors.ts, connectorGateway.ts, agentInstaller.ts, flyAuth.ts
 │   │       ├── browser/            # bloodBrowser.ts (26 MB headless browser, CDP + MCP)
 │   │       ├── voice/              # deepgramVoice.ts, liveCallAgent.ts (/ws/live-call)
 │   │       ├── channels/           # channelManager.ts (Telegram & Slack 1-tap approvals)
@@ -228,28 +233,28 @@ HackMas/
 │   │   ├── Dockerfile
 │   │   └── src/components/
 │   │       ├── InfiniteWorkspace.tsx
+│   │       ├── WorkOSLoginGate.tsx         # Mandatory Production WorkOS AuthKit login gate
 │   │       ├── VoiceAssistantBar.tsx       # Deepgram Flux v2 Live Call Orb Stage & Nova-3 Voice Input
 │   │       ├── LivePreviewCanvas.tsx       # Sandboxed HTML preview & Blood Browser screenshots
 │   │       ├── AvatarActivityDrawer.tsx    # Live activity, Pinecone memory & instant pause
 │   │       ├── BoxTokenHealthBar.tsx       # Box token health & 1-click refresh
 │   │       ├── TimeHorizonBar.tsx          # Smart Time Window & +24h Extend
 │   │       └── views/                      # ChatView, GoalsView, AgentsModelsView, ApprovalsView, LibraryView, SettingsView
-│   ├── desktop/                    # Tauri v2 Desktop App (system tray + native OS approval/budget alerts)
-│   └── website/                    # Next.js Public Marketing Site (port 3000)
+│   ├── desktop/                    # Tauri v2 Desktop App (v0.1.0 Win/macOS/Linux + system tray & OS approval alerts)
+│   └── website/                    # Next.js Public Marketing Site, Docs, Onboarding & Desktop Downloads (port 3000)
 │
 ├── packages/
 │   └── shared/                     # Shared TypeScript types, provider/model contracts & WS event schemas
 │
 ├── sprite/                         # Runs INSIDE the Fly.io Sprite sandbox (0 raw API keys)
-│   ├── connectors.json             # 5 Zero-Key Sprites Connectors & deny-by-default egress policy
-│   ├── install-blood-browser.sh    # Blood Browser installer
-│   └── checkpoint.sh               # Native Sprite checkpoint helper
+│   ├── connectors.json             # Zero-Key Sprites Connectors & deny-by-default egress policy
+│   ├── browser/install-blood-browser.sh
+│   └── checkpoints/checkpoint.sh
 │
 ├── docs/                           # Architecture guide & walkthrough assets
 ├── .env.example                    # Environment variable template
 ├── docker-compose.yml              # 1-command Docker self-host
 ├── fly.toml                        # Fly.io deployment config
-├── GOALS.md                        # Product roadmap & phase checklist
 ├── package.json                    # Monorepo scripts & verification CLIs
 └── LICENSE
 ```

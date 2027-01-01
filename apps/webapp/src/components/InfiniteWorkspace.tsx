@@ -123,6 +123,8 @@ import {
   type DesktopRuntimeInfo,
 } from "@/lib/desktopBridge";
 import { AvatarActivityDrawer } from "./AvatarActivityDrawer";
+import { AppLogoOrb } from "./AppLogoOrb";
+import { WorkOSLoginGate } from "./WorkOSLoginGate";
 import { LivePreviewCanvas } from "./LivePreviewCanvas";
 import { MuseDock, type AppScreen } from "./MuseDock";
 import { VoiceAssistantBar } from "./VoiceAssistantBar";
@@ -226,6 +228,8 @@ export function InfiniteWorkspace() {
   const [authSession, setAuthSession] = useState<WorkOSAuthSession | null>(
     null
   );
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [authRedirecting, setAuthRedirecting] = useState(false);
   const [agentIdentity, setAgentIdentity] =
     useState<DedicatedAgentIdentity | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -366,14 +370,24 @@ export function InfiniteWorkspace() {
     try {
       const params = new URLSearchParams(window.location.search);
       const rawAuthError = params.get("auth_error");
+      const rawAuthOk = params.get("auth");
       if (rawAuthError) {
         const safeErr = rawAuthError
           .replace(/[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\uFEFF]/g, "")
           .trim()
           .slice(0, 120);
         if (safeErr) {
+          setAuthError(safeErr);
           showToast(`Sign-in error: ${safeErr}`);
         }
+        window.history.replaceState(
+          window.history.state,
+          "",
+          window.location.pathname
+        );
+      } else if (rawAuthOk === "workos_ok") {
+        setAuthError(null);
+        showToast("Signed in with WorkOS.");
         window.history.replaceState(
           window.history.state,
           "",
@@ -512,6 +526,17 @@ export function InfiniteWorkspace() {
   async function hydrateFromApi(silent = false): Promise<boolean> {
     const seq = ++hydrateSeqRef.current;
     try {
+      const loadedAuth = await fetchAuthSession();
+      if (seq !== hydrateSeqRef.current) return false;
+      setAuthSession(loadedAuth);
+
+      // Mandatory WorkOS login gate: do not hydrate private workspace data until signed in
+      if (loadedAuth.workosConfigured && !loadedAuth.authenticated) {
+        setApiConnected(true);
+        setInitialLoadDone(true);
+        return true;
+      }
+
       const [
         loadedTasks,
         loadedProfile,
@@ -523,7 +548,6 @@ export function InfiniteWorkspace() {
         loadedMemoryStatus,
         loadedLocalProjects,
         loadedSpeed,
-        loadedAuth,
         loadedIdentity,
         loadedFirewall,
         loadedChannels,
@@ -541,7 +565,6 @@ export function InfiniteWorkspace() {
         fetchMemoryStatus().catch(() => null),
         browseLocalProjectFolders().catch(() => null),
         fetchSpeedMetrics().catch(() => null),
-        fetchAuthSession().catch(() => null),
         fetchAgentIdentity().catch(() => null),
         fetchFirewallStatus().catch(() => null),
         fetchChannelStatus().catch(() => null),
@@ -1342,19 +1365,23 @@ export function InfiniteWorkspace() {
     }
   }
 
-  async function handleWorkOSLogin() {
+  async function handleWorkOSLogin(screenHint?: "sign-in" | "sign-up") {
+    setAuthRedirecting(true);
+    setAuthError(null);
     try {
-      const url = await getWorkOSLoginUrl(window.location.origin);
+      const url = await getWorkOSLoginUrl(window.location.origin, screenHint);
       if (!isSafeRedirectHttpUrl(url)) {
         throw new Error("Blocked unsafe WorkOS redirect URL.");
       }
       window.location.href = url;
     } catch (err) {
-      showToast(
+      setAuthRedirecting(false);
+      const msg =
         err instanceof Error
           ? err.message
-          : "Add WORKOS_API_KEY & WORKOS_CLIENT_ID in .env to enable live WorkOS AuthKit."
-      );
+          : "Add WORKOS_API_KEY & WORKOS_CLIENT_ID in .env to enable live WorkOS AuthKit.";
+      setAuthError(msg);
+      showToast(msg);
     }
   }
 
@@ -2167,6 +2194,28 @@ export function InfiniteWorkspace() {
         : channel === "web"
           ? "Sent OS browser notification (Tauri v2 tray active in Desktop App)."
           : "Enable browser notifications or launch `pnpm dev:desktop` for Tauri v2 OS alerts."
+    );
+  }
+
+  if (!initialLoadDone) {
+    return (
+      <div className="flex h-[100dvh] w-full flex-col items-center justify-center gap-3 bg-[var(--bg-app)] text-[var(--ink-primary)]">
+        <AppLogoOrb size={52} />
+        <p className="text-[13px] font-medium text-[var(--ink-secondary)]">
+          Connecting to Infinite...
+        </p>
+      </div>
+    );
+  }
+
+  if (authSession?.workosConfigured && !authSession.authenticated) {
+    return (
+      <WorkOSLoginGate
+        onSignIn={(hint) => void handleWorkOSLogin(hint)}
+        signingIn={authRedirecting}
+        authError={authError}
+        onDismissError={() => setAuthError(null)}
+      />
     );
   }
 

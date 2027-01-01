@@ -208,9 +208,13 @@ export async function fetchAuthSession(): Promise<WorkOSAuthSession> {
   );
 }
 
-export async function getWorkOSLoginUrl(returnTo?: string): Promise<string> {
+export async function getWorkOSLoginUrl(
+  returnTo?: string,
+  screenHint?: "sign-in" | "sign-up"
+): Promise<string> {
   const qs = new URLSearchParams({ format: "json" });
   if (returnTo) qs.set("returnTo", returnTo);
+  if (screenHint) qs.set("screenHint", screenHint);
   const data = await requestJson<{ url?: string; error?: string }>(
     `/api/auth/login?${qs.toString()}`,
     { cache: "no-store" },

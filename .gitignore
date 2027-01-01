@@ -18,3 +18,8 @@ coverage/
 apps/desktop/src-tauri/target/
 apps/desktop/src-tauri/gen/
 GOALS.md
+VM.md
+GEMINI.md
+SCENES_3_TO_8_PRODUCTION_GUIDE.md
+*.mp4
+scripts/record-scene*.mjs

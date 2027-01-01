@@ -39,6 +39,8 @@ export function getAllowedRedirectOrigins(): Set<string> {
     "http://localhost:3001",
     "http://127.0.0.1:3000",
     "http://127.0.0.1:3001",
+    "https://infiniteagent.site",
+    "https://app.infiniteagent.site",
   ]);
   for (const envUrl of [
     process.env.NEXT_PUBLIC_WEBAPP_URL,
@@ -233,11 +235,13 @@ const devFallbackUser: WorkOSUser = {
 function getWorkOSConfig() {
   const apiKey = (process.env.WORKOS_API_KEY || "").trim();
   const clientId = (process.env.WORKOS_CLIENT_ID || "").trim();
-  const redirectUri = (
-    process.env.WORKOS_REDIRECT_URI || "http://localhost:3001/auth/callback"
-  ).trim();
   const webappUrl = (
     process.env.NEXT_PUBLIC_WEBAPP_URL || "http://localhost:3001"
+  )
+    .trim()
+    .replace(/\/+$/, "");
+  const redirectUri = (
+    process.env.WORKOS_REDIRECT_URI || `${webappUrl}/auth/callback`
   ).trim();
   const cookieSecret = (
     process.env.WORKOS_COOKIE_PASSWORD ||
@@ -505,13 +509,37 @@ export async function createWorkOSLoginUrl(
   return { url, state };
 }
 
+function getSessionCookieDomain(): string | undefined {
+  const explicit = (process.env.WORKOS_COOKIE_DOMAIN || "").trim();
+  if (explicit) return explicit;
+  const webappUrl = (process.env.NEXT_PUBLIC_WEBAPP_URL || "").trim();
+  if (!webappUrl) return undefined;
+  try {
+    const parsed = new URL(webappUrl);
+    if (parsed.protocol !== "https:") return undefined;
+    const host = parsed.hostname.toLowerCase();
+    if (host === "localhost" || /^\d+\.\d+\.\d+\.\d+$/.test(host)) {
+      return undefined;
+    }
+    const parts = host.split(".").filter(Boolean);
+    if (parts.length >= 2) {
+      return `.${parts.slice(-2).join(".")}`;
+    }
+  } catch {
+    // ignore malformed URL
+  }
+  return undefined;
+}
+
 function getSessionCookieOptions() {
   const isProd = process.env.NODE_ENV === "production";
+  const domain = isProd ? getSessionCookieDomain() : undefined;
   return {
     httpOnly: true,
-    sameSite: (isProd ? "none" : "lax") as "none" | "lax",
+    sameSite: (isProd ? (domain ? "lax" : "none") : "lax") as "none" | "lax",
     secure: isProd,
     path: "/",
+    ...(domain ? { domain } : {}),
   };
 }
 

@@ -6,12 +6,7 @@ import { useRouter } from "next/navigation";
 import { motion, useReducedMotion } from "framer-motion";
 import { LogoOrb } from "@/components/LogoOrb";
 import { HeroEntrance, SPRING_SMOOTH } from "@/components/MotionPrimitives";
-import {
-  FlyIoIcon,
-  GitHubIcon,
-  GoogleIcon,
-  WorkOSIcon,
-} from "@/components/ProviderIcons";
+import { FlyIoIcon } from "@/components/ProviderIcons";
 import { API_URL, WEBAPP_URL } from "@/components/SiteHeader";
 import { fetchWithTimeout } from "@/lib/fetchWithTimeout";
 
@@ -205,28 +200,6 @@ export default function SignUpPage() {
               Continue with email &rarr;
             </motion.button>
           </form>
-
-          {/* 3 Official SVG-Only Provider Buttons (Google · WorkOS · GitHub) */}
-          <div className="grid grid-cols-3 gap-3">
-            {[
-              { label: "Sign up with Google", icon: <GoogleIcon size={18} /> },
-              { label: "Sign up with WorkOS", icon: <WorkOSIcon size={20} /> },
-              { label: "Sign up with GitHub", icon: <GitHubIcon size={18} /> },
-            ].map((provider) => (
-              <motion.button
-                key={provider.label}
-                type="button"
-                whileHover={prefersReduced ? undefined : { y: -1.5 }}
-                whileTap={prefersReduced ? undefined : { scale: 0.96 }}
-                onClick={() => void handleWorkOSSignUp()}
-                title={provider.label}
-                aria-label={provider.label}
-                className="flex h-[44px] cursor-pointer items-center justify-center rounded-full border border-[#dcd8cc] bg-white transition-colors hover:border-[#1c1b18]/40 hover:bg-[#faf9f6]"
-              >
-                {provider.icon}
-              </motion.button>
-            ))}
-          </div>
 
           {authError && (
             <p

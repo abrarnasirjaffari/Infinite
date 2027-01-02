@@ -11,12 +11,7 @@ import {
   SPRING_SMOOTH,
   SPRING_SNAPPY,
 } from "@/components/MotionPrimitives";
-import {
-  FlyIoIcon,
-  GitHubIcon,
-  GoogleIcon,
-  WorkOSIcon,
-} from "@/components/ProviderIcons";
+import { FlyIoIcon } from "@/components/ProviderIcons";
 import { API_URL, WEBAPP_URL } from "@/components/SiteHeader";
 import { fetchWithTimeout } from "@/lib/fetchWithTimeout";
 
@@ -147,31 +142,9 @@ export default function LoginPage() {
           <div className="flex items-center gap-3 py-0.5">
             <span className="h-px flex-1 bg-[#e2dfd5]" />
             <span className="font-mono text-[11px] text-[#8c897e]">
-              or sign in with
+              or sign in with email
             </span>
             <span className="h-px flex-1 bg-[#e2dfd5]" />
-          </div>
-
-          {/* 3 Official SVG-Only Provider Buttons (Google · WorkOS · GitHub) */}
-          <div className="grid grid-cols-3 gap-3">
-            {[
-              { label: "Sign in with Google", icon: <GoogleIcon size={18} /> },
-              { label: "Sign in with WorkOS", icon: <WorkOSIcon size={20} /> },
-              { label: "Sign in with GitHub", icon: <GitHubIcon size={18} /> },
-            ].map((provider) => (
-              <motion.button
-                key={provider.label}
-                type="button"
-                whileHover={prefersReduced ? undefined : { y: -1.5 }}
-                whileTap={prefersReduced ? undefined : { scale: 0.96 }}
-                onClick={() => void handleWorkOSLogin()}
-                title={provider.label}
-                aria-label={provider.label}
-                className="flex h-[44px] cursor-pointer items-center justify-center rounded-full border border-[#dcd8cc] bg-white transition-colors hover:border-[#1c1b18]/40 hover:bg-[#faf9f6]"
-              >
-                {provider.icon}
-              </motion.button>
-            ))}
           </div>
 
           {/* Email Magic Link Form */}

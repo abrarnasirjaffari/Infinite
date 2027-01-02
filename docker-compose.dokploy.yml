@@ -58,6 +58,7 @@ services:
       - infinite_state:/app/.infinite/state
       - infinite_proof_vault:/app/.infinite/proof-vault
       - infinite_deployments:/app/.infinite/deployments
+      - infinite_users:/app/.infinite/users
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
       interval: 30s
@@ -145,6 +146,7 @@ volumes:
   infinite_state:
   infinite_proof_vault:
   infinite_deployments:
+  infinite_users:
 
 networks:
   dokploy-network:

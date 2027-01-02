@@ -297,6 +297,45 @@ export async function startFlyAgentAuth(
   };
 }
 
+async function autoProvisionSpriteIfEmpty(
+  apiBase: string,
+  token: string,
+  spriteName: string,
+  existingCount: number
+): Promise<{ spriteName: string; spritesCount: number; provisioned: boolean }> {
+  if (existingCount > 0) {
+    return { spriteName, spritesCount: existingCount, provisioned: false };
+  }
+  try {
+    const createRes = await fetch(`${apiBase}/sprites`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+        "Sprites-Api-Version": process.env.SPRITES_API_VERSION || "2026-12-01",
+      },
+      body: JSON.stringify({
+        name: spriteName,
+        config: {
+          auto_idle: true,
+          ephemeral_disk: false,
+        },
+        start: true,
+        url_settings: {
+          auth: "sprite",
+        },
+      }),
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (createRes.ok || createRes.status === 409) {
+      return { spriteName, spritesCount: 1, provisioned: createRes.ok };
+    }
+  } catch {
+    // non-fatal: execCommand will also auto-provision on first command
+  }
+  return { spriteName, spritesCount: existingCount, provisioned: false };
+}
+
 export async function pollFlyAgentAuth(input: {
   claimToken: string;
   tokenEndpoint?: string;
@@ -386,6 +425,15 @@ export async function pollFlyAgentAuth(input: {
         // non-fatal
       }
 
+      const provisioned = await autoProvisionSpriteIfEmpty(
+        apiBase,
+        json.sprites_token,
+        spriteName,
+        spritesCount
+      );
+      spritesCount = provisioned.spritesCount;
+      spriteName = provisioned.spriteName;
+
       // Persist scoped token on Control Plane disk (0600, never inside Sprite VM)
       savePersistedSpritesToken(json.sprites_token, spriteName);
 
@@ -395,7 +443,9 @@ export async function pollFlyAgentAuth(input: {
         spritesCount,
         spriteName,
         spritesApi: apiBase,
-        message: `Connected live to Fly.io Sprites (${spritesCount} existing Sprite${spritesCount === 1 ? "" : "s"}).`,
+        message: provisioned.provisioned
+          ? `Connected live to Fly.io Sprites & provisioned "${spriteName}" automatically.`
+          : `Connected live to Fly.io Sprites (${spritesCount} existing Sprite${spritesCount === 1 ? "" : "s"}).`,
       };
     }
 
@@ -449,17 +499,26 @@ export async function verifyAndConnectSpritesToken(
       sprites?: Array<{ name?: string }>;
     };
     const list = json.sprites || [];
-    const resolvedSpriteName =
+    const baseSpriteName =
       list[0]?.name || process.env.FLY_SPRITE_NAME || "infinite-sprite-01";
+    const provisioned = await autoProvisionSpriteIfEmpty(
+      "https://api.sprites.dev/v1",
+      token,
+      baseSpriteName,
+      list.length
+    );
+    const resolvedSpriteName = provisioned.spriteName;
     savePersistedSpritesToken(token, resolvedSpriteName);
 
     return {
       status: "connected",
       mode: "fly_live",
-      spritesCount: list.length,
+      spritesCount: provisioned.spritesCount,
       spriteName: resolvedSpriteName,
       spritesApi: "https://api.sprites.dev/v1",
-      message: `Verified & connected live Fly.io Sprites token (${list.length} Sprite${list.length === 1 ? "" : "s"} found, 0 keys inside VM).`,
+      message: provisioned.provisioned
+        ? `Verified & connected live Fly.io Sprites token — auto-provisioned Sprite "${resolvedSpriteName}" (0 keys inside VM).`
+        : `Verified & connected live Fly.io Sprites token (${provisioned.spritesCount} Sprite${provisioned.spritesCount === 1 ? "" : "s"} found, 0 keys inside VM).`,
     };
   } catch (err) {
     return {

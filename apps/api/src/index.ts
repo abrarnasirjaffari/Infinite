@@ -4030,6 +4030,7 @@ app.post("/api/tasks/:id/message", async (req, res) => {
           )
       );
 
+      const isCompletedThread = task.status === "completed";
       const prompt = [
         `TASK: ${task.title}`,
         `STATUS: ${task.status} (${task.statusHeadline})`,
@@ -4037,6 +4038,9 @@ app.post("/api/tasks/:id/message", async (req, res) => {
         `AGENT PLATFORMS FOR THIS CONVERSATION: ${activePlatformsDesc}`,
         task.pendingApproval
           ? `PENDING APPROVAL: ${task.pendingApproval.title} ($${task.pendingApproval.estimatedCostUsd.toFixed(2)})`
+          : "",
+        isCompletedThread
+          ? "IMPORTANT: This project thread is ALREADY COMPLETED and archived. Replying here does NOT spawn new workers, code, or deployments. If the user asks to build, create, or deploy a new app/feature, NEVER say 'On it' or pretend you are building it — clearly tell them to click **+ Switch to New Chat** and start a **New Project** so the autonomous agent team executes it."
           : "",
         liveConnectorsContext ? `\n${liveConnectorsContext}` : "",
         "",

@@ -1,33 +1,43 @@
 import type { SpriteConnectorStatus } from "@infinite/shared";
+import { getCurrentUserScope } from "../workers/modelConfig.js";
 import { spriteRuntime } from "./service.js";
 
 const CONNECTOR_CACHE_TTL_MS = 30_000;
-let cachedConnectors: { items: SpriteConnectorStatus[]; expiresAt: number } | null =
-  null;
+const cachedConnectorsByScope = new Map<
+  string,
+  { items: SpriteConnectorStatus[]; expiresAt: number }
+>();
 
 /**
  * Returns all currently connected Fly.io Sprite Connectors (managed OAuth like GitHub/Box
  * plus custom API connectors like Gemini, Fly Deploy, Pinecone, Deepgram).
- * Uses a short 30s TTL cache so newly added dashboard connectors appear automatically.
+ * Scoped per-tenant and per-Sprite so newly onboarded users never share cache entries.
  */
 export async function listConnectedSpriteConnectors(
   forceRefresh = false
 ): Promise<SpriteConnectorStatus[]> {
-  if (!forceRefresh && cachedConnectors && cachedConnectors.expiresAt > Date.now()) {
-    return cachedConnectors.items;
+  if (!spriteRuntime.isLive) return [];
+  const cacheKey = `${getCurrentUserScope()}:${spriteRuntime.spriteName}`;
+  const cached = cachedConnectorsByScope.get(cacheKey);
+  if (!forceRefresh && cached && cached.expiresAt > Date.now()) {
+    return cached.items;
   }
   try {
     const status = await spriteRuntime.getStatus();
     const connected = (status.connectors || []).filter(
       (c) => c.status === "connected"
     );
-    cachedConnectors = {
-      items: connected,
-      expiresAt: Date.now() + CONNECTOR_CACHE_TTL_MS,
-    };
+    if (connected.length > 0) {
+      cachedConnectorsByScope.set(cacheKey, {
+        items: connected,
+        expiresAt: Date.now() + CONNECTOR_CACHE_TTL_MS,
+      });
+    } else {
+      cachedConnectorsByScope.delete(cacheKey);
+    }
     return connected;
   } catch {
-    return cachedConnectors?.items || [];
+    return cached?.items || [];
   }
 }
 

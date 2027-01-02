@@ -311,6 +311,8 @@ export class SpriteRuntimeService {
     };
   }
 
+  private ensuredSpriteKeys = new Set<string>();
+
   async execCommand(
     command: string,
     name = this.spriteName
@@ -323,62 +325,94 @@ export class SpriteRuntimeService {
       };
     }
 
-    const sdk = this.getSdkClient();
-    const sprite = sdk.sprite(name);
-
-    // @fly/sprites passes execFile args in the WebSocket query string, which fails
-    // with `WebSocket error: TypeError` when `command` exceeds ~6-8KB URL limits.
-    // Stage long commands into a temporary script on the Sprite in safe base64 chunks.
-    if (command.length > 3500) {
-      const b64 = Buffer.from(command, "utf8").toString("base64");
-      const id = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-      const b64Path = `/tmp/inf_cmd_${id}.b64`;
-      const shPath = `/tmp/inf_cmd_${id}.sh`;
-      const CHUNK_SIZE = 2400;
-      for (let offset = 0; offset < b64.length; offset += CHUNK_SIZE) {
-        const chunk = b64.slice(offset, offset + CHUNK_SIZE);
-        const redir = offset === 0 ? ">" : ">>";
-        await sprite.execFile(
-          "sh",
-          ["-lc", `printf '%s' '${chunk}' ${redir} '${b64Path}'`],
-          { timeout: 30_000 }
-        );
+    const ensureKey = `${getCurrentUserScope()}:${name}`;
+    if (!this.ensuredSpriteKeys.has(ensureKey)) {
+      try {
+        await this.ensureSprite(name);
+        this.ensuredSpriteKeys.add(ensureKey);
+      } catch {
+        // Proceed to exec; if the Sprite truly doesn't exist, retry below surfaces the exact error
       }
-      const runRes = await sprite.execFile(
-        "sh",
-        [
-          "-lc",
-          `base64 -d '${b64Path}' > '${shPath}' && rm -f '${b64Path}' && sh -l '${shPath}'; rc=$?; rm -f '${shPath}' '${b64Path}'; exit $rc`,
-        ],
-        { timeout: 65_000 }
-      );
-      return {
-        stdout:
-          typeof runRes.stdout === "string"
-            ? runRes.stdout
-            : runRes.stdout.toString("utf8"),
-        stderr:
-          typeof runRes.stderr === "string"
-            ? runRes.stderr
-            : runRes.stderr.toString("utf8"),
-        exitCode: runRes.exitCode,
-      };
     }
 
-    const result = await sprite.execFile("sh", ["-lc", command], {
-      timeout: 65_000,
-    });
-    return {
-      stdout:
-        typeof result.stdout === "string"
-          ? result.stdout
-          : result.stdout.toString("utf8"),
-      stderr:
-        typeof result.stderr === "string"
-          ? result.stderr
-          : result.stderr.toString("utf8"),
-      exitCode: result.exitCode,
+    const runOnce = async (): Promise<{
+      stdout: string;
+      stderr: string;
+      exitCode: number;
+    }> => {
+      const sdk = this.getSdkClient();
+      const sprite = sdk.sprite(name);
+
+      // @fly/sprites passes execFile args in the WebSocket query string, which fails
+      // with `WebSocket error: TypeError` when `command` exceeds ~6-8KB URL limits.
+      // Stage long commands into a temporary script on the Sprite in safe base64 chunks.
+      if (command.length > 3500) {
+        const b64 = Buffer.from(command, "utf8").toString("base64");
+        const id = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+        const b64Path = `/tmp/inf_cmd_${id}.b64`;
+        const shPath = `/tmp/inf_cmd_${id}.sh`;
+        const CHUNK_SIZE = 2400;
+        for (let offset = 0; offset < b64.length; offset += CHUNK_SIZE) {
+          const chunk = b64.slice(offset, offset + CHUNK_SIZE);
+          const redir = offset === 0 ? ">" : ">>";
+          await sprite.execFile(
+            "sh",
+            ["-lc", `printf '%s' '${chunk}' ${redir} '${b64Path}'`],
+            { timeout: 30_000 }
+          );
+        }
+        const runRes = await sprite.execFile(
+          "sh",
+          [
+            "-lc",
+            `base64 -d '${b64Path}' > '${shPath}' && rm -f '${b64Path}' && sh -l '${shPath}'; rc=$?; rm -f '${shPath}' '${b64Path}'; exit $rc`,
+          ],
+          { timeout: 65_000 }
+        );
+        return {
+          stdout:
+            typeof runRes.stdout === "string"
+              ? runRes.stdout
+              : runRes.stdout.toString("utf8"),
+          stderr:
+            typeof runRes.stderr === "string"
+              ? runRes.stderr
+              : runRes.stderr.toString("utf8"),
+          exitCode: runRes.exitCode,
+        };
+      }
+
+      const result = await sprite.execFile("sh", ["-lc", command], {
+        timeout: 65_000,
+      });
+      return {
+        stdout:
+          typeof result.stdout === "string"
+            ? result.stdout
+            : result.stdout.toString("utf8"),
+        stderr:
+          typeof result.stderr === "string"
+            ? result.stderr
+            : result.stderr.toString("utf8"),
+        exitCode: result.exitCode,
+      };
     };
+
+    try {
+      return await runOnce();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/WebSocket error|closed before open/i.test(msg)) {
+        this.ensuredSpriteKeys.delete(ensureKey);
+        const existing = await this.getSpriteRaw(name).catch(() => null);
+        if (!existing) {
+          await this.ensureSprite(name);
+          this.ensuredSpriteKeys.add(ensureKey);
+          return await runOnce();
+        }
+      }
+      throw err;
+    }
   }
 
   async listCheckpoints(name = this.spriteName): Promise<SpriteCheckpoint[]> {
